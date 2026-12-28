@@ -14,8 +14,8 @@
  * but with the depth kept (w = z), so the textures and the light are interpolated
  * perspective-correct (no swimming) with a depth buffer instead of the game's far-to-near order,
  * in full colour: the light smooth between the table's rows, the texture filtered
- * (shaders/gpuland.frag.hlsl).  For now it is shown in place of the whole picture, to compare
- * with the game's (the objects, the sky and the water are not drawn yet).
+ * (shaders/gpuland.frag.hlsl). The layer mask combines the GPU ground, objects, weather
+ * and effects with the game's picture, including the sky, water and cockpit.
  *
  * DXIL shaders only so far (Direct3D 12); without them the GPU ground stays off. */
 #include <SDL3/SDL.h>
@@ -23,6 +23,7 @@
 #include <string.h>
 #include <math.h>
 #include "gpuland.h"
+#include "port.h"
 #include "shaders/gpuland_vert.dxil.h"
 #include "shaders/gpuland.dxil.h"
 #include "shaders/gpuland_mix.dxil.h"
@@ -35,7 +36,86 @@
 
 void port_log(const char *fmt, ...);
 
+/* D3D12 wants 256-byte rows and texture offsets aligned to 512 bytes.
+ * SDL's generic streaming upload packs rows tightly, then the backend may
+ * have to read back the write-combined mapping row by row to realign it.
+ * Keep the CPU drawing in ordinary RAM and stream one contiguous block.
+ * SDL still owns the texture and its sampling and blending state. */
+#define FRAME_UPLOAD "freefall.frame_upload"
+#define ALIGN_UP(n,alignment) (((n)+(alignment)-1)&~((alignment)-1))
+typedef struct {
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *texture;
+    SDL_GPUTransferBuffer *transfer;
+    int pitch;
+    uint8_t data[];
+} FrameUpload;
+
+static void SDLCALL free_upload(void *unused, void *ptr)
+{
+    FrameUpload *u=ptr;
+    (void)unused;
+    if (u->transfer) SDL_ReleaseGPUTransferBuffer(u->device,u->transfer);
+    SDL_free(u);
+}
+
+int port_frame_lock(SDL_Renderer *r, SDL_Texture *tex, void **pixels, int *pitch)
+{
+    if (!tex) return 0;
+    SDL_PropertiesID props=SDL_GetTextureProperties(tex);
+    FrameUpload *u=SDL_GetPointerProperty(props,FRAME_UPLOAD,NULL);
+    if (!u) {
+        SDL_GPUTexture *gpu=SDL_GetPointerProperty(props,SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,NULL);
+        SDL_GPUDevice *device=gpu ? SDL_GetGPURendererDevice(r) : NULL;
+        if (!device || SDL_BYTESPERPIXEL(tex->format)!=4)
+            return SDL_LockTexture(tex,NULL,pixels,pitch);
+        int row=ALIGN_UP(tex->w*4,256);
+        size_t size=(size_t)row*tex->h;
+        u=SDL_calloc(1,sizeof *u+size);
+        if (!u) return SDL_LockTexture(tex,NULL,pixels,pitch);
+        u->device=device;
+        u->texture=gpu;
+        u->pitch=row;
+        SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=(Uint32)size};
+        u->transfer=SDL_CreateGPUTransferBuffer(device,&info);
+        if (!u->transfer) {
+            SDL_free(u);
+            return SDL_LockTexture(tex,NULL,pixels,pitch);
+        }
+        if (!SDL_SetPointerPropertyWithCleanup(props,FRAME_UPLOAD,u,free_upload,NULL))
+            return SDL_LockTexture(tex,NULL,pixels,pitch);
+    }
+    *pixels=u->data;
+    *pitch=u->pitch;
+    return 1;
+}
+
+void port_frame_unlock(SDL_Texture *tex)
+{
+    FrameUpload *u=SDL_GetPointerProperty(SDL_GetTextureProperties(tex),FRAME_UPLOAD,NULL);
+    if (!u) {
+        SDL_UnlockTexture(tex);
+        return;
+    }
+    void *m=SDL_MapGPUTransferBuffer(u->device,u->transfer,true);
+    if (m) {
+        memcpy(m,u->data,(size_t)u->pitch*tex->h);
+        SDL_UnmapGPUTransferBuffer(u->device,u->transfer);
+        SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(u->device);
+        if (cmd) {
+            SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(cmd);
+            SDL_GPUTextureTransferInfo src={u->transfer,0,(Uint32)u->pitch/4,(Uint32)tex->h};
+            SDL_GPUTextureRegion dst={.texture=u->texture,.w=tex->w,.h=tex->h,.d=1};
+            SDL_UploadToGPUTexture(cp,&src,&dst,true);
+            SDL_EndGPUCopyPass(cp);
+            if (SDL_SubmitGPUCommandBuffer(cmd)) return;
+        }
+    }
+    SDL_UpdateTexture(tex,NULL,u->data,u->pitch);
+}
+
 int port_gl;
+int port_gl_replay;
 int port_gl_capturing;
 uint16_t *port_gl_sh;
 uint16_t port_gl_sh_val = 0x100;
@@ -126,7 +206,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
 {
     Capture *c = *slot;
     size_t n = (size_t)W * H;
-    if (!port_gl || W <= 0 || H <= 0)
+    if ((!port_gl && !port_gl_replay) || W <= 0 || H <= 0)
         return;
     if (n > sh_n) {                     /* the shadow, as big as the canvas */
         free(sh_buf);
@@ -329,6 +409,24 @@ void port_gl_shadow(int on)
     port_gl_sh = on && cur ? sh_buf : NULL;
 }
 
+/* Finish independent bands on the existing drawing pool. Only pixels
+ * still holding the colour seen by a mapper belong to that GPU layer. */
+static void finish_band(void *arg, int part, int thread)
+{
+    Capture *c=arg;
+    int row=part*16;
+    int end=SDL_min(row+16,c->H)*c->W;
+    (void)thread;
+    for (int i=row*c->W; i<end; i++) {
+        uint16_t shadow=sh_buf[i];
+        uint8_t pixel=c->canvas[i];
+        c->mask[i]=pixel | ((uint8_t)shadow==pixel ? shadow&0x300 : 0);
+    }
+    if (fx_used)
+        for (int i=row*c->W; i<end; i++)
+            if ((fxsh_buf[i]&0x100) && (uint8_t)fxsh_buf[i]==c->canvas[i]) c->mask[i]|=0x400;
+}
+
 void port_gl_end(void)
 {
     Capture *c = cur;
@@ -337,16 +435,7 @@ void port_gl_end(void)
     port_gl_sh = NULL;
     port_gl_shc = NULL;
     port_gl_fxsh = NULL;
-    if (c->mask) {                      /* the ground: drawn by the terrain, not drawn over since */
-        size_t i, n = (size_t)c->W * c->H;
-        for (i = 0; i < n; i++)
-            c->mask[i] = (uint16_t)(((sh_buf[i] & 0x300) && (uint8_t)sh_buf[i] == c->canvas[i] ? (sh_buf[i] & 0x300) : 0) |
-                                    c->canvas[i]);
-        if (fx_used)                    /* an effect over it: nothing drawn there since (4) */
-            for (i = 0; i < n; i++)
-                if ((fxsh_buf[i] & 0x100) && (uint8_t)fxsh_buf[i] == c->canvas[i])
-                    c->mask[i] |= 0x400;
-    }
+    if (c->mask) port_parallel(finish_band,c,(c->H+15)/16);
     c->serial = ++serial;
     port_gl_capturing = 0;
     cur = NULL;
@@ -490,8 +579,11 @@ static void gl_off(void)
     port_gl_ok = 0;
 }
 
+static int textures_valid;
+
 static void forget(void)
 {
+    textures_valid=0;
     /* the renderer (and with it its device and textures) is gone or new: start again */
     g_r = NULL;
     dev = NULL;
@@ -574,6 +666,7 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUTransferBuffer(dev, tbuf);
     }
     forget();
+    broken = 0;
 }
 
 static SDL_GPUTexture *make_tex(SDL_GPUTextureType type, SDL_GPUTextureFormat fmt, SDL_GPUTextureUsageFlags usage,
@@ -1062,9 +1155,8 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
 static int fx_slot[FXS_MAX];
 static int fx_new[FXS_MAX], fx_nnew;
 
-static Uint32 fx_prepare(const Capture *c)
+static void fx_prepare(const Capture *c)
 {
-    Uint32 bytes = 0;
     int i, k;
     fx_clock++;
     fx_nnew = 0;
@@ -1082,26 +1174,19 @@ static Uint32 fx_prepare(const Capture *c)
             if (k >= 0) {
                 fx_key[k] = f->key;
                 fx_new[fx_nnew++] = i;
-                bytes += (Uint32)f->w * f->h * 4;
             }
         }
         fx_slot[i] = k;
         if (k >= 0)
             fx_age[k] = fx_clock;
     }
-    return bytes + (Uint32)c->nfx * 6 * 64;
 }
 
-/* their new pictures and their rectangles into the transfer buffer at m */
+/* Emit only the sprite vertices here. Images join the aligned texture uploads. */
 static void fx_fill(const Capture *c, uint8_t *m)
 {
     int i, j;
     float *v;
-    for (i = 0; i < fx_nnew; i++) {
-        const FxSprite *f = &c->fx[fx_new[i]];
-        memcpy(m, f->rgba, (size_t)f->w * f->h * 4);
-        m += (size_t)f->w * f->h * 4;
-    }
     v = (float *)m;
     for (i = 0; i < c->nfx; i++) {
         const FxSprite *f = &c->fx[i];
@@ -1129,29 +1214,6 @@ static void fx_fill(const Capture *c, uint8_t *m)
     }
 }
 
-static void fx_upload(const Capture *c, SDL_GPUCopyPass *cp, Uint32 off)
-{
-    int i;
-    for (i = 0; i < fx_nnew; i++) {
-        const FxSprite *f = &c->fx[fx_new[i]];
-        SDL_GPUTextureTransferInfo src = { tbuf, off, (Uint32)f->w, (Uint32)f->h };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = fx_pics;
-        dst.layer = (Uint32)fx_slot[fx_new[i]];
-        dst.w = (Uint32)f->w;
-        dst.h = (Uint32)f->h;
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
-        off += (Uint32)f->w * f->h * 4;
-    }
-    if (c->nfx) {
-        SDL_GPUTransferBufferLocation src = { tbuf, off };
-        SDL_GPUBufferRegion dst = { fxbuf, 0, (Uint32)c->nfx * 6 * 64 };
-        SDL_UploadToGPUBuffer(cp, &src, &dst, true);
-    }
-}
-
 static void fx_pass(SDL_GPUCommandBuffer *cmd, const Capture *c)
 {
     SDL_GPUColorTargetInfo ti;
@@ -1174,10 +1236,125 @@ static void fx_pass(SDL_GPUCommandBuffer *cmd, const Capture *c)
     SDL_EndGPURenderPass(rp);
 }
 
+/* The display owns this cache. The order of layers may change between
+ * frames, so compare bytes with the last submitted layer, even after a
+ * seek or a mod change. Do not use an address as a content identifier. */
+typedef struct {
+    SDL_GPUTextureRegion dst;
+    const uint8_t *src;
+    Uint32 offset, row, pitch, bpp;
+} TextureUpload;
+
+/* Up to one upload per layer and mip, two per light table and one palette. */
+static TextureUpload uploads[1+TEX_MAX*(1+MIPS)+LT_MAX*2+OTEX_MAX+FX_MAX];
+static Uint32 upload_count, upload_size;
+
+static void queue_texture(SDL_GPUTexture *texture, int layer, int mip, unsigned w, unsigned h,
+                          unsigned bpp, const void *src)
+{
+    TextureUpload *u=&uploads[upload_count++];
+    u->dst=(SDL_GPUTextureRegion){.texture=texture,.layer=layer,.mip_level=mip,.w=w,.h=h,.d=1};
+    u->src=src;
+    u->offset=ALIGN_UP(upload_size,512u);
+    u->row=w*bpp;
+    u->pitch=ALIGN_UP(u->row,256u);
+    u->bpp=bpp;
+    upload_size=u->offset+u->pitch*h;
+}
+
+static void stage_textures(uint8_t *mapped)
+{
+    for (unsigned i=0; i<upload_count; i++) {
+        const TextureUpload *u=&uploads[i];
+        uint8_t *dst=mapped+u->offset;
+        if (u->pitch==u->row) memcpy(dst,u->src,u->pitch*u->dst.h);
+        else for (unsigned y=0; y<u->dst.h; y++)
+            memcpy(dst+y*u->pitch,u->src+y*u->row,u->row);
+    }
+}
+
+static void prepare_textures(const Capture *c, const uint32_t *pal, Uint32 first)
+{
+    static uint32_t last_pal[256], rgba[256];
+    static uint8_t last_texels[TEX_MAX][TEX_SIZE], mips[TEX_MAX][MIP_BYTES];
+    static uint8_t tables[LT_MAX][LT_SIZE];
+    static float fit[LT_MAX][FIT_BYTES/sizeof(float)];
+    static double weights[256];
+    static int last_nt, last_nl;
+    int valid=textures_valid;
+    textures_valid=0;
+    upload_count=0;
+    upload_size=first;
+    int palette_changed=!valid || memcmp(pal,last_pal,sizeof last_pal);
+    int changed=!valid || last_nt!=c->ntex;
+    if (palette_changed) {
+        memcpy(last_pal,pal,sizeof last_pal);
+        for (int i=0; i<256; i++) {
+            uint32_t v=pal[i];
+            rgba[i]=0xff000000u|((v&255)<<16)|(v&0xff00)|((v>>16)&255);
+        }
+        queue_texture(paltex,0,0,256,1,4,rgba);
+    }
+    for (int i=0; i<c->ntex; i++) {
+        int dirty=!valid || i>=last_nt || memcmp(last_texels[i],c->tex[i],TEX_SIZE);
+        if (dirty) {
+            changed=1;
+            memcpy(last_texels[i],c->tex[i],TEX_SIZE);
+            queue_texture(texels,i,0,64,64,1,c->tex[i]);
+        }
+        if (dirty || palette_changed) {
+            make_mips(mips[i],c->tex[i],pal);
+            unsigned off=0;
+            for (int l=0,n=64; l<MIPS; l++,n/=2) {
+                queue_texture(colours,i,l,n,n,4,mips[i]+off);
+                off+=n*n*4;
+            }
+        }
+    }
+    if (changed) {
+        /* Fits also depend on the texel histogram. Reordering layers
+         * alone leaves that histogram intact. */
+        double wt[256];
+        for (int k=0; k<256; k++) wt[k]=0.25;
+        for (int i=0; i<c->ntex; i++)
+            for (int j=0; j<TEX_SIZE; j++) wt[c->tex[i][j]]+=1;
+        changed=!valid || memcmp(wt,weights,sizeof wt);
+        memcpy(weights,wt,sizeof wt);
+    }
+    for (int i=0; i<c->nlt; i++) {
+        int dirty=!valid || i>=last_nl || memcmp(tables[i],c->lt[i],LT_SIZE);
+        if (dirty) {
+            memcpy(tables[i],c->lt[i],LT_SIZE);
+            queue_texture(ltabs,i,0,256,24,1,c->lt[i]);
+        }
+        if (dirty || changed || palette_changed) {
+            make_fit(fit[i],c->lt[i],pal,weights);
+            queue_texture(fits,i,0,2,24,16,fit[i]);
+        }
+    }
+    last_nt=c->ntex;
+    last_nl=c->nlt;
+    for (int i=0; i<c->notex; i++)
+        queue_texture(otex,i,0,c->otex_w[i],c->otex_h[i],1,c->opool+c->otex_at[i]);
+    for (int i=0; i<fx_nnew; i++) {
+        int j=fx_new[i];
+        const FxSprite *f=c->fx+j;
+        queue_texture(fx_pics,fx_slot[j],0,f->w,f->h,4,f->rgba);
+    }
+}
+
+static void upload_vertices(SDL_GPUCopyPass *cp, SDL_GPUBuffer *buffer, Uint32 off, Uint32 size)
+{
+    if (!size) return;
+    SDL_GPUTransferBufferLocation src={tbuf,off};
+    SDL_GPUBufferRegion dst={buffer,0,size};
+    SDL_UploadToGPUBuffer(cp,&src,&dst,true);
+}
+
 SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 {
     Capture *c = capture;
-    Uint32 vbytes, tbytes, off, obytes, ooff, fxbytes;
+    Uint32 vbytes, obytes, fxbytes;
     uint8_t *m;
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUCopyPass *cp;
@@ -1189,7 +1366,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     float cam[8], look[28];
     int i;
 
-    if (!port_gl || broken || !c || c->W <= 0 || c->H <= 0)
+    if (broken || !c || c->W <= 0 || c->H <= 0)
         return NULL;
     if (r != g_r) {                     /* a new renderer: its device's things are gone with the old */
         forget();
@@ -1202,13 +1379,13 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         return NULL;
     if (c->serial == drawn_serial)
         return shown;
-    drawn_serial = c->serial;
 
     vbytes = (Uint32)(c->nv * sizeof(GpuVert));
     obytes = (Uint32)(c->onv * sizeof(GpuObjVert));
-    fxbytes = fx_prepare(c);
-    tbytes = (Uint32)c->ntex * (TEX_SIZE + MIP_BYTES) + (Uint32)c->nlt * (LT_SIZE + FIT_BYTES) + 1024 + vbytes +
-             (Uint32)c->opool_used + obytes + fxbytes;
+    fxbytes=(Uint32)c->nfx*6*64;
+    if (!textures_valid) memset(fx_key,0,sizeof fx_key);
+    fx_prepare(c);
+    prepare_textures(c,pal,vbytes+obytes+fxbytes);
     if ((Uint32)c->nfx * 6 * 64 > fxbuf_size) {     /* the effects' rectangles */
         SDL_GPUBufferCreateInfo bi;
         if (fxbuf)
@@ -1233,138 +1410,27 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         if (!obuf)
             return NULL;
     }
-    if (!buffers(vbytes ? vbytes : 64, tbytes))
+    if (!buffers(vbytes ? vbytes : 64, upload_size ? upload_size : 64))
         return NULL;
     m = SDL_MapGPUTransferBuffer(dev, tbuf, true);
-    if (!m)
-        return NULL;
-    off = 0;
-    memcpy(m, c->tex, (size_t)c->ntex * TEX_SIZE);
-    off += (Uint32)c->ntex * TEX_SIZE;
-    memcpy(m + off, c->lt, (size_t)c->nlt * LT_SIZE);
-    off += (Uint32)c->nlt * LT_SIZE;
-    for (i = 0; i < 256; i++) {         /* 0xAARRGGBB to R, G, B, A */
-        m[off + i * 4 + 0] = (uint8_t)(pal[i] >> 16);
-        m[off + i * 4 + 1] = (uint8_t)(pal[i] >> 8);
-        m[off + i * 4 + 2] = (uint8_t)pal[i];
-        m[off + i * 4 + 3] = 255;
-    }
-    off += 1024;
-    memcpy(m + off, c->v, vbytes);
-    off += vbytes;
-    for (i = 0; i < c->ntex; i++) {     /* the colours and their mipmaps, the rows' fits (below) */
-        /* (made here and copied: each mip is made from the one before, and the transfer buffer is
-         * memory the card reads, slow to read back: 6 ms a picture made in it) */
-        static uint8_t mips[MIP_BYTES];
-        make_mips(mips, c->tex[i], pal);
-        memcpy(m + off + (size_t)i * MIP_BYTES, mips, MIP_BYTES);
-    }
-    off += (Uint32)c->ntex * MIP_BYTES;
-    {
-        double wt[256];
-        size_t j;
-        for (i = 0; i < 256; i++)
-            wt[i] = 0.25;               /* (every colour a little: a fit for colours no texture has) */
-        for (i = 0; i < c->ntex; i++)
-            for (j = 0; j < TEX_SIZE; j++)
-                wt[c->tex[i][j]] += 1;
-        for (i = 0; i < c->nlt; i++)
-            make_fit((float *)(m + off + (size_t)i * FIT_BYTES), c->lt[i], pal, wt);
-    }
-    ooff = off + (Uint32)c->nlt * FIT_BYTES;    /* the objects' texels, then their vertices */
-    memcpy(m + ooff, c->opool, c->opool_used);
-    memcpy(m + ooff + c->opool_used, c->ov, obytes);
-    fx_fill(c, m + ooff + c->opool_used + obytes);
+    if (!m) return NULL;
+    if (vbytes) memcpy(m,c->v,vbytes);
+    if (obytes) memcpy(m+vbytes,c->ov,obytes);
+    if (fxbytes) fx_fill(c,m+vbytes+obytes);
+    stage_textures(m);
     SDL_UnmapGPUTransferBuffer(dev, tbuf);
 
     cmd = SDL_AcquireGPUCommandBuffer(dev);
-    if (!cmd)
-        return NULL;
+    if (!cmd) return NULL;
     cp = SDL_BeginGPUCopyPass(cmd);
-    off = 0;
-    for (i = 0; i < c->ntex; i++, off += TEX_SIZE) {
-        SDL_GPUTextureTransferInfo src = { tbuf, off, 64, 64 };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = texels;
-        dst.layer = (Uint32)i;
-        dst.w = dst.h = 64;
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    for (unsigned j=0; j<upload_count; j++) {
+        const TextureUpload *u=&uploads[j];
+        SDL_GPUTextureTransferInfo src={tbuf,u->offset,u->pitch/u->bpp,u->dst.h};
+        SDL_UploadToGPUTexture(cp,&src,&u->dst,false);
     }
-    for (i = 0; i < c->nlt; i++, off += LT_SIZE) {
-        SDL_GPUTextureTransferInfo src = { tbuf, off, 256, 24 };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = ltabs;
-        dst.layer = (Uint32)i;
-        dst.w = 256;
-        dst.h = 24;
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
-    }
-    {
-        SDL_GPUTextureTransferInfo src = { tbuf, off, 256, 1 };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = paltex;
-        dst.w = 256;
-        dst.h = 1;
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
-        off += 1024;
-    }
-    if (vbytes) {
-        SDL_GPUTransferBufferLocation src = { tbuf, off };
-        SDL_GPUBufferRegion dst = { vbuf, 0, vbytes };
-        SDL_UploadToGPUBuffer(cp, &src, &dst, true);
-    }
-    off += vbytes;
-    for (i = 0; i < c->ntex; i++) {
-        Uint32 o = off + (Uint32)i * MIP_BYTES;
-        int lv, n;
-        for (lv = 0, n = 64; lv < MIPS; lv++, n /= 2) {
-            SDL_GPUTextureTransferInfo src = { tbuf, o, (Uint32)n, (Uint32)n };
-            SDL_GPUTextureRegion dst;
-            SDL_zero(dst);
-            dst.texture = colours;
-            dst.mip_level = (Uint32)lv;
-            dst.layer = (Uint32)i;
-            dst.w = dst.h = (Uint32)n;
-            dst.d = 1;
-            SDL_UploadToGPUTexture(cp, &src, &dst, false);
-            o += (Uint32)n * n * 4;
-        }
-    }
-    off += (Uint32)c->ntex * MIP_BYTES;
-    for (i = 0; i < c->notex; i++) {
-        SDL_GPUTextureTransferInfo src = { tbuf, ooff + (Uint32)c->otex_at[i], (Uint32)c->otex_w[i], (Uint32)c->otex_h[i] };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = otex;
-        dst.layer = (Uint32)i;
-        dst.w = (Uint32)c->otex_w[i];
-        dst.h = (Uint32)c->otex_h[i];
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
-    }
-    if (obytes) {
-        SDL_GPUTransferBufferLocation src = { tbuf, ooff + (Uint32)c->opool_used };
-        SDL_GPUBufferRegion dst = { obuf, 0, obytes };
-        SDL_UploadToGPUBuffer(cp, &src, &dst, true);
-    }
-    fx_upload(c, cp, ooff + (Uint32)c->opool_used + obytes);
-    for (i = 0; i < c->nlt; i++) {
-        SDL_GPUTextureTransferInfo src = { tbuf, off + (Uint32)i * FIT_BYTES, 2, 24 };
-        SDL_GPUTextureRegion dst;
-        SDL_zero(dst);
-        dst.texture = fits;
-        dst.layer = (Uint32)i;
-        dst.w = 2;
-        dst.h = 24;
-        dst.d = 1;
-        SDL_UploadToGPUTexture(cp, &src, &dst, false);
-    }
+    upload_vertices(cp,vbuf,0,vbytes);
+    upload_vertices(cp,obuf,vbytes,obytes);
+    upload_vertices(cp,fxbuf,vbytes+obytes,fxbytes);
     SDL_EndGPUCopyPass(cp);
 
     SDL_zero(cti);
@@ -1475,6 +1541,8 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     weather_pass(cmd, c, cam, pal);
     if (!SDL_SubmitGPUCommandBuffer(cmd))
         return NULL;
+    textures_valid=1;
+    drawn_serial=c->serial;
     port_gl_ok = 1;
     {
         static int told;                /* (the first picture, then the first with objects, with effects) */
@@ -1495,7 +1563,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 const uint16_t *port_gl_mask(void *capture, int row)
 {
     const Capture *c = capture;
-    if (!port_gl || broken || !c || !c->mask || !shown || c->serial != drawn_serial || row < 0 || row >= c->H)
+    if (broken || !c || !c->mask || !shown || c->serial != drawn_serial || row < 0 || row >= c->H)
         return NULL;
     return c->mask + (size_t)row * c->W;
 }
@@ -1503,7 +1571,7 @@ const uint16_t *port_gl_mask(void *capture, int row)
 SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy, float a)
 {
     float map[4];
-    if (!port_gl || broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex)
+    if (broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex)
         return NULL;
     if (mix && mix_for != color) {      /* a new picture size: made again with the new target */
         SDL_DestroyGPURenderState(mix);
@@ -1555,4 +1623,96 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
     map[3] = a;
     SDL_SetGPURenderStateFragmentUniforms(mix, 0, map, sizeof map);
     return mix;
+}
+
+/* Replay draw lists cross the process boundary once. Only the window
+ * thread owns a GPU device. It submits geometry directly, with no GPU
+ * readback or JPEG step for normal playback. */
+int port_gl_replay_ready(SDL_Renderer *r)
+{
+    if (broken || !r || !SDL_GetGPURendererDevice(r)) return 0;
+    if (r!=g_r) {
+        forget();
+        if (!setup(r)) { gl_off(); return 0; }
+    }
+    return 1 | (fx_ready ? 2 : 0) | (port_gl_wx_on ? 4 : 0);
+}
+
+void port_gl_replay_mode(int flags)
+{
+    port_gl_replay = flags;
+    port_gl_ok = flags!=0;
+    fx_ready = (flags&2)!=0;
+    port_gl_wx_on = (flags&4)!=0;
+}
+
+/* Both processes run the same build. Copy only used array elements.
+ * The receiver binds all array bases locally, never following a foreign
+ * pointer. The sprite key is an opaque content identifier. */
+static int packet_arrays(Capture *c, uint8_t *buf, int send)
+{
+    size_t pos=sizeof *c;
+    if ((unsigned)c->ntex>TEX_MAX || (unsigned)c->nlt>LT_MAX ||
+        (unsigned)c->notex>OTEX_MAX || (unsigned)c->nfx>FXS_MAX ||
+        c->nv>PORT_GL_PACKET/sizeof *c->v || c->onv>PORT_GL_PACKET/sizeof *c->ov ||
+        c->opool_used>OPOOL) return 0;
+    for (int i=0; i<c->notex; i++) {
+        unsigned w=c->otex_w[i], h=c->otex_h[i];
+        if (w>OTEX_DIM || h>OTEX_DIM || c->otex_at[i]>c->opool_used ||
+            w*h>c->opool_used-c->otex_at[i]) return 0;
+    }
+#define ARRAY(field, bytes) do { \
+    size_t n=(bytes); \
+    if (n>PORT_GL_PACKET-pos) return 0; \
+    if (send) { if (n) memcpy(buf+pos,c->field,n); } \
+    else c->field=(void *)(buf+pos); \
+    pos+=n; \
+} while (0)
+    ARRAY(v,c->nv*sizeof *c->v);
+    ARRAY(ov,c->onv*sizeof *c->ov);
+    ARRAY(tex,c->ntex*TEX_SIZE);
+    ARRAY(lt,c->nlt*LT_SIZE);
+    ARRAY(mask,(size_t)c->W*c->H*sizeof *c->mask);
+    ARRAY(opool,c->opool_used);
+    for (int i=0; i<c->nfx; i++) {
+        unsigned w=c->fx[i].w,h=c->fx[i].h;
+        if (w>FX_DIM || h>FX_DIM) return 0;
+        ARRAY(fx[i].rgba,w*h*4u);
+    }
+#undef ARRAY
+    return 1;
+}
+
+int port_gl_send(void *capture, void *buffer)
+{
+    Capture *src=capture, *out=buffer;
+    if (!src || !src->mask || !packet_arrays(src,buffer,1)) return 0;
+    *out=*src;
+    out->canvas=NULL;
+    out->v=NULL;
+    out->ov=NULL;
+    out->tex=NULL;
+    out->lt=NULL;
+    out->mask=NULL;
+    out->opool=NULL;
+    memset(out->tex_ptr,0,sizeof out->tex_ptr);
+    memset(out->lt_ptr,0,sizeof out->lt_ptr);
+    memset(out->otex_key,0,sizeof out->otex_key);
+    for (int i=0; i<src->nfx; i++) {
+        const FxSprite *f=src->fx+i;
+        out->fx[i].key=(void *)(uintptr_t)(SDL_crc32(0,f->rgba,f->w*f->h*4u)|1u);
+        out->fx[i].rgba=NULL;
+    }
+    memset(out->fx+src->nfx,0,(FXS_MAX-src->nfx)*sizeof *out->fx);
+    return 1;
+}
+
+void *port_gl_receive(void *buffer,int w,int h)
+{
+    static Capture local;
+    memcpy(&local,buffer,sizeof local);
+    if (w<=0 || h<=0 || w>1920 || h>1080 || local.W!=w || local.H!=h ||
+        local.GW!=w || local.GH!=h || !packet_arrays(&local,buffer,0)) return NULL;
+    local.serial=++serial;
+    return &local;
 }

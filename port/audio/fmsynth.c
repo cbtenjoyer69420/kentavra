@@ -8,9 +8,8 @@
  * four-operator through a note's release, split only when a two-operator note takes one of
  * their channels, and taken from another note by priority when none is free.  A channel's pitch
  * bend reaches 12 semitones, as with both of the game's drivers (P104: the base music's doubled
- * lines are detuned by small bends).  Played twice as loud as the chip puts it out (P106: the
- * emulated OPL3's own level, the card's, was very quiet next to the General MIDI and AWE32
- * music), a peak limiter keeping the few loudest moments under full scale.
+ * lines are detuned by small bends). OPL3 follows the Steam release's DOSBox Staging
+ * timing and gain. OPL2 keeps Freefall's original gain and resampling.
  *
  * Timbre files (Miles "global timbre library", e.g. FF.AD / FF.OPL): a directory of
  * (patch, bank, offset) entries ending in patch = bank = 0xFF; each timbre is
@@ -21,6 +20,7 @@
  * algorithm puts out are the loud ones of the timbres).  Bank 127 holds the percussion
  * (patch = note). */
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "miles_int.h"
@@ -110,7 +110,13 @@ static void wr(int reg, int val)
 {
     if (!opl3 && (reg & 0x100))
         return;
-    OPL3_WriteReg(&chip, (uint16_t)reg, (uint8_t)val);
+    /* The Sound Blaster driver writes one register at a time. Spacing
+     * these by two chip clocks matters for retriggers and note attacks.
+     * Initialise the idle chip directly before any notes can play. */
+    if (opl3 && is_open)
+        OPL3_WriteRegBuffered(&chip, (uint16_t)reg, (uint8_t)val);
+    else
+        OPL3_WriteReg(&chip, (uint16_t)reg, (uint8_t)val);
 }
 
 static const Timbre *find_timbre(int bank, int patch)
@@ -280,6 +286,8 @@ static void update(int vi, int key_on, int flags)
     }
     if (flags & UPD_C0) {
         int out = 0;
+        /* SBPRO2.MDI at 0x3596 clears bit 4 for low pan and bit 5
+         * for high pan. Preserve the driver's channel order. */
         if (opl3)
             out = c->pan <= 27 ? 0x20 : c->pan >= 100 ? 0x10 : 0x30;
         wr(0xC0 + chan_reg[p], (c0 & 0x0F) | out);
@@ -549,11 +557,77 @@ void fm_msg(int status, int d1, int d2)
     }
 }
 
-/* P106: the FM music's level: twice the chip's, through a peak limiter (instant attack, 80 ms
- * release) that holds it under 29,000.  Over all 92 pieces the music is 6 dB louder (5.4 dB the
- * least); the limiter turns it down by more than 1 dB 0.7 % of the time (OPL3; OPL2 0.2 %), by
- * 4.4 dB at the most, for a moment. */
-#define FM_GAIN 2.0f
+/* DOSBox Staging runs the chip at its native rate, then band-limits the
+ * conversion to the mixer rate. Use an exact integer clock and a short
+ * windowed-sinc filter here. Linear interpolation loses high frequencies
+ * and Nuked's fixed-point rate rounds 44100 / 49716. */
+#define CHIP_RATE 49716
+#define TAPS 64
+#define PHASES 128
+static float kernel[PHASES][TAPS];
+static int16_t history[2*TAPS][2];
+static int phase, cursor;
+static double hp_b, hp_a1, hp_a2, hp_state[2][2];
+
+static void reset_resampler(void)
+{
+    const double pi = 3.141592653589793;
+    const double cutoff = 0.92 * MIX_RATE / CHIP_RATE;
+    /* The Steam mixer's 20 Hz Butterworth high-pass removes DC from
+     * some FM patches. Apply it here without changing speech or SFX. */
+    const double k = tan(pi * 20.0 / MIX_RATE);
+    hp_b = 1.0 / (1.0 + sqrt(2.0)*k + k*k);
+    hp_a1 = 2.0 * (k*k - 1.0) * hp_b;
+    hp_a2 = (1.0 - sqrt(2.0)*k + k*k) * hp_b;
+    memset(hp_state, 0, sizeof hp_state);
+    if (!kernel[0][TAPS/2]) {
+        for (int p = 0; p < PHASES; p++) {
+            double sum = 0;
+            for (int j = 0; j < TAPS; j++) {
+                double x = j - (TAPS/2 - 1) - (double)p / PHASES;
+                double w = 2*pi*x / TAPS;
+                double sinc = x == 0 ? cutoff : sin(pi*cutoff*x)/(pi*x);
+                kernel[p][j] = (float)(sinc * (0.42 + 0.5*cos(w) + 0.08*cos(2*w)));
+                sum += kernel[p][j];
+            }
+            for (int j = 0; j < TAPS; j++)
+                kernel[p][j] /= (float)sum;
+        }
+    }
+    memset(history, 0, sizeof history);
+    cursor = 0;
+    phase = MIX_RATE;
+}
+
+static float highpass(int channel, float sample)
+{
+    double *state = hp_state[channel];
+    double x = hp_b * sample, y = x + state[0];
+    state[0] = state[1] - 2.0*x - hp_a1*y;
+    state[1] = x - hp_a2*y;
+    return (float)y;
+}
+
+static void opl3_frame(float *left, float *right)
+{
+    while (phase >= MIX_RATE) {
+        OPL3_Generate(&chip, history[cursor]);
+        memcpy(history[cursor+TAPS], history[cursor], sizeof history[0]);
+        cursor = (cursor+1) % TAPS;
+        phase -= MIX_RATE;
+    }
+    const float *k = kernel[phase * PHASES / MIX_RATE];
+    float l = 0, r = 0;
+    for (int j = 0; j < TAPS; j++) {
+        l += history[cursor+j][0] * k[j];
+        r += history[cursor+j][1] * k[j];
+    }
+    phase += CHIP_RATE;
+    *left = highpass(0, l * 1.5f);
+    *right = highpass(1, r * 1.5f);
+}
+
+/* Keep Freefall's peak protection for loud passages. */
 #define FM_LIMIT 29000.0f
 static float lim_gain = 1.0f;
 
@@ -566,9 +640,13 @@ void fm_render(int32_t *mix, int frames)
         return;
     for (i = 0; i < frames; i++) {
         float l, r, pk;
-        OPL3_GenerateResampled(&chip, s);
-        l = s[0] * FM_GAIN;
-        r = s[1] * FM_GAIN;
+        if (opl3)
+            opl3_frame(&l, &r);
+        else {
+            OPL3_GenerateResampled(&chip, s);
+            l = s[0] * 2.0f;
+            r = s[1] * 2.0f;
+        }
         pk = l < 0 ? -l : l;
         if ((r < 0 ? -r : r) > pk)
             pk = r < 0 ? -r : r;
@@ -642,7 +720,9 @@ static void reset_chip(void)
     static const int op_bases[] = { 0x20, 0x40, 0x60, 0x80, 0xE0 };
     static const int op_vals[] = { 1, 0x3F, 0xFF, 0x0F, 0 };
 
-    OPL3_Reset(&chip, MIX_RATE);
+    OPL3_Reset(&chip, opl3 ? CHIP_RATE : MIX_RATE);
+    if (opl3)
+        reset_resampler();
     reg104 = 0;
     if (opl3) {
         wr(0x105, 1);
@@ -690,6 +770,7 @@ int fm_open(const char *timbre_file, int want_opl3)
         chans[i].bender = 0x2000;
         chans[i].range = 12;                /* P104: 12 semitones, as SBPRO2.MDI (DOSBox) */
     }
+    is_open = 0;
     reset_chip();
     lim_gain = 1.0f;
     is_open = 1;

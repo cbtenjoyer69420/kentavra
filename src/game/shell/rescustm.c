@@ -982,6 +982,10 @@ void rsb_2D0F90(void)
     fix fx, fy, x, y;
     uchar sq = 0;
     short state0 = *(short *)tnm_state_ptr;
+#ifndef TN_WATCOM_ABI
+    extern short demo_spawn_seed(short);
+    state0 = demo_spawn_seed(state0);
+#endif
 
     game_rnd_35B704.f_Seed(&game_rnd_35B704, (long)state0);
     lg_memset(rsb_used, 0, 0, 0x20);

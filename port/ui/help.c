@@ -33,7 +33,7 @@
 #include "cockpitpack.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
-#define STBTT_STATIC
+/* Shared with the replay screen's glyph atlas. */
 #include "stb/stb_truetype.h"
 
 extern const unsigned char port_font_sans[], port_font_sans_bold[];

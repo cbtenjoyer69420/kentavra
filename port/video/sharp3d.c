@@ -29,6 +29,10 @@
 #include "arms.h"
 #include "helmetfx.h"
 #include "edms.h"
+#include "replays.h"
+#include "g6_a.h"
+#include "res.h"
+#include "g2_a.h"
 
 #undef ff_col_ybuf
 #undef sky_cols_save
@@ -779,6 +783,7 @@ int port_arms_shot(long kind, fix *x, fix *y, fix *z)
 {
     fix px, py, pz, k;
     long sx, sy;
+    if (demo_reading) return demo_weapon(0,kind,x,y,z);
     if (!shot_live(kind))
         return 0;
     sx = lroundf(shot_x);
@@ -789,6 +794,7 @@ int port_arms_shot(long kind, fix *x, fix *y, fix *z)
     *x = shot_view.x + fix_mul(px - shot_view.x, k);
     *y = shot_view.y + fix_mul(py - shot_view.y, k);
     *z = shot_view.z + fix_mul(pz - shot_view.z, k);
+    if (demo_writing) demo_weapon(0,kind,x,y,z);
     return 1;
 }
 
@@ -811,6 +817,7 @@ void port_arms_free_aim(long kind, long type, const void *pview, fix *x, fix *y,
     Q px, py, pz, vec[3], range, hit[3];
     terrain_ff tff;
     long me = -1, i;
+    if (demo_reading) { demo_weapon(1,kind,x,y,z); return; }
     if (!shot_live(kind) || type <= 0 || type >= 0x30)
         return;
     o = &ord_table[type];
@@ -871,6 +878,450 @@ void port_arms_free_aim(long kind, long type, const void *pview, fix *x, fix *y,
     *x = (fix)lround((ex + dx * aim) / 6 * 65536);
     *y = (fix)lround((ey + dy * aim) / 6 * 65536);
     *z = (fix)lround((ez + dz * aim) / 6 * 65536);
+    if (demo_writing) demo_weapon(1,kind,x,y,z);
+}
+
+static FfView photo_view;
+static FfCamera photo_camera;
+static int photo_ready;
+
+static void sharp_tables(int kx, int ky, int w, int h, int e)
+{
+    port_ff_col_ybuf = big_col_ybuf;
+    port_sky_cols_save = big_sky_cols;
+    port_vd_spans = big_spans;
+    port_vd_spans_max = SPANS_BIG;
+    port_sky_start = big_sky_start;
+    port_sky_shade = big_sky_shade;
+    port_sky_dv = big_sky_dv;
+    port_sky_du = big_sky_du;
+    port_sky_u = big_sky_u;
+    port_sky_v = big_sky_v;
+    port_sky_refl_row = big_sky_refl_row;
+    port_s3d_kx = kx;
+    port_s3d_ky = ky;
+    port_s3d_low_h = h;
+    port_s3d_low_w = w;
+    port_s3d_cols = (w + 2 * e > 0x140 ? w + 2 * e : 0x140) * kx;
+    port_s3d_ex = e * kx;
+}
+
+static void restore_tables(void)
+{
+    port_s3d_on = 0;
+    port_s3d_tr128 = 0;
+    port_s3d_mul = 1;
+    port_s3d_haze_ltab = NULL;
+    port_s3d_kx = 1;
+    port_s3d_ky = 1;
+    port_s3d_cols = 0x140;
+    port_s3d_ex = 0;
+    port_s3d_fov_x = 0;
+    port_ff_col_ybuf = ff_col_ybuf;
+    port_sky_cols_save = sky_cols_save;
+    port_vd_spans = vd_spans;
+    port_vd_spans_max = 0x800;
+    port_sky_start = sky_start;
+    port_sky_shade = sky_shade;
+    port_sky_dv = sky_dv;
+    port_sky_du = sky_du;
+    port_sky_u = sky_u;
+    port_sky_v = sky_v;
+    port_sky_refl_row = sky_refl_row;
+}
+
+/* BipedIdleTurn resets an unseen soldier's gait below four pixels.
+ * While simulating TN.REC, only collect inputs. The animation routines
+ * query terrain and consume random values, so they must not run until
+ * after the last physics tick. Use the space reserved for each output
+ * pose for its short-lived inputs. Never copy these records to disk as
+ * part of the saved replay. */
+typedef struct {
+    GameEntity entity;
+    ulong time, dt;
+    int suit;
+    uchar arms[0x402-0x3f2];
+} Gait;
+static GamePBA models[GAME_MAX_PBA][12];
+_Static_assert(sizeof(Gait)<=sizeof(((ReplayPose *)0)->joints),"pose scratch");
+
+int replay_gather_gaits(const ReplayFrame *frame, ReplayPose *poses)
+{
+    int count=0;
+    if (!game_frame_dt || game_frame_dt>1000) return 0;
+    for (int i=0; i<frame->pic.count && count<RP_POSES; i++) {
+        const ReplayUnit *u=frame->units+i;
+        if (u->cls!=1 || u->id==frame->pic.player || !u->id || u->id>=GAME_MAX_ENTITIES) continue;
+        GameEntity *e=ENT(u->id);
+        unsigned slot=e->slot;
+        if (!e->active || e->cls!=1 || e->type!=u->type || slot>=GAME_MAX_PBA ||
+            e->x!=u->x || e->y!=u->y || e->z!=u->z) continue;
+        GamePBA *p=game_pba+slot;
+        uchar *bp=(uchar *)&p->suit;
+        int n=bp[15]+bp[16], detail;
+        memcpy(&detail,bp+5,4);
+        if (detail>=4 || n<1 || n>RP_JOINTS || bp[4]==3 || (unsigned)p->suit>=12) continue;
+        GamePBA *model=&models[slot][p->suit];
+        if (!model->f000) *model=*p;
+        Gait gait={*e,game_time,game_frame_dt,p->suit};
+        memcpy(gait.arms,(uchar *)p+0x3f2,sizeof gait.arms);
+        poses[count]=(ReplayPose){.id=u->id,.count=n};
+        memcpy(poses[count++].joints,&gait,sizeof gait);
+    }
+    return count;
+}
+
+void replay_animate(ReplayPose *poses, int count)
+{
+    static GamePBA motion[GAME_MAX_PBA];
+    static ulong last[GAME_MAX_PBA];
+    long np;
+    int was=pass_begin(&np);
+    for (int i=0; i<count; i++) {
+        ReplayPose *pose=poses+i;
+        Gait g;
+        memcpy(&g,pose->joints,sizeof g);
+        int slot=g.entity.slot, id=pose->id;
+        *ENT(id)=g.entity;
+        game_time=g.time;
+        game_frame_dt=g.dt;
+        GamePBA *p=game_pba+slot, *prev=motion+slot;
+        int reset=prev->f000!=id || prev->suit!=g.suit || g.time-last[slot]!=g.dt;
+        *p=reset ? models[slot][g.suit] : *prev;
+        p->f000=id;
+        memcpy((uchar *)p+0x3f2,g.arms,sizeof g.arms);
+        uchar *bp=(uchar *)&p->suit, *segments=bp+0x21;
+        memcpy(bp+0x15,&segments,sizeof segments);
+        if (reset) biped_27EE34(id);
+        else {
+            int detail=1024;
+            memcpy(bp+5,&detail,4);
+            biped_2814E4(id,(g.dt<<16)/1000,g.time*66);
+        }
+        drawobj_29C508(slot,1024);
+        memcpy(pose->joints,bp+0xd1,pose->count*12);
+        last[slot]=g.time;
+        *prev=*p;
+    }
+    pass_end(was,np);
+}
+
+static void record_poses(void)
+{
+    long np;
+    int was = pass_begin(&np);
+    replay_capture_world();
+    /* PBA skeletons store absolute world coordinates independently of
+     * their grid positions. Pose offscreen suits too, inside this pass. */
+    for (int id=1; id<GAME_MAX_ENTITIES; id++) {
+        GameEntity *e = ENT(id);
+        if (!e->active || e->cls != 1 || (unsigned)e->slot >= GAME_MAX_PBA) continue;
+        uchar *bp = (uchar *)&game_pba[e->slot].suit;
+        uchar *sk = bp+13;
+        drawobj_29C508(e->slot,1024);
+        replay_capture_pose(id,bp+0xD1,sk[2]+sk[3]);
+    }
+    pass_end(was, np);
+}
+
+/* Use only the renderer's own model and resource handles. Rebuild the
+ * visibility buckets for the recorded poses inside the scratch pass. */
+static int pose_units(const ReplayShot *shot)
+{
+    int overflow = 1, player = 0;
+    GameEntity original[GAME_MAX_ENTITIES];
+    static GamePBA suits[GAME_MAX_PBA];
+    memcpy(suits,game_pba,sizeof suits);
+    int suit = 0;
+    memcpy(original,game_entities,sizeof original);
+    memset(game_entities,0,sizeof original);
+    memset(grid_hash,0,sizeof grid_hash);
+    memset(grid_squares,0,sizeof grid_squares);
+    for (int i=0; i<shot->count && i<RP_UNITS; i++) {
+        const ReplayUnit *u = shot->units+i;
+        int id = u->id;
+        if (!id || id >= GAME_MAX_ENTITIES || (ulong)u->x >= 0x2000000 ||
+            (ulong)u->y >= 0x2000000 || u->z < -0x800000 || u->z > 0x1000000) continue;
+        GameEntity *e = ENT(id);
+        if (shot->has_effects && (u->cls==5 || u->cls==6)) {
+            if (!replay_effect_model(&shot->effects,u,e)) continue;
+        } else {
+            int model = id;
+            if (!original[model].active || original[model].cls != u->cls || original[model].type != u->type) {
+                for (model=1; model<GAME_MAX_ENTITIES; model++)
+                    if (original[model].active && original[model].cls == u->cls && original[model].type == u->type) break;
+                if (model == GAME_MAX_ENTITIES) {
+                    if (u->cls != original[game_player_entity].cls) continue;
+                    model = game_player_entity;
+                }
+            }
+            *e = original[model];
+        }
+        if (shot->has_effects) {
+            const ReplayEffect *v = shot->effects.entity+id;
+            e->f1d = v->pitch;
+            e->f1f = v->bank;
+            if (e->cls==0 && v->variant<=1) game_cls0[e->slot][6] = v->variant;
+            if (e->cls==4 && v->variant<=1) game_cls4[e->slot][0x78] = v->variant;
+        }
+        e->x = u->x;
+        e->y = u->y;
+        e->z = u->z;
+        e->heading = u->heading;
+        if (e->cls == 1) {
+            if ((unsigned)e->slot >= GAME_MAX_PBA || suit >= GAME_MAX_PBA) continue;
+            GamePBA *pba = game_pba+suit;
+            *pba = suits[e->slot];
+            e->slot = suit++;
+            pba->f000 = id;
+            uchar *bp = (uchar *)&pba->suit;
+            uchar *sk = bp+13;
+            /* Rebind the in-record segment pointer after copying a model.
+             * As in biped_27F150, use only the installed skeleton resources.
+             * Dimensions and random head selection are unnecessary here. */
+            uchar *segments = bp+0x21;
+            if (u->suit >= 1 && u->suit <= 11 && pba->suit != u->suit-1) {
+                int type = u->suit-1;
+                pba->suit = type;
+                ResExtract(type==6 || type==7 || type==9 ? 0x375 : 0x374,sk);
+                for (int j=0; j<sk[1]; j++) {
+                    uint32_t ref;
+                    memcpy(&ref,segments+16*j+4,sizeof ref);
+                    ref = (ref+type*7+0x320)<<16;
+                    memcpy(segments+16*j+4,&ref,sizeof ref);
+                }
+            }
+            memcpy(sk+8,&segments,sizeof segments);
+            int found = 0;
+            for (int j=0; j<shot->poses && j<RP_POSES; j++) {
+                const ReplayPose *pose = shot->pose+j;
+                if (pose->id != id || pose->count > RP_JOINTS || pose->count != sk[2]+sk[3]) continue;
+                memcpy(bp+0xD1,pose->joints,pose->count*12);
+                /* Keep drawobj_29C508 from recomputing the captured pose. */
+                int32_t detail = 0x7fffffff;
+                memcpy(bp+5,&detail,sizeof detail);
+                found = 1;
+                break;
+            }
+            if (!found) continue;
+        }
+        e->f05 = i+1;
+        if (id == shot->player) player = id;
+        int x = u->x >> 16, y = u->y >> 16, h = GRID_HASH(x,y);
+        while (grid_hash[h].sq) {
+            GridSquare *s = grid_squares+grid_hash[h].sq;
+            if (s->x == x && s->y == y) break;
+            if (!grid_hash[h].next) grid_hash[h].next = overflow++;
+            h = grid_hash[h].next;
+        }
+        grid_squares[i+1] = (GridSquare){.x=x,.y=y,.ent=id,.next=grid_hash[h].sq,.ent_next=i+1};
+        grid_hash[h].sq = i+1;
+    }
+    return player;
+}
+
+/* Most frames use the simulated scene directly. A checksum alone does
+ * not cover animations, objects without physics, or newly spawned shots. */
+static int same_scene(const ReplayShot *shot)
+{
+    if (!shot->step || game_player_entity!=shot->player || game_time!=shot->effects.time) return 0;
+    int i=0;
+    for (int id=1; id<GAME_MAX_ENTITIES; id++) {
+        GameEntity *e = ENT(id);
+        if (!e->active) continue;
+        if (i>=shot->count) return 0;
+        const ReplayUnit *u = &shot->units[i++];
+        if (id!=u->id || e->cls!=u->cls || e->type!=u->type || e->x!=u->x ||
+            e->y!=u->y || e->z!=u->z || e->heading!=u->heading) return 0;
+    }
+    if (i!=shot->count) return 0;
+    /* Recorded group numbers and live particle handles are different
+     * namespaces. Use the complete live pools or rebuild all their users. */
+    static ReplayEffects fx;
+    replay_effects_save(&fx);
+    fx.seed = shot->effects.seed;
+    memcpy(fx.line_seed,shot->effects.line_seed,sizeof fx.line_seed);
+    return !memcmp(&fx,&shot->effects,sizeof fx);
+}
+
+/* Save only the indexed instruments and the stencil. The 3D viewport
+ * will be drawn by the same HD pass as the other cameras, at view time.
+ * Comparing against the original view preserves labels and the reticle
+ * drawn after the world pass. Zeroing the hole also keeps deltas small. */
+static uint8_t pilot_low[320*480], pilot_window[320*480];
+static int pilot_x, pilot_y, pilot_w, pilot_h;
+static float pilot_zoom;
+
+static void pilot_view(const grs_canvas *lc, const FfCamera *cam)
+{
+    int w=lc->bm.w,h=lc->bm.h,row=tnui_back_canvas.bm.row;
+    long off=lc->bm.bits-tnui_back_canvas.bm.bits;
+    pilot_w=0;
+    if (off<0 || row<=0 || w<=0 || h<=0 || w>320 || h>480 ||
+        off%row+w>row || off/row+h>tnui_back_canvas.bm.h) return;
+    pilot_x=off%row;
+    pilot_y=off/row;
+    pilot_w=w;
+    pilot_h=h;
+    pilot_zoom=cam->zoom/65536.f;
+    for (int y=0; y<h; y++) memcpy(pilot_low+y*w,lc->bm.bits+y*lc->bm.row,w);
+}
+
+float replay_helmet(uint8_t *picture, int w, int h, float *center)
+{
+    int n=w*h, visible=0;
+    memset(picture+n,0,(n+7)/8);
+    if (!pilot_w || pilot_x+pilot_w>w || pilot_y+pilot_h>h) return 0;
+    port_s3d_frame f={.x=pilot_x,.y=pilot_y,.win=pilot_window};
+    win_shape(&f,pilot_w,pilot_h);
+    for (int y=0; y<pilot_h; y++) {
+        for (int x=0; x<pilot_w; x++) {
+            int i=(pilot_y+y)*w+pilot_x+x, j=y*pilot_w+x;
+            if (pilot_window[j] && picture[i]==pilot_low[j]) {
+                picture[n+(i>>3)] |= 1<<(i&7);
+                picture[i]=0;
+                visible++;
+            }
+        }
+    }
+    *center=(pilot_y+pilot_h*.5f)/h;
+    static int logged;
+    if (!logged && visible) {
+        port_log("Replay helmet: %dx%d, view %d,%d %dx%d, zoom %.3f, %d clear pixels\n",
+                 w,h,pilot_x,pilot_y,pilot_w,pilot_h,pilot_zoom,visible);
+        logged=1;
+    }
+    float zoom=pilot_zoom*pilot_w/w;
+    pilot_w=0;
+    return zoom;
+}
+
+void *replay_gl_capture;
+
+int replay_native(ReplayImage *image, const ReplayShot *shot)
+{
+    static uchar pixels[MARGIN + RP_WIDTH*RP_HEIGHT + MARGIN];
+    if (!photo_ready || !game_438C20 || game_player_entity <= 0 || game_player_entity >= GAME_MAX_ENTITIES) return 0;
+    FfView view = photo_view;
+    FfCamera cam = photo_camera;
+    grs_canvas cv;
+    long np, aspect = grd_cap->aspect;
+    const ReplayCamera *c = &shot->cam;
+    int scale = !c->reference ? 6 : c->mode==RP_CLEAN ? 2 : 1;
+    image->width = 320*scale;
+    image->height = 180*scale;
+    int width = 320*scale, height = 180*scale;
+    float zoom = c->zoom;
+    port_fx_update();
+    image->eye = (ReplayEye){view.x,view.y,view.z,view.heading,view.pitch};
+    int was = pass_begin(&np);
+    /* Full-detail replay views can project many more joints than the
+     * original 1,000-point pool. g3_start_frame builds its free list here.
+     * pass_end restores the live renderer's globals and pool. */
+    static g3s_point replay_points[16384];
+    point_list = replay_points;
+    n_points = sizeof replay_points / sizeof *replay_points;
+    int live = !shot->animated && same_scene(shot);
+    static unsigned views, matched;
+    if (shot->step) {
+        matched += live;
+        if (++views%500==0) port_log("TN.REC rendered %u views, %u corrected\n",views,views-matched);
+    }
+    if (shot->count && shot->has_effects) replay_effects_begin(&shot->effects,live);
+    int player = shot->count && !live ? pose_units(shot) : game_player_entity;
+    if (shot->count && c->mode<=RP_CLEAN && player) {
+        const ReplayEye *eye = &shot->eye;
+        if ((ulong)eye->x<0x2000000 && (ulong)eye->y<0x2000000 && eye->z>=-0x800000 && eye->z<0x1000000) {
+            view.x = eye->x;
+            view.y = eye->y;
+            view.z = eye->z;
+            view.heading = eye->yaw;
+            view.pitch = eye->pitch;
+        }
+        zoom = c->mode==RP_PILOT && shot->pilot_zoom>0 ? shot->pilot_zoom : 1.15f;
+    } else if (shot->count && c->mode==RP_CHASE && player) {
+        GameEntity *me = ENT(player);
+        view.heading = me->heading;
+        view.x = me->x - fix_mul(fix_cos(view.heading),0x13000);
+        view.y = me->y - fix_mul(fix_sin(view.heading),0x13000);
+        view.z = me->z+0xa000;
+        if ((ulong)view.x<0x2000000 && (ulong)view.y<0x2000000) {
+            fix floor = map_2949C4(view.x,view.y)+0x4800;
+            if (view.z<floor) view.z = floor;
+        }
+        view.pitch = fix_atan2(view.z-me->z-0x4800,0x13000);
+        zoom = 1.1875f;
+    } else if (c->mode >= RP_ORBIT) {
+        view.x = (fix)(65536*fminf(511.95f,fmaxf(.05f,c->x)));
+        view.y = (fix)(65536*fminf(511.95f,fmaxf(.05f,c->y)));
+        view.z = (fix)(65536*fminf(150,fmaxf(-100,c->z)));
+        fix floor = map_2949C4(view.x,view.y) + 0x1000;
+        if (view.z < floor) view.z = floor;
+        view.heading = (ushort)(int)(c->yaw*10430.378f);
+        view.pitch = (ushort)(int)(c->pitch*10430.378f);
+    }
+    view.bank = 0;
+    if (player && (labs(view.x-ENT(player)->x) > 0x3800 || labs(view.y-ENT(player)->y) > 0x3800 ||
+                   labs(view.z-ENT(player)->z) > 0x9000)) player = 0;
+    memcpy(view.g_5a,&player,2);
+    memset(game_438C20,0,sizeof(HviewList));
+    sharp_tables(scale,scale,320,180,0);
+    port_s3d_tr128 = port_terrain > 0;
+    port_s3d_mul = port_s3d_tr128 ? 16 : 4;
+    if (port_terrain || port_far_smooth || port_fog) {
+        haze_tables();
+        port_s3d_haze_ltab = haze_ltab;
+    }
+    port_s3d_on = 1;
+    port_fog_begin(&cam,NULL);
+    memset(pixels+MARGIN,0,width*height);
+    gr_init_canvas(&cv,pixels+MARGIN,BMT_FLAT8,width,height);
+    cam.canvas = &cv;
+    cam.hview_ok = cam.probe = cam.probe_hit = 0;
+    cam.rows = NULL;
+    cam.flags &= ~3;
+    cam.display = 0;
+    grd_cap->aspect = 0x10000;
+    detail_camera(&cam);
+    FfCameraSetup(&cam,width,height,(fix)(65536*fmaxf(.75f,fminf(3.f,zoom))));
+    detail_clamp(&cam);
+    image->gpu=0;
+    if (shot->gpu) {
+        port_gl_replay=shot->gpu;
+        port_gl_begin(&replay_gl_capture,pixels+MARGIN,width,height,cam.half_w,cam.half_h,1);
+        image->gpu=port_gl_capturing;
+    }
+    static int timing = -1;
+    if (timing < 0) timing = getenv("FREEFALL_RP_TIME") != NULL;
+    uint64_t tr=timing ? port_now_us() : 0;
+    ffpipe_29EDB4(&view,&cam);
+    uint64_t tm=timing ? port_now_us() : 0;
+    if (image->gpu) {
+        port_gl_far();
+        port_gl_end();
+    }
+    if (timing) {
+        static unsigned long long ff, gl;
+        static int n;
+        ff+=tm-tr;
+        gl+=port_now_us()-tm;
+        if (++n==30) {
+            port_log("Replay CPU world %.2f ms, far and mask %.2f ms\n",ff/30000.,gl/30000.);
+            n=ff=gl=0;
+        }
+    }
+    port_gl_replay=0;
+    port_fog_end();
+    replay_effects_end();
+    grd_cap->aspect = aspect;
+    restore_tables();
+    pass_end(was,np);
+    memcpy(image->pixels,pixels+MARGIN,width*height);
+    for (int i=0; i<768; i++) {
+        int v = port_video.dac[i];
+        image->palette[i] = port_video.dac_bits == 8 ? v : (v<<2) | (v>>4);
+    }
+    return 1;
 }
 
 void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
@@ -888,9 +1339,19 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     uint64_t t0;
 
     f->valid = 0;
+    if (!slot && !mirror && game_player_entity > 0 && game_player_entity < GAME_MAX_ENTITIES) {
+        if (demo_reading) pilot_view(lc,cam);
+        photo_camera = *cam;
+        photo_view = v;
+        photo_ready = 1;
+        replay_capture_eye((ReplayEye){v.x,v.y,v.z,v.heading,v.pitch});
+    }
+    if (!slot && !mirror && replay_wanted() && !game_paused && game_player_entity > 0 &&
+        game_player_entity < GAME_MAX_ENTITIES && game_438C20)
+        record_poses();
     if (!slot)
         port_map_cone_wide = 0x10000;
-    if (!port_s3d_wanted() || (cam->flags & 3) || cam->display || w <= 0 || h <= 0)
+    if (demo_reading || !port_s3d_wanted() || (cam->flags & 3) || cam->display || w <= 0 || h <= 0)
         return;
     port_fx_update();                   /* a changed effects or objects pack, before the drawing pass */
     if (!slot && settling())
@@ -949,23 +1410,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
 
     t0 = port_now_us();
     was = pass_begin(&np);
-    port_ff_col_ybuf = big_col_ybuf;
-    port_sky_cols_save = big_sky_cols;
-    port_vd_spans = big_spans;
-    port_vd_spans_max = SPANS_BIG;
-    port_sky_start = big_sky_start;
-    port_sky_shade = big_sky_shade;
-    port_sky_dv = big_sky_dv;
-    port_sky_du = big_sky_du;
-    port_sky_u = big_sky_u;
-    port_sky_v = big_sky_v;
-    port_sky_refl_row = big_sky_refl_row;
-    port_s3d_kx = kx;
-    port_s3d_ky = ky;
-    port_s3d_low_h = h;
-    port_s3d_low_w = w;
-    port_s3d_cols = (w + 2 * e > 0x140 ? w + 2 * e : 0x140) * kx;
-    port_s3d_ex = e * kx;
+    sharp_tables(kx,ky,w,h,e);
     port_s3d_tr128 = port_terrain > 0;
     port_s3d_mul = port_s3d_tr128 ? 16 : 4;
     port_s3d_haze_ltab = NULL;
@@ -1041,26 +1486,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
             f->tc_pal[c] = (uint32_t)port_tc_pal[c];
     }
     port_fog_end();
-    port_s3d_on = 0;
-    port_s3d_tr128 = 0;
-    port_s3d_mul = 1;
-    port_s3d_haze_ltab = NULL;
-    port_s3d_kx = 1;
-    port_s3d_ky = 1;
-    port_s3d_cols = 0x140;
-    port_s3d_ex = 0;
-    port_s3d_fov_x = 0;
-    port_ff_col_ybuf = ff_col_ybuf;
-    port_sky_cols_save = sky_cols_save;
-    port_vd_spans = vd_spans;
-    port_vd_spans_max = 0x800;
-    port_sky_start = sky_start;
-    port_sky_shade = sky_shade;
-    port_sky_dv = sky_dv;
-    port_sky_du = sky_du;
-    port_sky_u = sky_u;
-    port_sky_v = sky_v;
-    port_sky_refl_row = sky_refl_row;
+    restore_tables();
     pass_end(was, np);
     if (!slot && !mirror && port_arms_pack[0] && port_hud_goggles()) {
         int suit = port_ck_goggles_suit();      /* "Arms pack": the goggles' frame is up (arms.c) */

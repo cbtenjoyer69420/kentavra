@@ -30,6 +30,7 @@ short game_time_rate;
 #define TICKS (*(volatile ulong *)&tn_ticks)
 
 #ifndef TN_WATCOM_ABI
+#include "replay_input.h"
 void port_frame_limit(void);            /* the standalone build's frame rate limit (platform.c) */
 extern int port_lockstep;               /* frame comparison runs (port/test/lockstep.c) */
 void port_lockstep_wait(unsigned long start);
@@ -57,6 +58,7 @@ void GameTimeFrame(void)
 
 #ifndef TN_WATCOM_ABI
     port_frame_limit();
+    demo_begin_tick();
 #endif
     start = tn_ticks;
     if (game_replay_req_rec) {
@@ -105,6 +107,9 @@ void GameTimeFrame(void)
             WATCOM_CALL(game_hooks[k], k * 4);
         }
     }
+#ifndef TN_WATCOM_ABI
+    demo_end_tick();
+#endif
     if (game_replay_flag_d && !CfgLookup("slow_base", NULL, 0))
         return;
 #ifndef TN_WATCOM_ABI

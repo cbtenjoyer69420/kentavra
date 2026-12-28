@@ -1301,51 +1301,83 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
  * mapped (the sharp view's dearest drawing).  Not with the water's High reflection (it mirrors the
  * land's pixels) nor in the infrared */
 extern int port_water_full;
-static int gl_plain(void)
+static int gl_plain(long n)
 {
-    return port_gl_capturing && port_gl_ok && port_s3d_on && port_water_full != 2 && !grd_canvas->gc.fill_type;
+    return n >= 3 && n <= 16 && port_gl_capturing && port_gl_ok && port_s3d_on &&
+           port_water_full != 2 && !grd_canvas->gc.fill_type;
+}
+
+/* First pixel whose centre is at or past the crossing. Round once to
+ * float as ceilf did, including on x87 where temporaries can be wider. */
+static long gl_first_pixel(float v)
+{
+    volatile float centre = v - 0.5f;
+    long i = (long)centre;
+    return i + (centre > i);
 }
 
 static void gl_fill(TrVert **pts, long n, const uchar *tex)
 {
+    struct Edge { float ax, ay, bx, by; long first, end; } edges[16];
     uchar *bits = grd_canvas->bm.bits;
-    long row = grd_canvas->bm.row, w = grd_canvas->bm.w, h = grd_canvas->bm.h, i, y, y0, y1, sh = 0;
-    float ymin = 1e9f, ymax = -1e9f;
+    long row = grd_canvas->bm.row, w = grd_canvas->bm.w, h = grd_canvas->bm.h;
+    long i, ne = 0, y, y0 = h, y1 = 0, sh = 0;
     uchar c;
+    const fix *a = (const fix *)pts[n - 1]->f00;
+    float ax = a[0] / 65536.0f, ay = a[1] / 65536.0f;
+    long ya = gl_first_pixel(ay);
+    /* Resolve row coverage once per edge. Keep the original intersection
+     * arithmetic so the GPU mask lines up with the game's objects. */
     for (i = 0; i < n; i++) {
-        float sy = *(fix *)&pts[i]->f00[4] / 65536.0f;
-        ymin = sy < ymin ? sy : ymin;
-        ymax = sy > ymax ? sy : ymax;
+        const fix *b = (const fix *)pts[i]->f00;
+        float bx = b[0] / 65536.0f, by = b[1] / 65536.0f;
+        long yb = gl_first_pixel(by);
+        if (ya != yb) {
+            struct Edge *e = &edges[ne++];
+            e->first = ya < yb ? ya : yb;
+            e->end = ya > yb ? ya : yb;
+            e->ax = ax;
+            e->ay = ay;
+            e->bx = bx;
+            e->by = by;
+            if (e->first < y0) y0 = e->first;
+            if (e->end > y1) y1 = e->end;
+        }
+        ax = bx;
+        ay = by;
+        ya = yb;
         sh += pts[i]->shade >> 16;
     }
     sh /= n;
     c = grd_screen->ltab[((sh < 0 ? 0 : sh > 23 ? 23 : sh) << 8) | tex[32 * 64 + 32]];
-    y0 = (long)ceilf(ymin - 0.5f);
-    y1 = (long)ceilf(ymax - 0.5f);
     y0 = y0 < 0 ? 0 : y0;
     y1 = y1 > h ? h : y1;
     port_gl_shadow(1);
     for (y = y0; y < y1; y++) {
         float yc = y + 0.5f, xl = 1e9f, xr = -1e9f;
-        long x, xa, xb;
-        for (i = 0; i < n; i++) {       /* where the edges cross the row's middle */
-            const fix *a = (const fix *)pts[i]->f00, *b = (const fix *)pts[(i + 1) % n]->f00;
-            float ax = a[0] / 65536.0f, ay = a[1] / 65536.0f, bx = b[0] / 65536.0f, by = b[1] / 65536.0f, x2;
-            if ((ay <= yc) == (by <= yc))
+        long xa, xb;
+        uchar *p;
+        for (i = 0; i < ne; i++) {
+            const struct Edge *e = &edges[i];
+            float x;
+            if (y < e->first || y >= e->end)
                 continue;
-            x2 = ax + (yc - ay) * (bx - ax) / (by - ay);
-            xl = x2 < xl ? x2 : xl;
-            xr = x2 > xr ? x2 : xr;
+            x = e->ax + (yc - e->ay) * (e->bx - e->ax) / (e->by - e->ay);
+            xl = x < xl ? x : xl;
+            xr = x > xr ? x : xr;
         }
-        xa = (long)ceilf(xl - 0.5f);
-        xb = (long)ceilf(xr - 0.5f);
+        xa = gl_first_pixel(xl);
+        xb = gl_first_pixel(xr);
         xa = xa < 0 ? 0 : xa;
         xb = xb > w ? w : xb;
-        for (x = xa; x < xb; x++) {
-            uchar *p = bits + y * row + x;
-            *p = c;
-            if (port_gl_sh)
-                port_gl_sh[p - port_gl_sh_base] = (unsigned short)(0x100 | c);
+        if (xa >= xb)
+            continue;
+        p = bits + y * row + xa;
+        memset(p, c, xb - xa);
+        if (port_gl_sh) {
+            unsigned short *out = port_gl_sh + (p - port_gl_sh_base);
+            for (i = 0; i < xb - xa; i++)
+                out[i] = (unsigned short)(0x100 | c);
         }
     }
     port_gl_shadow(0);
@@ -1370,7 +1402,7 @@ uchar weather_2B2340(TrVert **pts, long n, long x, long y)
         return 1;
     terr_tex_bm.bits = cell_tex(x, y);
 #ifndef TN_WATCOM_ABI
-    if (gl_plain()) {                   /* GPU rendering draws it (gl_fill) */
+    if (gl_plain(n)) {                   /* GPU rendering draws it (gl_fill) */
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         gl_fill(pts, n, terr_tex_bm.bits);
         return 1;
@@ -1397,7 +1429,7 @@ uchar weather_2B2418(TrVert **pts, long n, long x, long y)
         return 1;
     terr_tex_bm.bits = cell_tex(x, y);
 #ifndef TN_WATCOM_ABI
-    if (gl_plain()) {                   /* GPU rendering draws it (gl_fill) */
+    if (gl_plain(n)) {                   /* GPU rendering draws it (gl_fill) */
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         gl_fill(pts, n, terr_tex_bm.bits);
         return 1;

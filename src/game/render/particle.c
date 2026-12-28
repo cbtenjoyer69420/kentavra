@@ -587,8 +587,13 @@ void particle_2A56A8(long h, fix *v, fix *t, fix sx, fix sy, long cx, long cy, l
     n = (ptc_start[g + 1] - first) >> (shift & 31);
     if (grp->mode == 0)
         particle_2A52EC(grp->draw, &ptc_parts[first], n, (uchar)vis);
-    else if (grp->mode == 1)
+    else if (grp->mode == 1) {
+#ifndef TN_WATCOM_ABI
+        extern void replay_particle_lines(long group);
+        replay_particle_lines(g);
+#endif
         particle_2A538C(grp->draw, &ptc_parts[first], n, (uchar)vis);
+    }
 }
 
 void particle_2A5798(Particle *p, long n)

@@ -18,6 +18,7 @@
 #include "gpuland.h"
 #include "mapedge.h"
 #include "helmetfx.h"
+#include "replays.h"
 
 port_video_state port_video;
 volatile int port_quit_requested;
@@ -280,7 +281,7 @@ static int pace_skip(void)
     tick = pace_tick;
     pace_due_set = 0;
     /* (the frames coming: not the options screen's stand-still, the menus between missions) */
-    if (pace_off || port_lockstep || n < 2 || disp_per_us <= 0 || now - seen_at > 100000 || port_options_open ||
+    if (pace_off || port_lockstep || n < 2 || disp_per_us <= 0 || now - seen_at > 100000 || port_options_open || replay_menu_open() ||
         refreshes_per_frame() != n) {
         shown = gf;
         return 0;
@@ -355,15 +356,18 @@ void port_frame_limit(void)
         port_lockstep_frame();
         return;
     }
-    if (port_options_open) {            /* the options screen: the mission stands still */
+    replay_capture_frame();
+    if (port_options_open || replay_menu_open()) {
         extern unsigned long tn_ticks, game_last_tick;
         unsigned long t = tn_ticks;
         /* not the menus: they run frames too (P140: also after a frame longer than the quarter
          * of a second port_keys_in_mission allows) */
         port_options_held = mission_frame || port_keys_in_mission();
-        while (port_options_open && !port_quit_requested) {
+        while ((port_options_open || replay_menu_open()) && !port_quit_requested) {
+            replay_capture_poll();
+            replay_photo_poll();
             port_game_options_apply();  /* the sound settings at once, while it stands still */
-            port_sleep_us(10000);
+            port_sleep_us(replay_menu_open() ? 1000 : 10000);
         }
         port_options_held = 0;
         game_last_tick += tn_ticks - t; /* the wait is not game time */
@@ -971,7 +975,9 @@ static void make_renderer(void)
     port_screen_renderer_gone();
     port_options_renderer_gone();       /* the first-start question's logo */
     port_missions_renderer_gone();
+    replay_renderer_gone();
     port_help_renderer_gone();
+    port_gl_shutdown();
     if (renderer)
         SDL_DestroyRenderer(renderer);
     renderer = NULL;
@@ -1652,7 +1658,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
     if (!same) {
         void *pixels;
         int tpitch;
-        if (!SDL_LockTexture(ckp_tex, NULL, &pixels, &tpitch))
+        if (!port_frame_lock(renderer, ckp_tex, &pixels, &tpitch))
             return;
         {
             CkpRows c;
@@ -1672,7 +1678,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
             c.seed = hl_rand();
             port_parallel_display(ckp_rows, &c, (h + 15) / 16);
         }
-        SDL_UnlockTexture(ckp_tex);
+        port_frame_unlock(ckp_tex);
         ckp_made.ok = 1;
         ckp_made.serial = ckp.serial;
         ckp_made.pal = disp32_serial;
@@ -1710,7 +1716,7 @@ static void pt_report(void)
     static const char *name[PT_N] = { "gpu", "rows", "ckpack", "lock", "unlock", "ckall", "pre", "maps", "layer", "ckkeyed", "hmake", "hdraw", "keyed", "compose", "aa", "draw", "present", "all" };
     static uint64_t last;
     uint64_t now = SDL_GetTicksNS();
-    char line[512];
+    char line[768];
     int i, n = 0;
     if (pt_on < 0)
         pt_on = SDL_getenv("FREEFALL_PRESENT_TIMES") != NULL;
@@ -1723,9 +1729,13 @@ static void pt_report(void)
         return;
     n += SDL_snprintf(line + n, sizeof line - n, "present times: %lu presents (%lu paced, %lu late; frames up 1/2/3/4/5+ refreshes: %lu/%lu/%lu/%lu/%lu);",
                       pt_n, pace_shown, pace_late, up_hist[0], up_hist[1], up_hist[2], up_hist[3], up_hist[4]);
+    /* A missed refresh can leave the previous game frame on screen.
+     * Count actual frame changes separately from calls to present. */
+    unsigned long distinct = up_hist[0] + up_hist[1] + up_hist[2] + up_hist[3] + up_hist[4];
+    n += SDL_snprintf(line + n, sizeof line - n, " game shown %.1f fps;", distinct * 1e9 / (now - last));
     pace_shown = pace_late = 0;
     memset(up_hist, 0, sizeof up_hist);
-    for (i = 0; i < PT_N; i++)
+    for (i = 0; i < PT_N && n < (int)sizeof line; i++)
         n += SDL_snprintf(line + n, sizeof line - n, " %s %.2f/%.2f", name[i], pt_sum[i] / 1e6 / pt_n, pt_max[i] / 1e6);
     port_log("%s\n", line);
     memset(pt_sum, 0, sizeof pt_sum);
@@ -1938,7 +1948,7 @@ static int hlp_make(int W, int H)
             hlp.hpal = disp32_serial;
             return 1;
         }
-        if (!SDL_LockTexture(hlp.htex, NULL, &pixels, &tpitch))
+        if (!port_frame_lock(renderer, hlp.htex, &pixels, &tpitch))
             return 0;
         for (y = 0; y < H * np; y++) {
             const uint8_t *h = ckp.hidden + (size_t)y * W;
@@ -1946,15 +1956,15 @@ static int hlp_make(int W, int H)
             for (x = 0; x < W; x++)
                 d[x] = h[x] ? 0xFF000000u | disp32[h[x]] : 0;
         }
-        SDL_UnlockTexture(hlp.htex);
-        if (hlp.btex && SDL_LockTexture(hlp.btex, NULL, &pixels, &tpitch)) {
+        port_frame_unlock(hlp.htex);
+        if (hlp.btex && port_frame_lock(renderer, hlp.btex, &pixels, &tpitch)) {
             for (y = 0; y < BH; y++) {
                 const uint8_t *h = ckp.border + (size_t)y * BW;
                 uint32_t *d = (uint32_t *)((uint8_t *)pixels + (size_t)y * tpitch);
                 for (x = 0; x < BW; x++)
                     d[x] = h[x] ? 0xFF000000u | disp32[h[x]] : 0;
             }
-            SDL_UnlockTexture(hlp.btex);
+            port_frame_unlock(hlp.btex);
         }
         memcpy(hlp.hcol, disp32, sizeof hlp.hcol);
         hlp.filled = 1;
@@ -2271,15 +2281,15 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
             lsv[X] = ckp_on ? X / kx - fe : (int)SDL_floor(U * w / cw) - f->x;
             l1[X] = X / kx - fe;
         }
-        if (one && (!SDL_LockTexture(ckv_tex, NULL, &pixf, &fpitch) ||
-                    !SDL_LockTexture(ckb_tex, NULL, &pixb, &bpitch))) {
+        if (one && (!port_frame_lock(renderer, ckv_tex, &pixf, &fpitch) ||
+                    !port_frame_lock(renderer, ckb_tex, &pixb, &bpitch))) {
             if (pixf)
-                SDL_UnlockTexture(ckv_tex);
+                port_frame_unlock(ckv_tex);
             pixf = NULL;
         }
         pt_stop(PT_PRE);
         pt_start(PT_LOCK);
-        int locked = ck_tex && (!one || pixf) && SDL_LockTexture(ck_tex, NULL, &pixels, &tpitch);
+        int locked = ck_tex && (!one || pixf) && port_frame_lock(renderer, ck_tex, &pixels, &tpitch);
         pt_stop(PT_LOCK);
         if (locked) {
             {
@@ -2318,11 +2328,11 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
                 pt_stop(PT_ROWS);
             }
             pt_start(PT_UNLOCK);
-            SDL_UnlockTexture(ck_tex);
+            port_frame_unlock(ck_tex);
             pt_stop(PT_UNLOCK);
             if (one) {
-                SDL_UnlockTexture(ckv_tex);
-                SDL_UnlockTexture(ckb_tex);
+                port_frame_unlock(ckv_tex);
+                port_frame_unlock(ckb_tex);
             }
             ck_made.serial = f->serial;
             ck_made.pal = disp32_serial;
@@ -2384,7 +2394,7 @@ pointer:
             }
             if (!(g->scr && !paused && g->serial == ckm_made[s].serial && disp32_serial == ckm_made[s].pal &&
                   ckm[s].xh0 == ckm_made[s].xh0 && cw == ckm_made[s].cw)) {
-                if (!SDL_LockTexture(ckm_tex[s], NULL, &pixels, &tpitch))
+                if (!port_frame_lock(renderer, ckm_tex[s], &pixels, &tpitch))
                     continue;
                 for (X = 0; X < hw; X++)
                     col[X] = (int)SDL_floor((ckm[s].xh0 + (X + 0.5) / kx) * w / cw) - g->x;
@@ -2399,7 +2409,7 @@ pointer:
                         d[X] = a < 0 || a >= g->w || scr[a] != low[a] ? 0 : 0xFF000000u | disp32[hi[X]];
                     }
                 }
-                SDL_UnlockTexture(ckm_tex[s]);
+                port_frame_unlock(ckm_tex[s]);
                 ckm_made[s].serial = g->serial;
                 ckm_made[s].pal = disp32_serial;
                 ckm_made[s].xh0 = ckm[s].xh0;
@@ -2689,7 +2699,7 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
             cx1 == s3d_made[i].cx1 && cy1 == s3d_made[i].cy1 && disp32_serial == s3d_made[i].pal &&
             s3d_keyed[i] == (i == 0 && port_gl == 1 && port_gl_mask(f->gl, 0) != NULL))
             goto draw;
-        if (!SDL_LockTexture(s3d_tex[i], NULL, &pixels, &tpitch))
+        if (!port_frame_lock(renderer, s3d_tex[i], &pixels, &tpitch))
             continue;
         s3d_made[i].serial = f->serial;
         s3d_made[i].cx0 = cx0;
@@ -2722,7 +2732,7 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
             port_parallel_display(s3d_rows, &c, (hh + 15) / 16);
             pt_stop(PT_ROWS);
         }
-        SDL_UnlockTexture(s3d_tex[i]);
+        port_frame_unlock(s3d_tex[i]);
     draw:
         r.x = (float)(f->x * kx + ox - f->ex);
         r.y = (float)(f->y * ky);
@@ -2839,6 +2849,10 @@ static void present(void)
         void *pixels;
         int tpitch;
         int ir = port_ir_on();
+        if (!port_lockstep && replay_menu_open()) {
+            SDL_GetCurrentRenderOutputSize(renderer,&ww,&wh);
+            goto replay_overlay;
+        }
         if (pal_seen != port_video.pal_serial || grade_seen != port_screen_serial() || ir != ir_seen) {
             pal_seen = port_video.pal_serial;
             grade_seen = port_screen_serial();
@@ -2876,7 +2890,7 @@ static void present(void)
             tex_w = w;
             tex_h = h;
         }
-        if (SDL_LockTexture(texture, NULL, &pixels, &tpitch)) {
+        if (port_frame_lock(renderer, texture, &pixels, &tpitch)) {
             const uint8_t *src = port_video.vram + start;
             for (y = 0; y < h; y++) {
                 uint32_t *d = (uint32_t *)((uint8_t *)pixels + y * tpitch);
@@ -2885,7 +2899,7 @@ static void present(void)
                     d[x] = disp32[s[x]];
             }
             vsmooth_overlay(pixels, tpitch, start, pitch, w, h, port_screen_grade_rgb);  /* Smooth videos */
-            SDL_UnlockTexture(texture);
+            port_frame_unlock(texture);
         }
         /* "Widescreen": the main menu at 16:9, the owner's sides beside the game's picture */
         menu_wide = port_widescreen && w == 640 && h == 480 && port_movies_open <= 0 &&
@@ -2897,9 +2911,9 @@ static void present(void)
                 if (menu_tex)
                     SDL_SetTextureScaleMode(menu_tex, SDL_SCALEMODE_NEAREST);
             }
-            if (menu_tex && SDL_LockTexture(menu_tex, NULL, &pixels, &tpitch)) {
+            if (menu_tex && port_frame_lock(renderer, menu_tex, &pixels, &tpitch)) {
                 port_menu_wide_fill(pixels, tpitch, port_video.vram + start, pitch, disp32);
-                SDL_UnlockTexture(menu_tex);
+                port_frame_unlock(menu_tex);
             } else
                 menu_wide = 0;
         }
@@ -3007,6 +3021,9 @@ static void present(void)
         if (port_show_fps || port_bench)
             fps_meter(ww, wh);
         port_options_render(renderer, &dst_rect);
+replay_overlay:
+        if (!port_lockstep)
+            replay_render(renderer, &dst_rect, ww, wh);
         if (shot_prefix && port_now_us() >= shot_next) {
             shot_next = port_now_us() + shot_every;
             if (port_options_open || port_missions_open || port_ms_fading || port_game_options_up || shot_window) {
@@ -3352,13 +3369,13 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         port_keys_mission_frame();
     if (port_mouselook && !port_lockstep)
         ml_seen_us = port_now_us();
-    return port_mouselook && !port_lockstep && !map;
+    return demo_look(turn,look,port_mouselook && !port_lockstep && !map);
 }
 
 /* Advanced controls chosen (the HUD marks the head's straight-ahead in white) */
 int port_ml_improved(void)
 {
-    return port_mouselook && !port_lockstep;
+    return port_mouselook && (!port_lockstep || demo_reading);
 }
 
 /* the game's pointer to the centre of the main view */
@@ -3393,8 +3410,9 @@ static void ml_update(void)
     int want = port_mouselook && !ml_freed && !ml_shift && in_mission &&
                (ml_test || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
 
-    if (port_options_open || ml_map || port_game_paused())     /* the pause shows the pointer */
+    if (port_options_open || replay_menu_open() || ml_map || port_game_paused())
         want = 0;
+    if (replay_look() && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) want = 1;
     if (!port_mouselook)
         port_gimbal = 0;                /* gimbal mode belongs to the Advanced controls */
     if (want != ml_active) {
@@ -3615,6 +3633,7 @@ static SDL_AtomicInt game_ending, in_present;
 void port_game_ending(void)
 {
     uint64_t until;
+    replay_capture_finish();
     SDL_SetAtomicInt(&game_ending, 1);
     if (SDL_GetCurrentThreadID() == main_thread_id)
         return;                         /* not drawing: it called this */
@@ -3659,7 +3678,7 @@ static void options_toggled(void)
 {
     int i;
 
-    if (port_options_open || port_missions_open) {
+    if (port_options_open || port_missions_open || replay_menu_open()) {
         for (i = 0; i < PORT_KEY_COUNT; i++)
             if (keys_down[i])
                 phys_event(i, 0);
@@ -3690,11 +3709,11 @@ static void handle_event(SDL_Event *e)
         return;
     }
     if (e->type != SDL_EVENT_QUIT) {
-        int was = port_options_open, was_ms = port_missions_open;
-        if (port_options_event(e) || port_missions_event(e)) {
+        int was = port_options_open, was_ms = port_missions_open, was_replay = replay_menu_open();
+        if (replay_event(e) || port_options_event(e) || port_missions_event(e)) {
             /* (the Mission Selector keeps the game's pointer where it was: the menu's buttons
              * under it would light up) */
-            if (port_options_open != was || port_missions_open != was_ms)
+            if (port_options_open != was || port_missions_open != was_ms || was_replay != replay_menu_open())
                 options_toggled();
             else if (port_options_open && e->type == SDL_EVENT_MOUSE_MOTION && !ml_active &&
                      !port_options_held && !port_missions_open) {
@@ -3712,6 +3731,7 @@ static void handle_event(SDL_Event *e)
         break;
     case SDL_EVENT_RENDER_TARGETS_RESET:
     case SDL_EVENT_RENDER_DEVICE_RESET:     /* the textures' contents may be gone: fill them again */
+        replay_renderer_gone();
         SDL_memset(s3d_made, 0, sizeof s3d_made);
         ck_made.serial = 0;
         break;
@@ -3912,8 +3932,11 @@ int port_run(game_entry fn, int argc, char **argv)
         if (port_now_us() + 2000 < next && shot_prefix)
             SDL_Delay(1);
     }
+    replay_shutdown();
     port_audio_shutdown();
+    replay_renderer_gone();
     vsmooth_stop();
+    port_gl_shutdown();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     /* the benchmark's results (bench.c; also in tnfree-bench.txt): not when the window was hidden

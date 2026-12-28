@@ -54,7 +54,7 @@ void port_gl_far(void)
     float fog_s = 0, fog_e = 1;
     static long haze_r[512];
 
-    if (!port_gl)
+    if (!port_gl && !port_gl_replay)
         return;
     for (i = 0; i < 512; i++)
         haze_r[i] = -1;

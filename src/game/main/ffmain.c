@@ -381,6 +381,13 @@ void FFLoadMission(long n, long arg)
         ResCloseFile(f);
     } else
         lg_sprintf((char *)ff_options, "miss%d.res", n);
+#ifndef TN_WATCOM_ABI
+    {
+        extern const char *replay_viewer_map(void);
+        const char *map = replay_viewer_map();
+        if (map) g1c_strcpy((char *)ff_options, map);
+    }
+#endif
     mission_res_file = ResOpenResFile((char *)ff_options, 0, 0);
     g1c_strcpy(mission_file_name, (char *)ff_options);
     ResExtract(0xb4, &l.ver);
@@ -411,6 +418,8 @@ void MissionSetup(void)
     interact_2972C0(0x554);
     game_time = 0;
 #ifndef TN_WATCOM_ABI
+    extern void demo_setup(void);
+    demo_setup();
     port_burn_reset();                  /* "Tree explosion": the last mission's stumps go (port/mods/burn.c) */
 #endif
     game_rnd_text->f_Seed(game_rnd_text, 0);

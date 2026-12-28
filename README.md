@@ -16,6 +16,10 @@ Terra Nova draws its world on the processor, into a 256-colour picture that the 
 
 Turn it on with **O** (the Freefall options), **Display**, **GPU rendering: On** (saved as `screen_renderer=gpu` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour. Every change is checked against a deterministic baseline of all 39 campaign missions (`tools/baseline.py`): with GPU rendering off, the pictures stay identical to the original renderer's.
 
+To check performance, run `tnfree --bench` with `FREEFALL_PRESENT_TIMES=1` in the environment. Check `tnfree.log` for the active renderer and the `game shown` rate during each mission scene. The benchmark counts frames the game can produce. The display log counts distinct game frames presented each second, so repeated refreshes of one frame only count once. The `gpu` and `unlock` times measure CPU time spent submitting GPU work and uploading pixels.
+
+Use `FREEFALL_RP_TIME=1` for replay camera and viewer timings in `tnfree.log` and `tnfree-viewer.log`. A paused camera can reuse the same frame until the view changes.
+
 ### Software renderer vs GPU renderer
 
 The same frames of the same missions, frame for frame (lockstep runs, 1920x1080, the Freefall settings with 3D resolution 4x). Top: the whole screen. Bottom: the middle of the 3D view at full size.
@@ -101,7 +105,7 @@ Freefall is not an emulator and does not need DOSBox. The game's program was tur
 - **Controls:** mouse look, a second controls style with its own key bindings, auto-aim, keys you can rebind, a new help screen.
 - **Freefall Mod Pack included:** new cockpits with a helmet that moves as you turn, your suit's arms, new explosions and effects, trees, bushes and rocks. Every mod is one zip file in the `Mods` folder, and you can make your own: [docs/modding/](docs/modding/).
 - **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG or MP3 packs play too.
-- **Menus and tools:** an options screen in the game's own style, a Mission Selector, a built-in benchmark, movies smoothed to 30 pictures a second.
+- **Menus and tools:** an options screen in the game's own style, a Mission Selector, a built-in benchmark, movies smoothed to 30 pictures a second. [Replays and filming](#replays-and-filming) lets you play back a mission, fly the camera and save 1080p clips.
 - **48 bugs of the original game fixed**, each one documented: [docs/BUGS.md](docs/BUGS.md).
 
 Everything Freefall changes or adds, by version: [docs/CHANGES.md](docs/CHANGES.md).
@@ -166,6 +170,52 @@ There are two controls styles, chosen on the options screen (Gameplay, **Control
 Everything else stays on the game's own keys. The pointer is also free while the map fills the view (M): there the wheel zooms the map, and dragging with the right button moves it, as in the original game.
 
 **The help screen (H).** With the Classic preset it is the game's own help screen. With any other settings it is Freefall's: your cockpit or goggles as they were when you pressed H, each part named with its key, and the controls of your controls style in five lists. The keys shown are the ones you set. Press H again for the game's own help screen; any other key or a click goes back to the mission.
+
+## Replays and filming
+
+Open **Replays** on the main menu and press **R** to record the next mission. You can also press **Alt+R** during a mission and choose **Record from here**. Open **Alt+R** again and press **R** to stop and save, or play to the end of the mission. Select a recording and press **Enter** to watch. The library holds the current mission still until you return.
+
+**Alt+P** opens photo mode during a mission. The game freezes and the screen starts clear. Move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a move through the frozen scene. **Esc** resumes the mission.
+
+Replays start with a clean widescreen view. **H** shows the timeline, pointer and controls. Drag the timeline to scrub. All replay cameras work during playback and while paused.
+
+| Key | Replay control |
+|---|---|
+| Space or P | Pause or resume |
+| Comma / period | Step one frame backward / forward |
+| Left / right, Home / End | Skip five seconds, jump to start / end |
+| Minus / plus | Set speed from 0.25x to 4x |
+| I / O, L | Set loop start / end, toggle looping |
+| 1 / 2 / 3 | HD cockpit, HD pilot view without HUD, HD chase. Wheel or Q / E to zoom, drag or WASD to pan |
+| 6 / 7 | Classic clean / chase resolution. Older recordings use their saved pictures |
+| 4 | Orbit. Mouse to rotate, wheel to change distance, Tab to follow another unit |
+| 5 | Free flight. Photo controls with X / Ctrl for height. Space stays bound to pause |
+| F / R | Cycle cameras / reset the current camera |
+| Enter | Save a PNG without the controls |
+| H / V | Hide controls / start or stop recording a video |
+| Esc | Back to the library, then back to the game |
+
+With controls visible, drag to look. Esc twice returns to the live mission you paused when opening the library. Replays cannot be turned into playable saves.
+
+New version 6 recordings contain Terra Nova's original **TN.REC** event stream inside the Freefall `.tnr` file. The game keeps the mission's input history in memory so **Record from here** can reproduce what happened before the first visible frame. The file includes that earlier input history. Audio and camera data start at the selected point. The original DOS `+REC` and `+PLAY` commands still use separate `.rec` files.
+
+Press **Play** to load the timeline and audio. A separate viewer runs the mission once using the recorded timing, random streams, squad, scenario settings and controls. It checks the original physics checksums and logs the result in `tnfree-viewer.log`. **Esc** cancels preparation. Once ready, the viewer can jump in either direction without rerunning the mission. Large recordings use a temporary cache when they exceed the in-memory budget. The end of a replay stays paused.
+
+Cameras **1 to 5** render the world at 1920 x 1080 on input replays. Camera **1** overlays the original indexed helmet art, instruments and reticle. The Windows viewer uses Freefall's GPU terrain, object, weather and effect passes where available, with a software fallback. The classic cameras stay available on **6** and **7**. These choices leave the live game's controls and display preferences intact.
+
+The replay contains one library thumbnail, the recorded stereo mix and lossless corrections for camera position, poses, shots and effects. Version 6 compresses joint movement and particle motion between frames. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
+
+Versions 2 through 5 still play. Version 5 gets HD cockpit playback and the new timeline cache. Version 4 uses saved views, poses and effects. Version 3 supports free flight and orbit with limited effects. Version 2 has only the original views and no audio.
+
+Recording leaves your controls, screen settings and live music output in place. Select **OPL3** for Terra Nova's FM arrangements and `SOUND/FF.OPL` instruments. OPL2, OPL3, SoundFont and music packs record directly from the live stereo mix. Changing synth keeps the current piece going. Newly loaded pieces use the arrangement for the chosen synth.
+
+OPL3 follows the Steam release's Sound Blaster Pro 2 driver channel order, including its unusual hard panning. The emulator runs at 49,716 Hz with buffered register writes, 1.5x gain and a 20 Hz high-pass filter. Freefall mixes at 44.1 kHz and uses its own peak limiter. The bundled DOSBox Staging setup mixes at 48 kHz and compresses the master output, so a busy scene can sound slightly different.
+
+The recorder buffers about 40 ms of audio. If a long frame stalls the mixer, the replay can shorten that frame to keep the recorded audio continuous. This leaves the live game clock and saved effect states unchanged.
+
+System MIDI plays on the selected Windows device. Its recording uses FluidSynth with Windows' `gm.dls` bank, so it can sound different from an external device. If that bank or FluidSynth is unavailable, the recorder uses OPL3. Pause, scrubbing and live photo mode are silent.
+
+Files go in `Saves/Replays` or the `Replays` folder under `--user`. Each `.tnr` stops and saves at roughly 1 GiB or 216,000 frames. **V** starts and stops 1080p MP4 capture with H.264 video and 44.1 kHz stereo AAC. Freefall looks for FFmpeg with libx264 and AAC support on the executable search path. It streams frames and audio directly to the encoder. If FFmpeg cannot start, capture falls back to Motion JPEG AVI with stereo PCM, limited to about 1.89 GB or 108,000 frames. Smooth FPS selects 60 fps, otherwise capture runs at 30 fps. Export steps through every output frame, so the preview can run slower than real time.
 
 ## How the game was decompiled
 

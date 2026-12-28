@@ -564,6 +564,59 @@ soundfont=<file>, screen_effects=<folder>, screen_objpack=<folder>,
 screen_trees=realistic.
 
 
+REPLAYS AND FILMING
+-------------------
+Choose Replays on the main menu, press R to arm recording, then Esc and
+start a mission. In a mission, Alt+R opens the library and holds the game
+still. Press R to record from here or to stop and save. Recordings also
+save at mission end. Pick a replay with the arrow keys and press Enter.
+
+  Space or P     Pause / resume. Cameras work while playing and paused.
+  , and .        Step one frame backward or forward.
+  Left / right   Skip five seconds. Home and End jump to the ends.
+  - and +        Change speed from 0.25x to 4x.
+  I / O / L      Set in and out points, then toggle the loop.
+  1 / 2 / 3      HD cockpit, clean HD view or HD chase. Wheel or
+                 Q/E to zoom, then drag or use WASD to pan.
+  6 / 7          Classic clean and chase views.
+  4              Orbit. Mouse to turn, wheel for distance, Tab for target.
+  5              Fly. WASD moves, X/Ctrl changes height, Shift boosts,
+                 wheel sets speed. Mouse to look. Drag when H is on.
+  Q/E and Z/C    Roll and lens zoom in orbit or flight.
+  F / R          Cycle cameras or reset the current one.
+  Enter          Save a clean PNG.
+  V              Start / stop a video without the replay interface.
+  H              Hide or show the controls and pointer.
+  Esc            Return to the library, then to the game.
+
+Alt+P opens photo mode in a mission. Fly as above, with Space also
+available to rise. Enter saves a PNG, V films a move through the frozen
+scene, R resets, H shows help and Esc returns to the game.
+
+Replays start clean. Press H to show the timeline. Esc twice returns to
+the live mission held in place while you watched. A replay is read-only.
+Press Enter to prepare the replay. Esc cancels. The viewer simulates
+the mission once before playback, so you can then scrub in either
+direction. Versions 5 and 6 render cameras 1-5 at 1920x1080, using
+Freefall's GPU renderer where available. Camera 1 keeps the original
+helmet artwork and redraws the world behind it in HD. Some weather,
+cosmetics and mod effects may differ. Versions 2 and 3 lack effect
+data. Use 6/7 for the original pictures. Version 2
+files have no sound. New files include stereo game audio. Choose OPL3
+for the FM arrangements and FF.OPL instruments. OPL2, OPL3, SoundFont
+and music packs record the live mix. System MIDI recordings use Windows'
+gm.dls through FluidSynth and fall back to OPL3 if unavailable. Pause,
+scrubbing and live photo mode are silent.
+
+Saves/Replays (Replays under --user) holds recordings, PNGs and clips.
+Each replay saves at about 1 GiB or 216,000 frames. Clips use H.264
+MP4 with stereo AAC when FFmpeg is available on the search path. They
+capture 1920x1080 at 60 fps with Smooth FPS or 30 fps otherwise. The
+preview can slow down during export. If FFmpeg cannot start, Freefall
+uses Motion JPEG AVI with stereo PCM and stops each clip at about
+1.89 GB or 108,000 frames.
+
+
 MISSION SELECTOR
 ----------------
 Click "Mission Selector" in the middle of the game's main menu (above the

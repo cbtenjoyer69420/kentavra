@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "miles_int.h"
+#include "replays.h"
 #include "platform.h"
 #include "port.h"
 
@@ -59,7 +60,7 @@ long AIL_set_timer_frequency(long h, long hz);
 long AIL_start_timer(long h);
 long AIL_release_timer_handle(long h);
 static uint64_t clock_start_us, frames_made;
-static uint32_t tick_frac;              /* frames to the next music tick, in 1/120 frames */
+static int tick_frac;                   /* time to the next tick, in 1/120 frames */
 static char gtl_prefix[256];
 static char mdi_name[256];              /* the game's music driver file */
 char port_music_mode[16] = "auto";
@@ -277,12 +278,15 @@ static int mute_gain = 4096;            /* 4096 = full */
 
 static void render(int16_t *outbuf, int frames)
 {
-    static int32_t mix[2 * 8192];
+    static int32_t mix[2 * 8192], music[2 * 8192];
+    static int16_t recorded[2 * 8192];
     int done = 0, i, k;
 
+    if (xmi_capture)
+        memset(music, 0, frames * 2 * sizeof *music);
     memset(mix, 0, sizeof(int32_t) * 2 * frames);
     while (done < frames) {
-        uint32_t to_tick = (tick_frac + XMI_RATE - 1) / XMI_RATE;
+        int to_tick = (tick_frac + XMI_RATE - 1) / XMI_RATE;
         int n = frames - done;
         if (to_tick == 0) {
             if (mdi_installed)
@@ -290,8 +294,8 @@ static void render(int16_t *outbuf, int frames)
             tick_frac += MIX_RATE;
             continue;
         }
-        if ((uint32_t)n > to_tick)
-            n = (int)to_tick;
+        if (n > to_tick)
+            n = to_tick;
         for (k = 0; k < MAX_SAMPLES; k++)
             if (samples[k].used && samples[k].status == SMP_PLAYING)
                 mix_sample(&samples[k], mix + 2 * done, n);
@@ -299,13 +303,23 @@ static void render(int16_t *outbuf, int frames)
             fm_render(mix + 2 * done, n);
         else if (xmi_output == MUSIC_SF)
             sf_render(mix + 2 * done, n);
+        if (xmi_capture == MUSIC_SF)
+            sf_render(music + 2 * done, n);
+        else if (xmi_capture == MUSIC_FM)
+            fm_render(music + 2 * done, n);
         if (mdi_installed)
             xmi_render_packs(mix + 2 * done, n);
         done += n;
-        tick_frac = tick_frac > (uint32_t)n * XMI_RATE ? tick_frac - (uint32_t)n * XMI_RATE : 0;
+        /* Carry the half-frame overshoot. At 44.1 kHz a 120 Hz tick
+         * alternates between 368 and 367 frames. */
+        tick_frac -= n * XMI_RATE;
     }
     for (i = 0; i < 2 * frames; i++) {
         int32_t v = mix[i];
+        if (xmi_capture) {
+            int32_t sum = v + music[i];
+            recorded[i] = SDL_clamp((int32_t)((int64_t)sum * mute_gain >> 12), -32768, 32767);
+        }
         if (mute_gain < 4096) {
             v = (int32_t)((int64_t)v * mute_gain >> 12);
         }
@@ -317,6 +331,7 @@ static void render(int16_t *outbuf, int frames)
         }
         outbuf[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
+    replay_mix(xmi_capture ? recorded : outbuf, frames);
 }
 
 /* the sound service (a Miles timer: interrupt time) */
@@ -529,8 +544,26 @@ static const char *prefix_file(const char *ext, char *host, int size)
     return miles_find_file(dos, host, size);
 }
 
-/* which music the driver file stands for: OPL2 FM, OPL3 FM or General MIDI; or the SoundFont
- * music (an AWE32's: the game's bank over a SoundFont) */
+int xmi_capture;
+
+/* RESSOUND has separate FM and GM arrangements. Its startup sequence
+ * also has one setup per DOS driver (SBPro2, AdLib, MPU-401, AWE32). */
+int port_music_variant(int dos_gm)
+{
+    return xmi_output == MUSIC_NONE ? dos_gm : xmi_output != MUSIC_FM;
+}
+
+int port_music_setup(int dos_driver)
+{
+    if (xmi_output == MUSIC_FM)
+        return !strcmp(port_music_mode, "opl2") ? 4 : 3;
+    if (xmi_output == MUSIC_SF)
+        return 13;
+    if (xmi_output == MUSIC_GM)
+        return 12;
+    return dos_driver;
+}
+
 static int open_music(const char *drv)
 {
     static const char *const gm_drivers[] = { "mpu401.mdi", "mt32mpu.mdi", "sbawe32.mdi",
@@ -608,7 +641,9 @@ void *AIL_install_MDI_driver_file(char *name, void *io)
         mdi_installed = 1;
         set_io(io);
         output_open();
-        port_log("Music: driver %s, playing %s\n", name ? name : "?", music_name(xmi_output));
+        port_log("Music: driver %s, playing %s, %s arrangement\n",
+                 name ? name : "?", music_name(xmi_output),
+                 xmi_output == MUSIC_NONE ? "no" : port_music_variant(0) ? "GM" : "FM");
     }
     UNLOCK;
     return miles_mdi_driver;
@@ -630,6 +665,7 @@ void port_music_reopen(void)
     }
     if (old < 0)
         return;                         /* no music driver yet: it opens as chosen */
+    replay_music_capture(0);
     close_music(old);
     now = open_music(mdi_name);
     {
@@ -645,7 +681,35 @@ void port_music_reopen(void)
         close_music(now);
         return;
     }
+    if (replay_status()==RP_RECORDING) replay_music_capture(1);
     port_log("Music: now playing %s\n", music_name(now));
+}
+
+/* OPL and SoundFont are already in the captured stereo mix. Only a
+ * separate system MIDI device needs a renderer for the recording. */
+void replay_music_capture(int on)
+{
+    char host[1100];
+    LOCK;
+    if (on && !xmi_capture && xmi_output == MUSIC_GM) {
+        int capture = MUSIC_NONE;
+        if (sf_open_gm_capture() == 0)
+            capture = MUSIC_SF;
+        else if (prefix_file(".opl", host, sizeof host) && fm_open(host, 1) == 0) {
+            port_log("Recording: Windows GM bank unavailable, using OPL3 fallback\n");
+            capture = MUSIC_FM;
+        }
+        if (capture) {
+            xmi_output = capture;
+            xmi_restore();
+            xmi_output = MUSIC_GM;
+            xmi_capture = capture;
+        }
+    } else if (!on && xmi_capture) {
+        close_music(xmi_capture);
+        xmi_capture = MUSIC_NONE;
+    }
+    UNLOCK;
 }
 
 void AIL_uninstall_MDI_driver(void *mdi)
@@ -653,6 +717,7 @@ void AIL_uninstall_MDI_driver(void *mdi)
     LOCK;
     (void)mdi;
     xmi_all_off();
+    replay_music_capture(0);
     close_music(xmi_output);
     xmi_output = MUSIC_NONE;
     mdi_installed = 0;

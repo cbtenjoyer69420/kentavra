@@ -375,8 +375,7 @@ static int main_menu_up(void)
 
 /* a button drawn as Exit: its frame copied from Exit's, the label in Exit's font colour (white
  * under the mouse).  The Freefall Options button bottom left, the Mission Selector button
- * (port/ui/missions.c) above the credit line in the middle (owner's mockup, game pixels
- * 248..392 x 440..464) */
+ * and Replays side by side above the credit line. */
 typedef struct {
     short x0, y0;
     const char *s;
@@ -386,9 +385,11 @@ typedef struct {
 } FfButton;
 extern volatile int port_ms_clicks;     /* the Mission Selector's clicks (port/ui/missions.c) */
 int port_menu_msbutton;                 /* the Mission Selector button is up (port/ui/missions.c) */
-static FfButton ff_buttons[2] = {
+int port_menu_replays;
+static FfButton ff_buttons[] = {
     { FFB_X0, FFB_Y0, "Freefall Options", &port_menu_ffbutton, { { 0 } }, -1 },
-    { 248, 440, "Mission Selector", &port_menu_msbutton, { { 0 } }, -1 },
+    { 172, 440, "Mission Selector", &port_menu_msbutton, { { 0 } }, -1 },
+    { 324, 440, "Replays", &port_menu_replays, { { 0 } }, -1 },
 };
 
 static void ff_button(FfButton *t, LGPoint p, int label, int top, int lift_in, int *lift_out, uchar black)
@@ -446,7 +447,7 @@ static void ff_menu_button(LGPoint p)
     uchar ink = 0, black;
 
     if (port_lockstep || !main_menu_up() || port_game_dialog_up || port_game_options_up) {
-        port_menu_ffbutton = port_menu_msbutton = 0;
+        port_menu_ffbutton = port_menu_msbutton = port_menu_replays = 0;
         return;
     }
     /* Exit's label: its colour (the most pixels that are not the black inside, while Exit is not
@@ -470,7 +471,7 @@ static void ff_menu_button(LGPoint p)
         label = ink;
     if (label < 0 || top < 0)
         return;                         /* Exit not drawn yet */
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < (int)(sizeof ff_buttons / sizeof *ff_buttons); i++)
         ff_button(&ff_buttons[i], p, label, top, lift, &lift, black);
 }
 

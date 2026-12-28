@@ -61,6 +61,10 @@ static Seq *seq_of(void *S)
 
 static void send(int status, int d1, int d2)
 {
+    if (xmi_capture == MUSIC_SF)
+        sf_msg(status, d1, d2);
+    else if (xmi_capture == MUSIC_FM)
+        fm_msg(status, d1, d2);
     if (xmi_output == MUSIC_FM)
         fm_msg(status, d1, d2);
     else if (xmi_output == MUSIC_GM)
@@ -249,6 +253,7 @@ static void controller(Seq *s, int ch, int cc, int v)
         remember(0xB0 | ch, cc, v);
         if (xmi_output == MUSIC_FM)
             sout(s, 0xB0 | ch, cc, v);
+        else if (xmi_capture == MUSIC_FM) fm_msg(0xB0 | ch, cc, v);
         return;
     }
     sout(s, 0xB0 | ch, cc, v);
@@ -463,7 +468,7 @@ void xmi_restore(void)
 {
     static const uint8_t first[] = { 0, 32, 112, 114 }, last[] = { 101, 100, 6, 38 };
     int ch, k, i;
-    if (!chst_ready)
+    if (!chst_ready || xmi_paused)
         return;
     for (ch = 0; ch < 16; ch++) {
         for (k = 0; k < 4; k++)

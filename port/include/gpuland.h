@@ -4,6 +4,18 @@
 #define GPULAND_H
 
 #include <stdint.h>
+#include <stddef.h>
+#define PORT_GL_PACKET (32u<<20)
+struct SDL_Renderer;
+struct SDL_Texture;
+/* Full-frame streaming surfaces owned by the window thread. */
+int port_frame_lock(struct SDL_Renderer *renderer, struct SDL_Texture *texture, void **pixels, int *pitch);
+void port_frame_unlock(struct SDL_Texture *texture);
+int port_gl_replay_ready(struct SDL_Renderer *renderer);
+void port_gl_replay_mode(int flags);
+int port_gl_send(void *capture, void *buffer);
+void *port_gl_receive(void *buffer, int w, int h);
+extern int port_gl_replay;
 
 /* a polygon's point as the terrain's polygon routines get it: view space (x right, y down, z
  * ahead, the game's units / 65536), the texture's texel (0..64) and the light (the light table's

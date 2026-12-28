@@ -16,7 +16,7 @@ static void vlog(const char *fmt, va_list ap)
     if (!log_file) {
         char p[1100];
         const char *b = SDL_GetBasePath();
-        snprintf(p, sizeof p, "%stnfree.log", b ? b : "");
+        snprintf(p, sizeof p, "%s%s", b ? b : "", SDL_getenv("FREEFALL_VIEWER") ? "tnfree-viewer.log" : "tnfree.log");
         log_file = fopen(p, "w");
     }
     if (log_file) {

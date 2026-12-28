@@ -23,9 +23,12 @@
 
 #ifndef TN_WATCOM_ABI
 void port_music_attach(void *seq, int entry, int num);  /* music packs (port/audio/xmidi.c): Freefall only */
-#endif
-
+int port_music_setup(int dos_driver);
+int port_music_variant(int dos_gm);
+#define VARIANT port_music_variant((snd_flags >> 4) & 1)
+#else
 #define VARIANT ((snd_flags >> 4) & 1)
+#endif
 #define ENTRY_RES(i) (music_tab[i].res[VARIANT])
 
 /* Mode of the music playing: (entry - 7) % 8 in the current set, 0x6F before entry 7. */
@@ -50,6 +53,9 @@ void music_246380(int count)
     dpmi_lock_data(p, gResDesc[id].size);
     if (count == -1)
         count = 1;
+#ifndef TN_WATCOM_ABI
+    count = port_music_setup(count);
+#endif
     s = music_play(p, 1, count, 0x3F);
 #ifndef TN_WATCOM_ABI
     if (s != -1)
@@ -94,10 +100,18 @@ void music_24648C(void)
     }
     snd_lock();
     while (music_unlock_count > 0) {
-        MusicEntry *e = &music_tab[music_unlock_ids[music_unlock_count]];
+        ulong token = music_unlock_ids[music_unlock_count];
         ResDesc *rd;
         music_unlock_count--;
-        id = e->res[VARIANT];
+#ifndef TN_WATCOM_ABI
+        /* A synth change can happen while a piece is queued or playing.
+         * Release the exact resource locked at music_load time. */
+        id = (Id)(token >> 16);
+        if (!id)
+            id = ENTRY_RES((ushort)token);
+#else
+        id = ENTRY_RES(token);
+#endif
         rd = &gResDesc[id];
         if (rd->lock == 1) {
             long size = rd->size;
@@ -139,7 +153,9 @@ char music_load(ushort id)
         num = music_tab[id].num;
 #ifndef TN_WATCOM_ABI
     {
-        char s = music_play(p, id, num, 0);
+        /* The start callback takes the low word (entry number). The end
+         * callback preserves both words for the deferred unlock. */
+        char s = music_play(p, id | ((ulong)res << 16), num, 0);
         if (s != -1)
             port_music_attach(music_get_handle(s), id, num);
         return s;

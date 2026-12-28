@@ -1,7 +1,7 @@
 /* missions.c -- the Mission Selector (Terra Nova: Freefall): a screen that starts any campaign
  * mission from the game's main menu, as --mission N does from the command line.
  *
- * Its button is on the main menu, in the middle above the credit line (game pixels 248..392 x
+ * Its button is on the main menu, in the middle above the credit line (game pixels 172..316 x
  * 440..464, drawn by src/game/shell/uiwidget.c like the game's Exit button; port_menu_msbutton).
  * The screen is drawn in the style of the game's Random Scenario Builder (owner): its
  * background, palette, arrows and colours (RESCUSTM.RES 0x972) and the game's two fonts
@@ -1524,12 +1524,12 @@ static void click(int what, int row, int clicks)
     lit_until = port_now_us() + 250000;
 }
 
-/* the main menu's button (window coordinates of game pixels 248..392 x 440..464) */
+/* the main menu's button (window coordinates of game pixels 172..316 x 440..464) */
 static int on_button(float wx, float wy)
 {
     int x, y;
     return port_menu_msbutton && port_video.w == W && port_video.h == H && to_px(wx, wy, &x, &y) &&
-           x >= 248 && x < 392 && y >= 440 && y < 464;
+           x >= 172 && x < 316 && y >= 440 && y < 464;
 }
 
 /* key, mouse: 1 when the event was the Mission Selector's (the game must not see it) */

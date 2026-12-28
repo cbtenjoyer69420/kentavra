@@ -334,7 +334,14 @@ static void write_map(const char *path)
 /* ------------------------------------------------------------------ hooks */
 void port_lockstep_init(void)
 {
+    extern int replay_viewer_mission(void);
     const char *s = getenv("FREEFALL_LOCKSTEP");
+    int viewer = replay_viewer_mission();
+    if (viewer) {
+        port_lockstep = 1;
+        mission = viewer;
+        return;
+    }
     if (port_bench) {
         port_lockstep = 1;
         port_bench_init(&mission, &tpf);
@@ -426,6 +433,9 @@ void port_lockstep_frame(void)
         /* the mission ended (won, lost, the player killed): the shell script that takes over
          * then was killed at the start, so the mission's script would end it again */
         int in = *(volatile unsigned char *)port_ptr(IN_MISSION);
+        extern const char *replay_viewer_map(void);
+        extern void replay_viewer_run(void);
+        if (in && nframe >= 6 && replay_viewer_map() && !getenv("FREEFALL_DEMO")) replay_viewer_run();
         if (was_in && !in) {
             if (dump)
                 fclose(dump);

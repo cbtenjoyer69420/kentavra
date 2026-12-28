@@ -122,6 +122,7 @@ static int has_exe(const char *dir)
 
 /* ---------------------------------------------------------------- tnfree.ini */
 static char ini_path[1100];
+const char *port_replay_ini(void) { return ini_path; }
 
 static void ini_read(const char *key, char *out, int size)
 {
@@ -141,6 +142,7 @@ static void ini_read(const char *key, char *out, int size)
 
 static void ini_write_dirs(const char *game, const char *cd)
 {
+    if (SDL_getenv("FREEFALL_VIEWER")) return; /* read-only parent profile */
     FILE *f = fopen(ini_path, "w");
     if (!f)
         return;
@@ -356,6 +358,8 @@ int main(int argc, char **argv)
         mkdir(user, 0755);
 #endif
     }
+    if (SDL_getenv("FREEFALL_VIEWER") && SDL_getenv("FREEFALL_VIEWER_INI"))
+        SDL_strlcpy(ini_path,SDL_getenv("FREEFALL_VIEWER_INI"),sizeof ini_path);
     if (!check && !folder_writable(own_dir)) {
         char msg[1300];
         snprintf(msg, sizeof msg, "Terra Nova: Freefall keeps its settings, saved games and its copy "
@@ -528,6 +532,12 @@ int main(int argc, char **argv)
         return 0;
     port_low_memory_init();
     port_divtrap_install();
+    if (SDL_getenv("FREEFALL_VIEWER")) {
+        port_fullscreen = 0;
+        port_smooth_videos = 0;
+        const char *mods = SDL_getenv("FREEFALL_VIEWER_MODS");
+        if (mods) SDL_strlcpy(port_mods_dir,mods,sizeof port_mods_dir);
+    }
     port_static_init();
     port_files_init(user, cd_copy);
     if (aim_legacy || hl_legacy)    /* (the Mods folder known: the preset's mod set) */

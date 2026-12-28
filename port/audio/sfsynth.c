@@ -252,7 +252,7 @@ static int ends_sbk(const char *p)
     return l > 4 && !SDL_strcasecmp(p + l - 4, ".sbk");
 }
 
-int sf_open(const char *sbk_path)
+static int open_bank(const char *sbk_path, int gm_capture)
 {
     fluid_sfloader_t *loader;
     char path[1200], name[64];
@@ -268,7 +268,10 @@ int sf_open(const char *sbk_path)
     fluid_set_log_function(FLUID_WARN, NULL, NULL);
     fluid_set_log_function(FLUID_INFO, NULL, NULL);
     fluid_set_log_function(FLUID_DBG, NULL, NULL);
-    if (!sf_path(path, sizeof path, name, sizeof name, &win)) {
+    if (gm_capture) {
+        if (!windows_gm(path, sizeof path))
+            return -1;
+    } else if (!sf_path(path, sizeof path, name, sizeof name, &win)) {
         port_log("SoundFont music: no .sf2 or .dls file in %s\n", port_music_dir);
         return -1;
     }
@@ -291,7 +294,7 @@ int sf_open(const char *sbk_path)
         fluid_sfloader_set_callbacks(loader, cb_open, cb_read, cb_seek, cb_tell, cb_close);
         fluid_synth_add_sfloader(synth, loader);
     }
-    rom = find_rom(&words);
+    rom = gm_capture ? NULL : find_rom(&words);
     loading = 1;
     load_err[0] = 0;
     base = ends_sbk(path) ? load_sbk(path, rom, words, &made, &total) : fluid_synth_sfload(synth, path, 0);
@@ -322,6 +325,16 @@ int sf_open(const char *sbk_path)
         sf_msg(0xB0 | ch, 10, 64);
     }
     return 0;
+}
+
+int sf_open(const char *sbk_path)
+{
+    return open_bank(sbk_path, 0);
+}
+
+int sf_open_gm_capture(void)
+{
+    return open_bank(NULL, 1);
 }
 
 void sf_close(void)
@@ -372,6 +385,11 @@ void sf_render(int32_t *mix, int frames)
 }
 
 #else  /* built without FluidSynth */
+
+int sf_open_gm_capture(void)
+{
+    return -1;
+}
 
 int sf_open(const char *sbk_path)
 {

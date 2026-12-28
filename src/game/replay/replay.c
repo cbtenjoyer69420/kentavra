@@ -22,8 +22,14 @@
  */
 #include "g1_c.h"
 
+#ifndef TN_WATCOM_ABI
+#include "replay_input.h"
+#define REC_WRITE(p,n) (demo_writing ? demo_write(p,n) : write(replay_fd,(void *)(p),(n)))
+#define REC_READ(p,n) (demo_reading ? demo_read(p,n) : read(replay_fd,(void *)(p),(n)))
+#else
 #define REC_WRITE(p, n) write(replay_fd, (void *)(p), (n))
 #define REC_READ(p, n) read(replay_fd, (void *)(p), (n))
+#endif
 
 static void rec_tag(uchar tag)
 {

@@ -57,6 +57,7 @@
 #include "arms.h"
 #include "helmetfx.h"
 #include "gpuland.h"
+#include "replays.h"
 #include "videosmooth.h"
 
 #include "shaders/crt.spv.h"
@@ -278,8 +279,10 @@ void port_screen_filters_off(void)
 int port_screen_gpu_wanted(void)
 {
     const char *s = SDL_getenv("FREEFALL_RENDERER");
+    if (SDL_getenv("FREEFALL_VIEWER")) return 0;
     if (s && !SDL_strcmp(s, "gpu"))
         return 1;
+    if (replay_menu_open() && !s && !gpu_unavailable) return 1;
     return (effect != FX_OFF || fxaa || port_gl) && !gpu_unavailable;     /* (the GPU ground draws on it) */
 }
 

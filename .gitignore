@@ -39,6 +39,9 @@ __pycache__/
 *.CFG
 *.REC
 *.rec
+*.tnr
+*.tnr.part
+clip-*.avi
 *.sav
 *.SAV
 /TNOVA/
