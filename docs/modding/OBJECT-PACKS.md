@@ -1,6 +1,6 @@
 # Objects packs
 
-The `Objects` folder in a mod supplies [directional PBA sprites](#directional-pba-sprites) and scenery. Both are optional and affect only the picture.
+A mod can replace the pictures of trees, bushes and rocks. Put the replacement images in the mod's `Objects` folder.
 
 ## Using a pack
 
@@ -9,54 +9,6 @@ The `Objects` folder in a mod supplies [directional PBA sprites](#directional-pb
 3. Press **Alt+O** (or click **Freefall Options** on the main menu), open **Mods** and change **Objects mod** (or **Mod set**, for all of the mod's parts) to the mod's name. Or write `screen_objpack=Plants` in `tnfree.ini`. **Off** shows the game's own trees and rocks.
 
 The pack is used from the next picture on, also in the middle of a mission. It is drawn in the sharp 3D view, so choosing a pack turns that view on even at 3D resolution Original (at the game's size there). Packs made at 2 or 3 times the game's size look best at 3D resolution 4x or 6x.
-
-## Directional PBA sprites
-
-Create a folder such as `Mods/Workshop/Objects/PBA/` beside `tnfree.exe`. Choose **Workshop** under **Options → Mods → Objects mod**, or set `screen_objpack=Workshop`. For a ZIP, put `Objects/` at the root of `Workshop.zip`. One PNG is enough to start. Switch the mod off and on to reload changes.
-
-| File in `Objects/PBA/` | What to draw |
-| --- | --- |
-| `body-front.png` | The helmet and torso together, from the top of the head down to the hips |
-| `upper-arm-front.png` | The wearer's right shoulder to the elbow |
-| `forearm-front.png` | The wearer's right elbow to the hand or weapon |
-| `left-upper-arm-front.png` and `right-upper-arm-front.png` | Optional separate shoulders and upper arms |
-| `left-forearm-front.png` and `right-forearm-front.png` | Optional separate forearms |
-
-Draw each piece upright with the upper joint at the top. A shared arm image is mirrored for the wearer's left arm, which appears on the viewer's right. Side-specific files display as painted. Use an RGBA PNG with transparent padding around the silhouette. The game maps the colours to the active palette. Alpha below 16 is transparent and higher values are opaque. Each file can be up to 1024 × 1024, with at most 8,388,608 pixels across all PBA files in the mod. The log reports the number of loaded images and lists unusable files.
-
-A numbered folder applies only to that sprite suit. For instance, `Objects/PBA/2/left-forearm-front.png` takes priority for suit 2. The game looks for a side-specific file and then a shared file in the numbered folder, repeats that check in `Objects/PBA/`, and finally uses the original sprite. Missing, fully transparent or unreadable files fall through to the next choice.
-
-### Sizing guide
-
-These are the source width × height in pixels for a straight-on frame. Use the same proportions at higher resolution. The game stretches the image between the original joints. Aim and movement change the projected size. The numbers are the external biped model IDs, independent of the cockpit names.
-
-| Suit folder | Body | Upper arm | Right forearm | Left forearm |
-| --- | --- | --- | --- | --- |
-| 0 | 50 × 67 | 13 × 24 | 14 × 35 | 14 × 35 |
-| 1 | 55 × 74 | 14 × 26 | 18 × 40 | 18 × 40 |
-| 2 | 61 × 69 | 15 × 25 | 21 × 43 | 21 × 43 |
-| 3 | 54 × 73 | 13 × 25 | 17 × 40 | 17 × 40 |
-| 4 | 55 × 62 | 12 × 21 | 15 × 30 | 15 × 30 |
-| 5 | 61 × 77 | 21 × 41 | 24 × 55 | 24 × 55 |
-| 6 | 56 × 85 | 14 × 34 | 17 × 51 | 17 × 59 |
-| 7 | 48 × 73 | 14 × 27 | 13 × 38 | 12 × 35 |
-| 8 | 69 × 92 | 25 × 47 | 25 × 54 | 25 × 54 |
-| 9 | 39 × 62 | 12 × 24 | 11 × 31 | 13 × 46 |
-| 10 | 38 × 67 | 15 × 27 | 16 × 32 | 16 × 32 |
-
-Suit 9 can use alternate arm pieces from suit 10. The renderer uses the torso ID to select the pack folder for the whole suit.
-
-### Legs and animation
-
-For legs, use `thigh`, `shin` and `foot` in place of `upper-arm`. All limb pieces support the optional `left-` and `right-` prefixes. Shared pieces mirror onto the left side. The helmet and torso share a single `body` image.
-
-Use one of eight directions from the wearer's perspective. Each covers a 45-degree sector. The whole suit changes direction together as the camera moves.
-
-`front`, `front-right`, `right`, `back-right`, `back`, `back-left`, `left`, `front-left`
-
-The unnumbered PNG starts an optional loop. Append `-02` through `-08` before the extension for additional frames, for example `body-right.png` and `body-right-02.png`. The engine advances one frame every 100 ms of mission time. A missing intermediate frame uses the first image.
-
-These sprites apply to external views in the game and replay viewer. First-person arms, cockpit and polygon models keep their own artwork.
 
 ## Scenery
 

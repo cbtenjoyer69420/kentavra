@@ -3,8 +3,8 @@ KENTAVRA @VERSION@
 
 Kentavra builds on the Replica- fork of Terra Nova Freefall. It runs
 Terra Nova on modern Windows. The game executable is called tnfree.exe.
-Replay cameras and custom PBA rigs are in development. The viewer logs
-physics mismatches in tnfree-viewer.log.
+Replay cameras are in development. The viewer logs physics mismatches
+in tnfree-viewer.log.
 
 Please report anything that looks wrong (see "Reporting a problem" below).
 
@@ -73,7 +73,7 @@ AppData:
   Saves\       the game's config and saved games
   CD\          the copy of the CD files
   Music\       optional music packs and SoundFonts
-  Mods\        optional graphics packs and PBA kits (see Mods\README.txt)
+  Mods\        optional graphics packs (see Mods\README.txt)
   tnfree.ini   Freefall's settings
   tnfree.log   messages (attach it when you report a problem)
 
@@ -432,9 +432,8 @@ An option that needs another one shows grey until that one is on.
                         with what is behind; trees, rocks, soldiers and
                         vehicles can have deaths of their own, and the
                         ground its blast marks (see Mods\README.txt).
-    Objects mod         Optional scenery and directional sprites for
-                        external PBA views. See Mods\README.txt
-                        for file names and suit overrides.
+    Objects mod         Replaces the pictures of trees, bushes and rocks.
+                        See Mods\README.txt for file names.
 
 The game's own options (Alt+O) start with two Freefall defaults: Resolution
 320 X 400 (missions open in the high detail screen with the finer HUD) and
@@ -620,11 +619,10 @@ keeps the original helmet artwork and redraws the world behind it in HD.
 Some weather, cosmetics and mod effects may differ. Versions 2 and 3 lack
 effect data. Use 6/7 for the original pictures. Version 2 has no sound.
 
-Version 8 adds custom squad kits to version 7. Install the same art packs
-for matching visuals. Both versions compress world updates and store no
-audio samples. The engine generates game sounds and music while loading
-the replay. Playback and video export share a temporary audio cache.
-Versions 3 through 6 still use their saved audio.
+Versions 7 and 8 compress world updates and store no audio samples.
+The engine generates game sounds and music while loading the replay.
+Playback and video export share a temporary audio cache. Versions 3
+through 6 still use their saved audio.
 
 Choose your music setting before opening a replay. Select OPL3 for the
 FM arrangements and FF.OPL instruments. System MIDI playback in replays

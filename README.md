@@ -6,7 +6,7 @@ Kentavra is a development fork of [Replica-/terranova-freefall](https://github.c
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 
-**Development status.** Replay physics can diverge on some missions. The viewer logs mismatches and uses recorded scene corrections. Four-arm and four-leg configurations are experimental visual rigs. They use the existing weapon slots and collision model. The performance comparisons and original-game verification described below are from upstream.
+**Development status.** Replay physics can diverge on some missions. The viewer logs mismatches and uses recorded scene corrections. The performance comparisons and original-game verification described below are from upstream.
 
 ## GPU rendering inherited from Freefall
 
@@ -221,7 +221,7 @@ Press **Play** to load the timeline and audio. A separate viewer runs the missio
 
 Cameras **1 to 5** render the world at 1920 x 1080 on input replays. Camera **1** overlays the original indexed helmet art, instruments and reticle. The Windows viewer uses Freefall's GPU terrain, object, weather and effect passes where available, with a software fallback. The classic cameras stay available on **6** and **7**. These choices leave the live game's controls and display preferences intact.
 
-The replay stores one library thumbnail and lossless corrections for camera position, poses, shots and effects. Versions 7 and 8 compress the input history and each indexed frame with Zstandard. Neither stores audio samples. Version 8 also saves the resolved custom squad kits once per recording. Install the same sprite packs to reproduce their appearance. The viewer draws physical rounds using the same artwork as the live game. Beam weapons keep their beam and particle effects without an extra grenade sprite. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
+The replay stores one library thumbnail and lossless corrections for camera position, poses, shots and effects. Versions 7 and 8 compress the input history and each indexed frame with Zstandard. Neither stores audio samples. The viewer draws physical rounds using the same artwork as the live game. Beam weapons keep their beam and particle effects without an extra grenade sprite. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
 
 The tactical map keeps recording the pilot's position and suit animation. When opening older version 5 or 6 recordings, the viewer also rebuilds map frames from mission inputs so the suit can keep moving. It leaves the original file untouched.
 
@@ -435,6 +435,8 @@ Each main folder has its own short README.
 ## Credits, purpose and licence
 
 **Terra Nova: Freefall** was created by Nikolay "Cyberion" Ivliev. The decompilation and the port were written by Claude (Anthropic's AI model) under his direction, and tested by him in the game.
+
+**[skw-1337](https://github.com/skw-1337)** created [Terra Nova Plus](https://github.com/skw-1337/terra-nova-plus). Kentavra's running speed, direct mouse steering and pitch limits follow Terra Nova Plus 1.2.6.
 
 Rich "Weeds" Nagel synthesized the optional Freefall MP3 pack. The SoundFont is GeneralUser GS by S. Christian Collins. All bundled components and their licences: [dist/THIRD-PARTY.txt](dist/THIRD-PARTY.txt).
 
