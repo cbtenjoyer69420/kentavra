@@ -740,6 +740,9 @@ void hud_269028(void)
     damage_shake();
     if (game_camera_38FB20 != 0) {
         hud_map_draw();
+#ifndef TN_WATCOM_ABI
+        port_s3d_replay_map();
+#endif
         hudutil_27B5E4(0x1780001);
         return;
     }

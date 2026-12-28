@@ -24,6 +24,7 @@
 #include "port.h"
 #include "platform.h"
 #include "sharp3d.h"
+#include "pba.h"
 #include "gpuland.h"
 #include "cockpitpack.h"
 #include "arms.h"
@@ -51,7 +52,7 @@ int port_widescreen;
 int port_terrain, port_far_smooth, port_show_fps, port_water_full, port_water_ripples;
 int port_water_fx;                      /* "Water effects" (screen.c, rndsky.c) */
 int port_obj_dist;                      /* "Object distance" (screen.c): 0 the game's */
-int port_enemy_dist;                    /* "Enemy distance" (screen.c): 0 the game's, 1 twice */
+int port_enemy_dist;                    /* "Enemy distance" (screen.c): 0 the game's, 1 Far */
 int port_tree_size;                     /* "Tree size" (screen.c): 0 the game's, 1 Realistic */
 volatile unsigned port_s3d_us;
 int port_s3d_mul = 1, port_s3d_tr128;
@@ -61,7 +62,7 @@ static uchar haze_ltab[16 * 0x1800];    /* planet_light through each haze level'
 int port_s3d_wanted(void)
 {
     return port_sharp3d || port_widescreen || port_terrain || port_far_smooth || port_water_full || port_fog ||
-           port_obj_dist || port_enemy_dist || port_fx_pack[0] || port_obj_pack[0] || port_tree_size || port_ir_style ||
+           port_obj_dist || port_enemy_dist || port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || port_tree_size || port_ir_style ||
            port_tc_mode() || port_burn || port_arms_pack[0] || port_gl;
 }
 
@@ -103,7 +104,7 @@ fix port_tree_scale(long ref, fix x, fix y, fix scale)
 static const ushort terrain_bands[3][6][3] = {     /* start, end, step */
     { { 0 } },
     { { 0, 2, 1 }, { 2, 32, 1 }, { 32, 48, 1 }, { 48, 96, 2 }, { 96, 140, 4 }, { 140, 240, 8 } },
-    { { 0, 2, 1 }, { 2, 48, 1 }, { 48, 64, 1 }, { 64, 128, 2 }, { 128, 180, 4 }, { 180, 280, 8 } },
+    { { 0, 2, 1 }, { 2, 48, 1 }, { 48, 64, 1 }, { 64, 128, 2 }, { 128, 180, 4 }, { 180, 384, 8 } },
 };
 #define SMOOTH_MAX 48                   /* the ring patterns (tcache_tab) end at 49 */
 
@@ -141,6 +142,10 @@ static void detail_clamp(FfCamera *c)
         c->band[c->band0 - 1].b = SMOOTH_MAX;
         c->band[c->band0].a = SMOOTH_MAX;
     }
+    /* Keep the last GPU band, the fog's 1/64-square lookup and the caster
+     * in agreement at high zoom. The caster adds a final 1.5x ring. */
+    if (port_terrain == 2 && c->band[5].b > 500)
+        c->band[5].b = 500;
 }
 
 static void haze_tables(void)
@@ -324,7 +329,7 @@ static uchar *big_sky_refl_row[MAX_ROWS];
 static uchar big_stack[STACK_SIZE], big_vd[MAX_COLS * MAX_ROWS];
 /* the water reflection reads rows above the view (the HUD's, in the game's back buffer): room
  * around each sharp picture for that */
-#define MARGIN 0x10000
+#define MARGIN RP_MARGIN
 static uchar frame_low[PORT_S3D_SLOTS][3][320 * 480];
 static uchar frame_scr[PORT_S3D_SLOTS][3][320 * 480];  /* the view on the screen, at the copy */
 static uchar frame_win[3][320 * 480];   /* the stretched screen: where the view's window is */
@@ -1006,22 +1011,62 @@ void replay_animate(ReplayPose *poses, int count)
     pass_end(was,np);
 }
 
-static void record_poses(void)
+/* The tactical map replaces the main 3D view, but it does not pause
+ * physics. Sample its player camera without calling hud_eye_update, which
+ * would advance smoothing and consume the mission's shake RNG. */
+extern void biped_27EC90(fix *out, short ent);
+static int record_poses(ReplayEye *eye, ReplayPose *out)
 {
     long np;
+    int count = 0;
     int was = pass_begin(&np);
-    replay_capture_world();
-    /* PBA skeletons store absolute world coordinates independently of
-     * their grid positions. Pose offscreen suits too, inside this pass. */
+    if (eye) {
+        GameEntity *player = ENT(game_player_entity);
+        fix pos[3];
+        biped_27EC90(pos,game_player_entity);
+        *eye = (ReplayEye){pos[0],pos[1],pos[2]+hud_eye_dz,
+                           player->heading+hud_441355,hud_441357+hud_pitch_smooth};
+        if (!out) replay_capture_eye(*eye);
+    }
+    if (!out) replay_capture_world();
+    /* Joint coordinates are absolute. Reusing them from the last 3D
+     * frame leaves the model behind even when its entity is moving. */
     for (int id=1; id<GAME_MAX_ENTITIES; id++) {
         GameEntity *e = ENT(id);
         if (!e->active || e->cls != 1 || (unsigned)e->slot >= GAME_MAX_PBA) continue;
         uchar *bp = (uchar *)&game_pba[e->slot].suit;
         uchar *sk = bp+13;
         drawobj_29C508(e->slot,1024);
-        replay_capture_pose(id,bp+0xD1,sk[2]+sk[3]);
+        int n = sk[2]+sk[3];
+        if (!out) replay_capture_pose(id,bp+0xD1,n);
+        else if (n>0 && n<=RP_JOINTS && count<RP_POSES) {
+            out[count] = (ReplayPose){.id=id,.count=n};
+            memcpy(out[count++].joints,bp+0xD1,n*12);
+        }
     }
     pass_end(was, np);
+    return count;
+}
+
+static int map_recordable(void)
+{
+    return game_camera_38FB20 && game_438C20 && game_player_entity>0 &&
+           game_player_entity<GAME_MAX_ENTITIES && ENT(game_player_entity)->cls==1 &&
+           (unsigned)ENT(game_player_entity)->slot<GAME_MAX_PBA;
+}
+
+void port_s3d_replay_map(void)
+{
+    ReplayEye eye;
+    if (replay_wanted() && !game_paused && map_recordable())
+        record_poses(&eye,NULL);
+}
+
+/* Older input recordings kept the last eye and joints throughout map
+ * use. Reconstruct those samples from the original simulation at load. */
+int replay_map_sample(ReplayEye *eye, ReplayPose *poses)
+{
+    return map_recordable() ? record_poses(eye,poses) : 0;
 }
 
 /* Use only the renderer's own model and resource handles. Rebuild the
@@ -1197,10 +1242,11 @@ float replay_helmet(uint8_t *picture, int w, int h, float *center)
 }
 
 void *replay_gl_capture;
+int port_pba_replay_player = -1;
 
 int replay_native(ReplayImage *image, const ReplayShot *shot)
 {
-    static uchar pixels[MARGIN + RP_WIDTH*RP_HEIGHT + MARGIN];
+    uchar *pixels = image->canvas;
     if (!photo_ready || !game_438C20 || game_player_entity <= 0 || game_player_entity >= GAME_MAX_ENTITIES) return 0;
     FfView view = photo_view;
     FfCamera cam = photo_camera;
@@ -1229,6 +1275,9 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     }
     if (shot->count && shot->has_effects) replay_effects_begin(&shot->effects,live);
     int player = shot->count && !live ? pose_units(shot) : game_player_entity;
+    /* Corrections can remap the player to another slot. Keep this identity
+     * even when moving the camera far enough to show the player. */
+    port_pba_replay_player = player;
     if (shot->count && c->mode<=RP_CLEAN && player) {
         const ReplayEye *eye = &shot->eye;
         if ((ulong)eye->x<0x2000000 && (ulong)eye->y<0x2000000 && eye->z>=-0x800000 && eye->z<0x1000000) {
@@ -1312,11 +1361,11 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     }
     port_gl_replay=0;
     port_fog_end();
+    port_pba_replay_player = -1;
     replay_effects_end();
     grd_cap->aspect = aspect;
     restore_tables();
     pass_end(was,np);
-    memcpy(image->pixels,pixels+MARGIN,width*height);
     for (int i=0; i<768; i++) {
         int v = port_video.dac[i];
         image->palette[i] = port_video.dac_bits == 8 ? v : (v<<2) | (v>>4);
@@ -1348,7 +1397,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     }
     if (!slot && !mirror && replay_wanted() && !game_paused && game_player_entity > 0 &&
         game_player_entity < GAME_MAX_ENTITIES && game_438C20)
-        record_poses();
+        record_poses(NULL,NULL);
     if (!slot)
         port_map_cone_wide = 0x10000;
     if (demo_reading || !port_s3d_wanted() || (cam->flags & 3) || cam->display || w <= 0 || h <= 0)
@@ -1375,7 +1424,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     if (!slot && e)                     /* the map's view cone widens with the view */
         port_map_cone_wide = (fix)(((long long)(w + 2 * e) << 16) / w);
     if (kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
-                                             port_fx_pack[0] || port_obj_pack[0] || port_tree_size || port_ir_on() ||
+                                             port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || port_tree_size || port_ir_on() ||
                                              port_tc_mode() || port_gl || port_arms_pack[0])))
         return;
     W = (w + 2 * e) * kx;

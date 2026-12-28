@@ -28,6 +28,7 @@
 #include <string.h>
 #include "port.h"
 #include "fxpack.h"
+#include "pba.h"
 #include "sharp3d.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -55,6 +56,19 @@ static unsigned fx_gen;                 /* the packs loaded */
 static char obj_loaded[64];             /* the objects pack in obj[] */
 static FxAnim obj[FX_ANIMS];            /* per resource its frames (pix NULL: the game's own) */
 static int obj_count;
+
+/* One lookup per segment, with the player kit taking priority over the
+ * object pack's model-specific and shared art. No disk I/O while drawing. */
+enum { PBA_SUITS = 11, PBA_PARTS = 11, PBA_SIDES = 3, PBA_DIRS = 8, PBA_FRAMES = 8 };
+typedef struct {
+    FxPic frame[PBA_FRAMES];
+    int n;
+} PbaAnim;
+typedef struct { PbaAnim part[PBA_PARTS][PBA_SIDES][PBA_DIRS]; } PbaArt;
+static PbaArt pba[PBA_SUITS + 1], squad_art[PBA_MEMBERS];
+static PbaArt *wearer[PBA_MEMBERS];
+static int pba_count, player_count;
+static PbaLoadout kit_loaded;
 
 static void fx_free(void)
 {
@@ -130,6 +144,20 @@ static int list_dir(const char *dir, int dirs, char out[][64], int max)
     return l.n;
 }
 
+static void clear_pba(PbaArt *art)
+{
+    for (int p = 0; p < PBA_PARTS; p++)
+        for (int s = 0; s < PBA_SIDES; s++)
+            for (int d = 0; d < PBA_DIRS; d++) {
+                PbaAnim *a = &art->part[p][s][d];
+                for (int i = 0; i < a->n; i++) {
+                    stbi_image_free(a->frame[i].rgba);
+                    free(a->frame[i].pix);
+                }
+            }
+    memset(art, 0, sizeof *art);
+}
+
 static void obj_free(void)
 {
     int a, i;
@@ -140,6 +168,10 @@ static void obj_free(void)
     }
     memset(obj, 0, sizeof obj);
     obj_count = 0;
+    if (pba_count)
+        for (a = 0; a <= PBA_SUITS; a++)
+            clear_pba(&pba[a]);
+    pba_count = 0;
 }
 
 static unsigned long be32(const unsigned char *p)
@@ -246,6 +278,131 @@ static unsigned char *png_rgba(const unsigned char *d, size_t n, int *w, int *h)
         p += 12 + len;
     }
     return stbi_load_from_memory(d, (int)n, w, h, &ch, 4);
+}
+
+/* The extra pair has five limb parts and no second torso. */
+static int extra_part(int p) { return p < 3 ? p + 6 : p + 5; }
+
+/* [extra-][left-|right-]part-direction[-02 .. -08].png. The unnumbered
+ * image starts each loop. The body has no left/right variants. */
+static PbaAnim *pba_filename(PbaArt *art, const char *file, int *frame)
+{
+    static const char *const parts[] = {"foot-", "shin-", "thigh-", "body-", "upper-arm-", "forearm-"};
+    static const char *const dirs[] = {"front","front-right","right","back-right",
+                                      "back","back-left","left","front-left"};
+    char name[64];
+    size_t n = strlen(file);
+    if (n <= 4 || n >= sizeof name || SDL_strcasecmp(file + n - 4, ".png")) return NULL;
+    n -= 4;
+    memcpy(name, file, n);
+    name[n] = 0;
+    *frame = 0;
+    if (n >= 3 && name[n-3] == '-' && name[n-2] == '0' && name[n-1] >= '2' && name[n-1] <= '8') {
+        *frame = name[n-1] - '1';
+        name[n-3] = 0;
+    }
+    int extra = !SDL_strncasecmp(name, "extra-", 6);
+    const char *part = name + (extra ? 6 : 0);
+    int side = !SDL_strncasecmp(part, "left-", 5) ? 1 : !SDL_strncasecmp(part, "right-", 6) ? 2 : 0;
+    part += side == 1 ? 5 : side == 2 ? 6 : 0;
+    for (int p = 0; p < (int)SDL_arraysize(parts); p++) {
+        size_t prefix = strlen(parts[p]);
+        if ((p == 3 && (side || extra)) || SDL_strncasecmp(part, parts[p], prefix)) continue;
+        int slot = extra ? extra_part(p) : p;
+        for (int d = 0; d < PBA_DIRS; d++)
+            if (!SDL_strcasecmp(part + prefix, dirs[d])) return &art->part[slot][side][d];
+    }
+    return NULL;
+}
+
+/* Bound the decoded pixels per pack on 32-bit builds. */
+static int load_pba_art(const char *dir, PbaArt *art, int *budget)
+{
+    static char list[2048][64];
+    char path[1530];
+    int n = list_dir(dir, 0, list, SDL_arraysize(list));
+    int pixels = *budget, count = 0;
+    for (int i = 0; i < n; i++) {
+        size_t len;
+        int w, h, k, frame;
+        unsigned char *data, *rgba = NULL;
+        PbaAnim *a = pba_filename(art, list[i], &frame);
+        if (!a || a->frame[frame].rgba) continue;
+        FxPic *pic = &a->frame[frame];
+        snprintf(path, sizeof path, "%s/%s", dir, list[i]);
+        data = port_mod_load(path, &len);
+        if (data && len >= 33 && !memcmp(data + 12, "IHDR", 4) &&
+            be32(data + 16) <= FX_SIDE && be32(data + 20) <= FX_SIDE &&
+            pixels + be32(data + 16) * be32(data + 20) <= 8 * 1024 * 1024)
+            rgba = png_rgba(data, len, &w, &h);
+        SDL_free(data);
+        if (rgba) {
+            for (k = 0; k < w * h && rgba[k * 4 + 3] < 16; k++)
+                ;
+            if (k < w * h)
+                pic->pix = malloc((size_t)w * h);
+        }
+        if (!pic->pix) {
+            stbi_image_free(rgba);
+            port_log("PBA: skipped %s (need visible PNG, up to %dx%d, 8M pixels total)\n",
+                     path, FX_SIDE, FX_SIDE);
+            continue;
+        }
+        pic->w = w;
+        pic->h = h;
+        pic->rgba = rgba;
+        pixels += w * h;
+        if (a->n <= frame) a->n = frame + 1;
+        count++;
+    }
+    *budget = pixels;
+    return count;
+}
+
+static void load_pba(const char *root)
+{
+    int pixels = 0;
+    pba_count = load_pba_art(root, &pba[PBA_SUITS], &pixels);
+    for (int i = 0; i < PBA_SUITS; i++) {
+        char dir[1450];
+        snprintf(dir, sizeof dir, "%s/%d", root, i);
+        pba_count += load_pba_art(dir, &pba[i], &pixels);
+    }
+}
+
+int port_pba_loaded(void)
+{
+    return pba_count || player_count;
+}
+
+FxPic *port_pba_part(const PbaView *view, int joint, int *mirror)
+{
+    int extra = joint >= 16;
+    if (extra) joint -= 16;
+    /* Paired joints 2/3, 4/5, 6/7, 10/11 and 12/13, with torso at 9. */
+    if (!view || (unsigned)view->suit >= PBA_SUITS || (unsigned)view->angle >= PBA_DIRS ||
+        joint < 2 || joint == 8 || joint > 13) return NULL;
+    int part = joint / 2 - 1, left = !(joint & 1);
+    int side = joint == 9 ? 0 : left ? 1 : 2;
+    PbaArt *local = (unsigned)view->member < PBA_MEMBERS ? wearer[view->member] : NULL;
+    PbaArt *art[] = {local, &pba[view->suit], &pba[PBA_SUITS]};
+    for (int pass = local ? 0 : 1; pass < 3; pass++) {
+        if (pass && !pba_count) break;
+        for (int pair = extra; pair >= 0; pair--) {
+            int slot = pair ? extra_part(part) : part;
+            PbaAnim *a = &art[pass]->part[slot][side][view->angle];
+            *mirror = 0;
+            if (!a->frame[0].rgba && side) {
+                a = &art[pass]->part[slot][0][view->angle];
+                *mirror = left;
+            }
+            if (a->frame[0].rgba) {
+                FxPic *pic = &a->frame[view->tick % a->n];
+                return pic->rgba ? pic : &a->frame[0];
+            }
+        }
+    }
+    return NULL;
 }
 
 /* one resource's folder of an objects pack (what "Objects pack" or "Leftovers" in the log): NN.png
@@ -468,12 +625,18 @@ static void load_pack(int kind, const char *name)
         return;
     port_pack_dir(kind ? "Objects" : "Effects", name, dir, sizeof dir);
     count = list_dir(dir, 1, list, 256);
-    for (i = 0; i < count && (kind ? obj_count : fx_count) < FX_ANIMS; i++) {
+    for (i = 0; i < count; i++) {
         long res = 0;
         const char *s = list[i];
         while (*s >= '0' && *s <= '9' && res < 0x10000)
             res = res * 10 + *s++ - '0';
         snprintf(sub, sizeof sub, "%s/%s", dir, list[i]);
+        if (kind && !SDL_strcasecmp(list[i], "PBA")) {
+            load_pba(sub);
+            continue;
+        }
+        if ((kind ? obj_count : fx_count) >= FX_ANIMS)
+            continue;
         if (!kind && s == list[i]) {    /* the named folders */
             if (!SDL_strcasecmp(list[i], "PlantBlast") && !port_fx_anim(FX_PLANTBLAST))
                 load_anim(sub, FX_PLANTBLAST);
@@ -494,12 +657,14 @@ static void load_pack(int kind, const char *name)
             load_anim(sub, (unsigned short)res);
     }
     if (kind)
-        port_log("Objects pack %s: %d resource%s\n", name, obj_count, obj_count == 1 ? "" : "s");
+        port_log("Objects pack %s: %d resource%s, %d PBA sprites\n", name, obj_count,
+                 obj_count == 1 ? "" : "s", pba_count);
     else
         port_log("Effects pack %s: %d animation%s\n", name, fx_count, fx_count == 1 ? "" : "s");
 }
 
 static char want_fx[64], want_obj[64];
+static PbaLoadout want_kit;
 
 static int SDLCALL load_thread(void *unused)
 {
@@ -508,6 +673,29 @@ static int SDLCALL load_thread(void *unused)
         load_pack(0, want_fx);
     if (strcmp(obj_loaded, want_obj))
         load_pack(1, want_obj);
+    if (memcmp(&kit_loaded, &want_kit, sizeof kit_loaded)) {
+        for (int i = 0; i < PBA_MEMBERS; i++)
+            if (wearer[i] == &squad_art[i]) clear_pba(&squad_art[i]);
+        memset(wearer, 0, sizeof wearer);
+        player_count = 0;
+        kit_loaded = want_kit;
+        fx_gen++;
+        for (int i = 0; i < PBA_MEMBERS; i++) {
+            const char *name = want_kit.member[i].name;
+            if (!name[0]) continue;
+            /* A shared kit needs only one set of decoded pictures. */
+            for (int j = 0; j < i; j++)
+                if (!SDL_strcasecmp(name, want_kit.member[j].name)) wearer[i] = wearer[j];
+            if (wearer[i]) continue;
+            char dir[1200];
+            int pixels = 0;
+            port_pack_dir("PBA", name, dir, sizeof dir);
+            wearer[i] = &squad_art[i];
+            int count = load_pba_art(dir, wearer[i], &pixels);
+            player_count += count;
+            port_log("PBA: %s loaded %d external sprites\n", name, count);
+        }
+    }
     return 0;
 }
 
@@ -517,10 +705,12 @@ static int SDLCALL load_thread(void *unused)
 void port_fx_update(void)
 {
     SDL_Thread *t;
-    if (!strcmp(fx_loaded, port_fx_pack) && !strcmp(obj_loaded, port_obj_pack))
+    if (!strcmp(fx_loaded, port_fx_pack) && !strcmp(obj_loaded, port_obj_pack) &&
+        !memcmp(&kit_loaded, &port_pba_active, sizeof kit_loaded))
         return;
     snprintf(want_fx, sizeof want_fx, "%s", port_fx_pack);
     snprintf(want_obj, sizeof want_obj, "%s", port_obj_pack);
+    want_kit = port_pba_active;
     t = SDL_CreateThread(load_thread, "mod packs", NULL);
     if (t)
         SDL_WaitThread(t, NULL);
@@ -600,7 +790,7 @@ const char *port_pack_dir(const char *kind, const char *name, char *out, size_t 
 }
 
 /* the mod sets: folders and zips in Mods/ with an Effects, Objects, Cockpits or Arms folder in them */
-int port_mod_sets(char out[][64], int max)
+static int list_mods(char out[][64], int max, int player)
 {
     char all[64][64];                   /* (P137: not static: the main and the game's thread list them) */
     char p[1300];
@@ -617,6 +807,12 @@ int port_mod_sets(char out[][64], int max)
                 ;
             if (j < m)
                 continue;                           /* a folder of that name came first */
+            if (player) {
+                snprintf(p, sizeof p, "%s/%s%s/PBA", port_mods_dir, all[i], zip ? ".zip" : "");
+                if (pba_name_valid(all[i]) && is_dir(p))
+                    snprintf(out[m++], 64, "%s", all[i]);
+                continue;
+            }
             for (k = 0; k < 4; k++) {
                 snprintf(p, sizeof p, "%s/%s%s/%s", port_mods_dir, all[i], zip ? ".zip" : "", kinds[k]);
                 if (is_dir(p))
@@ -627,6 +823,18 @@ int port_mod_sets(char out[][64], int max)
         }
     }
     return m;
+}
+
+int port_mod_sets(char out[][64], int max)
+{
+    return list_mods(out, max, 0);
+}
+
+int port_pba_folders(char out[][64], int max)
+{
+    int n = list_mods(out, max, 1);
+    qsort(out, n, 64, by_row);
+    return n;
 }
 
 /* a mod set's mod.txt (optional): "name ...", "version ...", "author ..." lines, as one line of

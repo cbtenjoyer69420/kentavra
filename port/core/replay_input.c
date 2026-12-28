@@ -7,11 +7,11 @@
 #include "platform.h"
 #include "port.h"
 #include "replays.h"
+#include "player_controls.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
 
 extern uchar game_in_mission;
-extern int port_gimbal;
 extern long phys_checksum;
 extern RndStream game_rnd_35B674, game_rnd_35B704, dmg_rnd, map_rnd, wx_rnd[1], ptc_rnd1,
                  ptc_rnd2, sfx_rnd, snd_rnd, snd_rnd2, hud_rnd, hud_noise_rnd;
@@ -69,11 +69,14 @@ short demo_spawn_seed(short seed)
 
 void demo_setup(void)
 {
+    memset(port_pba_entity, 0, sizeof port_pba_entity);
+    port_pba_active = (PbaLoadout){0};
     if (port_lockstep) {
         const char *path = SDL_getenv("FREEFALL_DEMO");
         if (!replay_viewer_map() || !path) return;
         if (!replay_load(&demo_movie,path) || !demo_movie.tape.info.steps ||
             SDL_strcasecmp(demo_movie.map,replay_viewer_map())) exit(1);
+        port_pba_active = demo_movie.tape.pba;
         DemoInfo *d = &demo_movie.tape.info;
         port_log("TN.REC playback: %u steps, %u bytes, squad %u\n",d->steps,d->bytes,d->members);
         /* Restore the roster, never pointers, filenames or script handles. */
@@ -101,8 +104,14 @@ void demo_setup(void)
     }
     DemoTape *t = &demo_record;
     t->info = (DemoInfo){0};
+    t->pba = (PbaLoadout){0};
     tracking = !game_replay_flag_c && !game_replay_flag_d && !game_replay_req_rec && !game_replay_req_play;
     if (!tracking) return;
+    /* Outfitting overrides only the occupied slots on this deployment. */
+    for (int i = 0; i < PBA_MEMBERS && i < game_391E4C; i++)
+        t->pba.member[i] = port_pba_next.member[i];
+    port_pba_active = t->pba;
+    port_pba_next = (PbaLoadout){0};
     failed = 0;
     const uint8_t hdr[] = {0xf8,4,0xf9};
     demo_write(hdr,sizeof hdr);
@@ -144,7 +153,8 @@ void demo_begin_tick(void)
         game_rnd_text->curr = step->rng;
         rnd_stream_35B48C.curr = step->radio;
         for (int i=0; i<SDL_arraysize(streams); i++) streams[i]->curr = step->seeds[i];
-        port_gimbal = step->gimbal;
+        port_look_mode = step->look_mode <= LOOK_PLUS ? step->look_mode : LOOK_HEAD;
+        port_run_held = !!(step->settings & DEMO_RUN);
         port_highfps_fix = !!(step->settings & DEMO_FAST);
         port_smooth_fps = !!(step->settings & DEMO_SMOOTH);
         port_mouselook = !!(step->settings & DEMO_ADVANCED);
@@ -162,7 +172,7 @@ void demo_begin_tick(void)
         t->ticks = q;
     }
     t->ticks[t->info.steps] = (DemoTick){.ticks=tn_ticks, .ticks2=tn_ticks2,
-        .rng=game_rnd_text->curr, .radio=rnd_stream_35B48C.curr, .gimbal=port_gimbal,
+        .rng=game_rnd_text->curr, .radio=rnd_stream_35B48C.curr, .look_mode=port_look_mode,
         .settings=(port_highfps_fix ? DEMO_FAST : 0) | (port_smooth_fps ? DEMO_SMOOTH : 0) |
                   (port_mouselook ? DEMO_ADVANCED : 0) | (port_auto_targcam ? DEMO_TARGET_CAM : 0),
         .paused=game_paused};
@@ -200,6 +210,11 @@ int demo_look(int *turn, int *look, int head)
         t->turn = *turn;
         t->look = *look;
         t->head = head;
+        /* Save the states sampled by this physics tick, even if an input
+         * event arrived between demo_begin_tick and CtrlApplySlots. */
+        t->look_mode = port_look_mode;
+        if (port_run_held) t->settings |= DEMO_RUN;
+        else t->settings &= ~DEMO_RUN;
     }
     return head;
 }
@@ -228,4 +243,3 @@ void demo_end_tick(void)
         t->info.steps++;
     }
 }
-

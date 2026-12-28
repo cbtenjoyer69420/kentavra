@@ -51,8 +51,9 @@ extern int port_aim_sign;               /* Auto-aim highlight: crosshair's middl
 void port_options_aim_legacy(int box, int highlight); /* an older tnfree.ini: Auto-aim lines (options.c) */
 extern long port_map_cone_wide;         /* main view width / the game's, 16.16 (sharp3d.c) */
 extern int port_fullscreen;             /* Fullscreen: the window fills the screen (platform.c) */
-extern int port_smooth_fps;             /* 60 frames a second (options.c) */
-void port_set_smooth_fps(int on);
+extern int port_smooth_fps;             /* high-rate simulation fixes and 60 Hz clips */
+extern int port_game_fps;               /* saved frame rate, independent of --fps */
+void port_set_game_fps(int rate);
 extern int port_options_open;           /* the options screen is up (options.c) */
 extern int port_options_welcome;        /* the first start: options.c asks for the preset (main.c) */
 int port_options_preset(const char *name);  /* --preset: classic, vanilla+ or freefall; 0 unknown */

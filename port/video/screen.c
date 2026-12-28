@@ -19,10 +19,9 @@
  *   - terrain detail: the smooth (polygon) ground farther out and the far columns denser, in
  *     the picture drawn for the display (sharp3d.c);
  *   - terrain smoothing: the far land's colours blended smoothly (haze.c, sharp view);
- *   - object distance: units, vehicles and buildings drawn twice (Far) or 4 times (Farthest)
- *     as far as the game draws them, trees out to 48 or 96 squares (viewdist.c, haze.c, sharp
- *     view); the enemy's shooters only by "enemy distance": twice as far (Far), its gun turrets
- *     always at the game's distance;
+ *   - object distance: longer sight lines for units, buildings and scenery in the
+ *     sharp view (viewdist.c, haze.c). Enemy distance separately controls hostile
+ *     units, gun turrets and their shots.
  *   - fog (on / off): the far land fades into the sky and is not drawn past the fog's end,
  *     nearer in rain and snow (fog.c, sharp view);
  *   - true colour: the sky, the clouds and the fog worked out in full colour after the main
@@ -714,15 +713,15 @@ const char *port_screen_help_v(int i, int v)
             return "Needs 3D resolution 2x, 4x or 6x";
         return v ? "Smooth edges in the 3D views (uses the GPU)" : "Off: the 3D's edges as drawn";
     case S_TERRAIN:
-        return v == 2 ? "Highest drawing distance" :
+        return v == 2 ? "High terrain reaches 384 squares at 1x" :
                v == 1 ? "Improved drawing distance" : "Game's default detail distance";
     case S_SMOOTH:
         return v ? "The far land textured like the near ground" : "Off: the game's far land";
     case S_OBJECTS:
-        return v == 2 ? "Your units, buildings, trees 4 times as far" :
-               v == 1 ? "Your units, buildings, trees twice as far" : "Game's default drawing distance";
+        return v == 2 ? "Distant units and buildings, trees to 160" :
+               v == 1 ? "Far units and buildings, trees to 96" : "Game's default drawing distance";
     case S_ENEMIES:
-        return v ? "Enemy units and shots twice as far" : "Enemies at the game's distance";
+        return v ? "See enemy units, turrets and shots farther" : "Enemies at the game's distance";
     case S_FOG:
         return v ? "The far land fades into the sky's colour" : "Off: the game's own haze";
     case S_TRUECOL:
@@ -752,8 +751,8 @@ const char *port_screen_help_v(int i, int v)
     case S_OBJPACK: {
         char packs[1][64];
         if (port_obj_pack[0])
-            return "Trees, bushes and rocks from the Mods folder";
-        return port_obj_packs(packs, 1) ? "Off: the game's own trees and rocks" : "No objects mods in the Mods folder";
+            return "Scenery and external PBA sprites from Mods";
+        return port_obj_packs(packs, 1) ? "Off: the game's own scenery and suits" : "No objects mods in the Mods folder";
     }
     case S_CKPACK: {
         char packs[1][64];

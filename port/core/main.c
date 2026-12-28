@@ -27,8 +27,8 @@
  *               mouse_sensitivity=100 (percent) and mouse_invert=on|off
  * tnfree.ini fullscreen=on starts the game full screen (off: a window; Alt+Enter switches); with
  * no fullscreen line yet (the first start) it starts full screen, in a window if that fails.
- * tnfree.ini smooth_fps=true runs at 60 frames a second (with the hit test fix), false (the
- * default) at the game's 25; --fps overrides it.  In the game, O (in a mission Esc too)
+ * game_fps selects 25/60/120/144. Older files use smooth_fps (false 25, true 60).
+ * --fps overrides the limiter for this run. In the game, O (in a mission Esc too)
  * opens the options screen (options.c), which changes these settings and saves them here.
  *   --mission N New Campaign starts at the campaign's mission N (the game's mission numbers:
  *               README.txt), with its briefing and outfitting, and the campaign goes on from
@@ -157,7 +157,8 @@ static void ini_write_dirs(const char *game, const char *cd)
     fprintf(f, "mouse_sensitivity=%d\n", port_mouselook_sens);
     fprintf(f, "mouse_invert=%s\n", port_mouselook_invert ? "on" : "off");
     fprintf(f, "fullscreen=%s\n", port_fullscreen ? "on" : "off");
-    fprintf(f, "smooth_fps=%s\n", port_smooth_fps ? "true" : "false");
+    fprintf(f, "smooth_fps=%s\n", port_game_fps>25 ? "true" : "false");
+    fprintf(f, "game_fps=%d\n", port_game_fps);
     fprintf(f, "auto_target_camera=%s\n", port_auto_targcam ? "on" : "off");
     fprintf(f, "target_label=%s\n", port_target_label ? "box" : "original");
     fprintf(f, "map_view_cone=%s\n", port_map_cone ? "on" : "off");
@@ -459,13 +460,21 @@ int main(int argc, char **argv)
         ini_read("help_seen", v, sizeof v);
         port_help_seen = !strcmp(v, "on");
     }
-    {                               /* smooth_fps: 60 frames a second, unless --fps says otherwise */
-        char v[16] = "";
-        ini_read("smooth_fps", v, sizeof v);
-        port_smooth_fps = !strcmp(v, "true") || !strcmp(v, "on") || !strcmp(v, "1");
-        ini_old |= !v[0];
-        if (port_smooth_fps && !fps_arg)
-            port_set_smooth_fps(1);
+    {
+        char v[16] = "", rate[16] = "";
+        int limit=port_frame_us, fix=port_highfps_fix;
+        ini_read("smooth_fps",v,sizeof v);
+        ini_read("game_fps",rate,sizeof rate);
+        ini_old |= !v[0] && !rate[0];
+        int fps=atoi(rate);
+        if (fps!=25 && fps!=60 && fps!=120 && fps!=144)
+            fps=(!strcmp(v,"true") || !strcmp(v,"on") || !strcmp(v,"1")) ? 60 : 25;
+        port_set_game_fps(fps);
+        if (fps_arg) {
+            port_frame_us=limit;
+            port_highfps_fix=fix;
+            port_smooth_fps=fix;
+        }
     }
     if (!have_game) {
         if (has_exe("."))

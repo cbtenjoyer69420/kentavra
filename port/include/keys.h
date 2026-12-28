@@ -13,7 +13,8 @@ enum {
     PORT_KEY_WHEEL_DOWN,
     PORT_KEY_MOUSELOOK,                 /* Freefall's actions, not keys: the mouselook switch, */
     PORT_KEY_MOUSELOOK_HOLD,            /* mouselook off while held, */
-    PORT_KEY_GIMBAL,                    /* gimbal mode on / off */
+    PORT_KEY_PLUS_LOOK,                 /* mouse turns the suit directly */
+    PORT_KEY_RUN,                       /* run while held */
     PORT_KEY_SHOW_FPS,                  /* the FPS meter on / off */
     PORT_KEY_COUNT
 };
@@ -33,4 +34,14 @@ int port_keys_get(int a, int slot);
 int port_keys_slot_used(int a, int slot);
 int port_keys_set(int a, int slot, int k);  /* returns the action that gave its key up, or -1 */
 const char *port_keys_name(int k);
+/* Replay and photo mode share an independent set of physical inputs. */
+int replay_keys_count(void);
+const char *replay_keys_label(int i);
+int replay_keys_get(int i, int slot);
+int replay_keys_set(int i, int slot, int key);
+void replay_keys_reset(void);
+int replay_keys_translate(int key);
+int replay_key_down(int action);
+const char *replay_key_name(int action);
+void port_open_replay_keys(void);
 #endif

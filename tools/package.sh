@@ -14,8 +14,8 @@ exe=$1
 out=$2
 dl=$3
 root=$(cd "$(dirname "$0")/.." && pwd)
-version=$(sed -n 's/^#define FREEFALL_VERSION_FULL "\(.*\)"/\1/p' "$(dirname "$exe")/gen/version.h")
-commit=$(sed -n 's/^#define FREEFALL_COMMIT "\(.*\)"/\1/p' "$(dirname "$exe")/gen/version.h")
+version=$(sed -n 's/^#define FREEFALL_VERSION_FULL "\([^"]*\)".*/\1/p' "$(dirname "$exe")/gen/version.h")
+commit=$(sed -n 's/^#define FREEFALL_COMMIT "\([^"]*\)".*/\1/p' "$(dirname "$exe")/gen/version.h")
 rm -rf "$out"
 mkdir -p "$out/Music" "$out/Mods" "$out/Docs"
 cp "$exe" "$out/tnfree.exe"
@@ -44,8 +44,13 @@ fi
 if [ -n "$dl" ] && [ -f "$dl/Freefall.zip" ]; then
   cp "$dl/Freefall.zip" "$out/Mods/"
 fi
-# "Smooth videos": tnfree-rife.dll, the RIFE model and the licences of what is in the DLL
+# Copy the verified standalone FFmpeg and the notices provided with it.
 build=$(dirname "$exe")
+if [ -f "$build/FFmpeg/ffmpeg.exe" ]; then
+  mkdir -p "$out/FFmpeg"
+  cp "$build/FFmpeg/ffmpeg.exe" "$build/FFmpeg/LICENSE" "$build/FFmpeg/README.txt" "$out/FFmpeg/"
+fi
+# "Smooth videos": tnfree-rife.dll, the RIFE model and the licences of what is in the DLL
 if [ -f "$build/tnfree-rife.dll" ]; then
   cp "$build/tnfree-rife.dll" "$out/"
   mkdir -p "$out/RIFE/rife-v4.6" "$out/RIFE/licenses"

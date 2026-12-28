@@ -3419,6 +3419,25 @@ typedef struct {
 } WaterTh;
 static WaterTh wth[PORT_THREADS];
 
+/* Water colours are 0xA2..0xAF. Skip four pixels at a time if none has
+ * high nibble A. Confirm the palette entry and horizon before preparing
+ * any of the reflected rays or the wave field for this row. */
+static long first_water(const uchar *p, long r, long w, long x)
+{
+    while (x+4<=w) {
+        unsigned int v;
+        memcpy(&v,p+x,4);
+        v = (v & 0xf0f0f0f0u) ^ 0xa0a0a0a0u;
+        if ((v-0x01010101u) & ~v & 0x80808080u) {
+            for (int i=0; i<4; i++)
+                if (sky_water[p[x+i]] && r>=hview_cols[x+i]) return x+i;
+        }
+        x+=4;
+    }
+    while (x<w && !(sky_water[p[x]] && r>=hview_cols[x])) x++;
+    return x;
+}
+
 /* rows r0 .. r1 - 1, from the mirror's start (wf_r0) on: each reads only the rows above the
  * horizon (done first) and, in High, rows above it only where they show no water (which no row's
  * work changes), so the threads' rows don't depend on each other */
@@ -3438,13 +3457,15 @@ static void water_rows(long r0, long r1, WaterTh *t)
          * is not used, so the sky has no seam where the mirror leaves the view */
         long mr = 2 * wf_top - r, i, t16 = wf_t16[r];
         uchar *src = r < wp.bot ? bits + mr * row : NULL;
+        x = first_water(p,r,w,0);
+        if (x==w) continue;
         if (got < r - 1)
             got = r - 2;
         for (; got < r + 1; got++)
             water_full_row(t->ring[(got + 4) % 3], got + 1, w);
         if (full)
             wt_row(r, w, wo_any, rx, ry, rd);
-        for (x = 0; x < w; x++) {
+        for (; x < w; x++) {
             uchar c = p[x], s;
             long dxp, k, xs, sx, m;
             if (!sky_water[c] || r < hview_cols[x])
@@ -3563,7 +3584,7 @@ static void water_flat_part(void *arg, int part, int thread)
     (void)thread;
     for (r = part * WP_ROWS; r < r1; r++) {
         uchar *p = wp.bits + r * wp.row;
-        for (x = 0; x < w; x++)
+        for (x = first_water(p,r,w,0); x < w; x++)
             if (sky_water[p[x]] && r >= hview_cols[x])
                 p[x] = flat;
     }
@@ -3664,8 +3685,7 @@ static void fog_water_part(void *arg, int part, int thread)
         double X, Y;
         for (xs = 0; xs < w; xs = xe) {
             xe = xs + 32 < w ? xs + 32 : w;
-            for (x = xs; x < xe && !(sky_water[p[x]] && r >= hview_cols[x]); x++)
-                ;
+            x = first_water(p,r,xe,xs);
             if (x == xe) {
                 fa = -1;
                 continue;
@@ -3940,6 +3960,7 @@ static void ws_part(void *arg, int part, int thread)
         long long X, Y, dX, dY, dX4, dY4;
         long f64, dn = 0, bw;
         int hn = 0;
+        if (first_water(p,r,w,0)==w) continue;
         if (!water_point(0, r, ws_hw, &X0, &Y0) || !water_point(w, r, ws_hw, &X1, &Y1))
             continue;
         eX = (X1 - X0) / w;

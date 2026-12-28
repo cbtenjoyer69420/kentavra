@@ -31,7 +31,7 @@
  *                                    bit 1 right), w<addr>,<value> (write a dword of the
  *                                    original's data, both hex: e.g. the mission number),
  *                                    s<x>,<y> (widescreen: the pointer beside the screen at game
- *                                    pixel x,y, decimal), S (back on the screen), g (gimbal mode
+ *                                    pixel x,y, decimal), S (back on the screen), g (Plus mouselook
  *                                    on / off), L<turn>,<look> (the mouse's head turn and look
  *                                    in angle units, decimal, as mouselook gives them)
  *   FREEFALL_LOCKSTEP_HEAP=k         every k frames, the heap blocks too (Linux build)
@@ -158,7 +158,7 @@ void port_lockstep_key(int code, int down)
     *(unsigned short *)b = head;
 }
 
-extern int port_gimbal;                 /* platform.c */
+#include "player_controls.h"
 void port_mouselook_add(int turn, int look);    /* platform.c */
 
 static void run_input(void)
@@ -175,7 +175,7 @@ static void run_input(void)
             case 'd': port_lockstep_key(v, 1); break;
             case 'u': port_lockstep_key(v, 0); break;
             case 't': port_lockstep_key(v, 1); port_lockstep_key(v, 0); break;
-            case 'g': port_gimbal = !port_gimbal; break;    /* (a Freefall action: no key) */
+            case 'g': port_look_mode = port_look_mode == LOOK_PLUS ? LOOK_HEAD : LOOK_PLUS; break;
             case 'L': {                 /* a mouselook move (angle units, decimal) */
                 char *c = strchr(a, ',');
                 port_mouselook_add(atoi(a + 1), c ? atoi(c + 1) : 0);

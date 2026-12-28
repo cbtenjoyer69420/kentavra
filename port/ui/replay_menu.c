@@ -6,9 +6,11 @@
 #include <string.h>
 #include "stb/stb_truetype.h"
 #include "platform.h"
+#include "keys.h"
 #include "port.h"
 #include "replays.h"
 #include "avi.h"
+#include "replay_encoder.h"
 #include "gpuland.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -16,6 +18,8 @@
 #endif
 
 extern const unsigned char port_font_sans_bold[];
+void port_options_render(SDL_Renderer *r, const SDL_FRect *view);
+#define KEY_NAME(k) replay_key_name(SDL_SCANCODE_##k)
 extern int port_menu_replays, port_missions_open, port_ms_fading, port_game_typing;
 extern unsigned char game_in_mission;
 extern volatile int port_audio_mute;
@@ -39,6 +43,7 @@ static int screen_w, screen_h;
 static SDL_FRect entry;
 static Replay movie;
 static ReplayCamera camera;
+static float pending_dx, pending_dy, pending_wheel;
 static const float rates[] = { .25f, .5f, 1, 2, 4 };
 static const char *cameras[] = {"Cockpit", "Clean HD", "Chase HD", "Orbit HD", "Free cam HD"};
 static int playing, paused, speed, hidden, drag, loop, old_mute, last_status;
@@ -87,13 +92,20 @@ static char dir[1080], message[128];
 static avi video;
 static SDL_Texture *stage;
 static unsigned submitted;
+#define ENCODE_SLOTS 3
+/* Each slot keeps one image and the PCM for the same instant. The display
+ * writes a slot only after the worker has returned it to the free pool. */
 static struct {
     SDL_Thread *thread;
     SDL_Semaphore *ready, *done;
-    int quit, result;
-    unsigned index;
-    uint8_t rgb[2][CLIP_W*CLIP_H*3];
-    int16_t pcm[2][1470*2];
+    int quit, pending;
+    SDL_AtomicInt result;
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *source;
+    SDL_GPUTransferBuffer *download[ENCODE_SLOTS];
+    SDL_GPUFence *fence[ENCODE_SLOTS];
+    uint8_t rgb[ENCODE_SLOTS][CLIP_W*CLIP_H*3];
+    int16_t pcm[ENCODE_SLOTS][1470*2];
 } encoder;
 
 /* One pipe for interleaved uncompressed frames and audio. No intermediate
@@ -152,13 +164,95 @@ static int finish_mp4(void)
     return ok && !code;
 }
 
+static ReplayEncoderPlan plan;
+static SDL_Process *probe;
+static uint64_t probe_started;
+static int probe_fps;
+static ReplayEncoder recording_codec;
+#ifdef _WIN32
+static HANDLE probe_handle;
+static HANDLE process_handle(SDL_Process *p)
+{
+    DWORD pid = (DWORD)SDL_GetNumberProperty(SDL_GetProcessProperties(p),SDL_PROP_PROCESS_PID_NUMBER,0);
+    return OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+}
+#endif
+
+static void close_probe(void)
+{
+    if (!probe) return;
+    if (!SDL_WaitProcess(probe,false,NULL)) {
+        if (SDL_KillProcess(probe,true)) SDL_WaitProcess(probe,true,NULL);
+    }
+#ifdef _WIN32
+    if (probe_handle) CloseHandle(probe_handle);
+    probe_handle=NULL;
+#endif
+    SDL_DestroyProcess(probe);
+    probe=NULL;
+}
+
+/* Poll one short test at a time. At capture start, collect a completed
+ * result without starting another process or waiting for a driver. */
+static void probe_encoder(int launch)
+{
+    if (probe_fps!=clip_fps()) {
+        close_probe();
+        probe_fps=clip_fps();
+        SDL_GPUDevice *gpu=SDL_GetGPURendererDevice(renderer);
+        const char *name=gpu ? SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu),
+                                                    SDL_PROP_GPU_DEVICE_NAME_STRING,"") : NULL;
+        const char *preferred=SDL_getenv("FREEFALL_VIDEO_ENCODER");
+        if (SDL_getenv("FREEFALL_SOFTWARE_ENCODE")) preferred="x264";
+        replay_encoder_plan(&plan,name,preferred);
+    }
+    if (probe) {
+        int code=-1;
+        int finished=SDL_WaitProcess(probe,false,&code);
+        if (!finished && SDL_GetTicks()-probe_started<5000) return;
+#ifdef _WIN32
+        /* Background processes always report success through SDL on Windows. */
+        DWORD status;
+        code=finished && probe_handle && GetExitCodeProcess(probe_handle,&status) ? (int)status : -1;
+#endif
+        port_log("Video probe: %s %s\n",replay_encoder_name(plan.order[plan.next]),
+                 !finished ? "timed out" : code ? "unavailable" : "ready");
+        close_probe();
+        replay_encoder_result(&plan,finished && !code);
+    }
+    if (!launch || plan.next>=plan.count) return;
+    const char *args[RP_ENCODER_ARGS];
+    replay_encoder_args(args,plan.order[plan.next],probe_fps,NULL);
+    SDL_PropertiesID props=SDL_CreateProperties();
+    if (props) {
+        SDL_SetPointerProperty(props,SDL_PROP_PROCESS_CREATE_ARGS_POINTER,args);
+#ifdef _WIN32
+        SDL_SetBooleanProperty(props,SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN,true);
+#else
+        SDL_SetNumberProperty(props,SDL_PROP_PROCESS_CREATE_STDERR_NUMBER,SDL_PROCESS_STDIO_NULL);
+        SDL_SetNumberProperty(props,SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER,SDL_PROCESS_STDIO_NULL);
+#endif
+        probe=SDL_CreateProcessWithProperties(props);
+        SDL_DestroyProperties(props);
+    }
+    if (!probe) {
+        /* No FFmpeg executable. The normal AVI fallback remains available. */
+        plan.next=plan.count;
+        return;
+    }
+#ifdef _WIN32
+    probe_handle=process_handle(probe);
+#endif
+    probe_started=SDL_GetTicks();
+}
+
 static int start_mp4(const char *path)
 {
-    const char *args[]={"ffmpeg","-nostdin","-loglevel","error","-n",
-        "-f","avi","-i","pipe:0","-map","0:v:0","-map","0:a:0",
-        "-c:v","libx264","-preset","veryfast","-crf","16","-pix_fmt","yuv420p",
-        "-vf","scale=out_color_matrix=bt709","-colorspace","bt709",
-        "-c:a","aac","-b:a","192k","-movflags","+faststart",path,NULL};
+    probe_encoder(0);
+    recording_codec=plan.selected;
+    const char *args[RP_ENCODER_ARGS];
+    replay_encoder_args(args,recording_codec,clip_fps(),path);
+    port_log("Video program: %s\n",args[0]);
     SDL_PropertiesID props=SDL_CreateProperties();
     if (!props) return 0;
     SDL_SetPointerProperty(props,SDL_PROP_PROCESS_CREATE_ARGS_POINTER,args);
@@ -198,13 +292,15 @@ static int start_mp4(const char *path)
         return 0;
     }
 #ifdef _WIN32
-    DWORD pid=(DWORD)SDL_GetNumberProperty(SDL_GetProcessProperties(ffmpeg),SDL_PROP_PROCESS_PID_NUMBER,0);
-    encoder_process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    encoder_process=process_handle(ffmpeg);
 #endif
     video=(avi){.w=CLIP_W,.h=CLIP_H,.fps=clip_fps(),.audio=1,.max_chunk=CLIP_W*CLIP_H*3};
     uint8_t header[AVI_HEADER_MAX];
     size_t bytes=avi_header(&video,header,1);
-    if (pipe_write(header,bytes)) return 1;
+    if (pipe_write(header,bytes)) {
+        port_log("Video encoder: %s\n",replay_encoder_name(recording_codec));
+        return 1;
+    }
     finish_mp4();
     return 0;
 }
@@ -219,18 +315,38 @@ static int mp4_frame(int i)
     return 1;
 }
 
-/* The queue keeps every effect frame and its corresponding audio. */
+static int read_frame(unsigned i)
+{
+    SDL_GPUFence *f = encoder.fence[i];
+    if (!f) return 1;  /* software or synchronous fallback */
+    int ok = SDL_WaitForGPUFences(encoder.device,true,&f,1);
+    SDL_ReleaseGPUFence(encoder.device,f);
+    encoder.fence[i] = NULL;
+    if (!ok) return 0;
+    void *bgra = SDL_MapGPUTransferBuffer(encoder.device,encoder.download[i],false);
+    if (!bgra) return 0;
+    ok = SDL_ConvertPixels(CLIP_W,CLIP_H,SDL_PIXELFORMAT_BGRA32,bgra,CLIP_W*4,
+                           ffmpeg ? SDL_PIXELFORMAT_BGR24 : SDL_PIXELFORMAT_RGB24,
+                           encoder.rgb[i],CLIP_W*3);
+    SDL_UnmapGPUTransferBuffer(encoder.device,encoder.download[i]);
+    return ok;
+}
+
 static int SDLCALL encode_frames(void *unused)
 {
+    unsigned i = 0;
     (void)unused;
     for (;;) {
         SDL_WaitSemaphore(encoder.ready);
         if (encoder.quit) break;
-        int i = encoder.index;
-        if (ffmpeg) {
-            if (!mp4_frame(i)) encoder.result=-1;
-        } else if (!avi_frame_av(&video,encoder.rgb[i],encoder.pcm[i])) encoder.result = -1;
-        else if (ftell(video.f)>1890000000L || video.frames>=108000) encoder.result = 1;
+        int ok = read_frame(i);
+        if (!SDL_GetAtomicInt(&encoder.result)) {
+            if (ok) ok = ffmpeg ? mp4_frame(i) : avi_frame_av(&video,encoder.rgb[i],encoder.pcm[i]);
+            if (!ok) SDL_SetAtomicInt(&encoder.result,-1);
+            else if (!ffmpeg && (ftell(video.f)>1890000000L || video.frames>=108000))
+                SDL_SetAtomicInt(&encoder.result,1);
+        }
+        i = (i+1)%ENCODE_SLOTS;
         SDL_SignalSemaphore(encoder.done);
     }
     return 0;
@@ -239,9 +355,25 @@ static int SDLCALL encode_frames(void *unused)
 static int start_encoder(void)
 {
     submitted = 0;
-    encoder.quit = encoder.result = 0;
+    pending_dx = pending_dy = pending_wheel = 0;
+    encoder.quit = encoder.pending = 0;
+    SDL_SetAtomicInt(&encoder.result,0);
     encoder.ready = SDL_CreateSemaphore(0);
-    encoder.done = SDL_CreateSemaphore(1);
+    encoder.done = SDL_CreateSemaphore(ENCODE_SLOTS);
+    encoder.source = SDL_GetPointerProperty(SDL_GetTextureProperties(stage),SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,NULL);
+    encoder.device = encoder.source ? SDL_GetGPURendererDevice(renderer) : NULL;
+    if (encoder.device && !SDL_getenv("FREEFALL_SYNC_CAPTURE")) {
+        SDL_GPUTransferBufferCreateInfo info = {
+            .usage=SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size=CLIP_W*CLIP_H*4
+        };
+        for (int i=0; i<ENCODE_SLOTS; i++) {
+            encoder.download[i] = SDL_CreateGPUTransferBuffer(encoder.device,&info);
+            if (!encoder.download[i]) break;
+        }
+    }
+    port_log("Video capture: %s, %d fps, %d slots\n",
+             encoder.download[ENCODE_SLOTS-1] ? "asynchronous GPU readback" : "synchronous readback",
+             video.fps, ENCODE_SLOTS);
     if (encoder.ready && encoder.done)
         encoder.thread = SDL_CreateThread(encode_frames,"Replay encoder",NULL);
     return encoder.thread != NULL;
@@ -249,18 +381,28 @@ static int start_encoder(void)
 
 static int finish_encoder(void)
 {
+    if (encoder.pending) {
+        encoder.pending = 0;
+        SDL_SignalSemaphore(encoder.done);
+        SDL_SetAtomicInt(&encoder.result,-1);
+    }
     if (encoder.thread) {
-        SDL_WaitSemaphore(encoder.done);
+        for (int i=0; i<ENCODE_SLOTS; i++) SDL_WaitSemaphore(encoder.done);
         encoder.quit = 1;
         SDL_SignalSemaphore(encoder.ready);
         SDL_WaitThread(encoder.thread,NULL);
         encoder.thread = NULL;
     }
+    for (int i=0; i<ENCODE_SLOTS; i++) {
+        if (encoder.download[i]) SDL_ReleaseGPUTransferBuffer(encoder.device,encoder.download[i]);
+        encoder.download[i] = NULL;
+    }
     if (encoder.ready) SDL_DestroySemaphore(encoder.ready);
     if (encoder.done) SDL_DestroySemaphore(encoder.done);
     encoder.ready = encoder.done = NULL;
-    return encoder.result>=0;
+    return SDL_GetAtomicInt(&encoder.result)>=0;
 }
+
 static uint64_t capture_due;
 static char clip_path[1200], video_notice[120];
 static uint64_t video_notice_until;
@@ -271,13 +413,18 @@ static void stop_video(int ok)
     int mp4=ffmpeg!=NULL;
     if (!finish_encoder() || !video.frames) ok = 0;
     if (!(mp4 ? finish_mp4() : avi_close(&video))) ok = 0;
+    if (!ok && submitted && mp4 && recording_codec!=RP_X264) {
+        port_log("Video capture failed with %s. Next clip will use libx264.\n",
+                 replay_encoder_name(recording_codec));
+        plan.selected=RP_X264;
+    }
     if (stage) SDL_DestroyTexture(stage);
     stage = NULL;
     snprintf(video_notice,sizeof video_notice,"%s",ok ? (mp4 ? "MP4 saved in Replays" : "AVI saved in Replays") : "Video capture failed");
     video_notice_until = port_now_us()+4000000;
     port_log("%s: %s\n",video_notice,clip_path);
     if (ok) snprintf(message,sizeof message,"Video saved as %s",strrchr(clip_path,'/')+1);
-    else snprintf(message,sizeof message,"Video capture failed. Check available disk space.");
+    else snprintf(message,sizeof message,"Video capture failed. Check tnfree.log and available disk space.");
 }
 
 static void toggle_video(void)
@@ -290,10 +437,11 @@ static void toggle_video(void)
         if (SDL_GetPathInfo(fallback,&info)) continue;
         snprintf(clip_path,sizeof clip_path,"%s/clip-%04d.mp4",dir,i);
         if (SDL_GetPathInfo(clip_path,&info)) continue;
-        stage = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_XRGB8888,SDL_TEXTUREACCESS_TARGET,CLIP_W,CLIP_H);
+        stage = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_BGRA32,SDL_TEXTUREACCESS_TARGET,CLIP_W,CLIP_H);
         if (stage && !start_mp4(clip_path)) {
             SDL_strlcpy(clip_path,fallback,sizeof clip_path);
-            avi_open_audio(&video,clip_path,CLIP_W,CLIP_H,clip_fps());
+            if (avi_open_audio(&video,clip_path,CLIP_W,CLIP_H,clip_fps()))
+                port_log("Video encoder: Motion JPEG (AVI fallback)\n");
         }
         if (recording()) {
             if (!start_encoder()) { stop_video(0); return; }
@@ -310,11 +458,13 @@ static void toggle_video(void)
 }
 
 int replay_menu_open(void) { return SDL_GetAtomicInt(&opened); }
-int replay_look(void) { return (photo || (playing && camera.mode >= RP_ORBIT)) && hidden; }
+int replay_look(void) { return !port_options_open && (photo || (playing && camera.mode >= RP_ORBIT)) && hidden; }
 
 void replay_renderer_gone(void)
 {
     stop_video(1);
+    close_probe();
+    probe_fps=0;
     if (picture) SDL_DestroyTexture(picture);
     if (atlas) SDL_DestroyTexture(atlas);
     replay_gpu_target(NULL);
@@ -326,6 +476,7 @@ void replay_renderer_gone(void)
 
 void replay_shutdown(void)
 {
+    close_probe();
     stop_video(1);
     replay_viewer_end();
     close_sound();
@@ -470,7 +621,7 @@ static void start(void)
 static void prepare(void)
 {
     if (packet_percent<100) packet_percent=replay_preload(&movie);
-    int pct = replay_viewer_progress();
+    int pct = replay_viewer_progress(&movie);
     if (packet_percent<0 || (pct<0 && movie.tape.info.steps)) {
         preparing=0;
         replay_viewer_end();
@@ -486,7 +637,7 @@ static void prepare(void)
         label(238,276,26,WHITE,text);
         box(238,306,484,5,0x48483c);
         box(238,306,4.84f*done,5,ACCENT);
-        label(238,352,17,MUTED,packet_percent<100 ? "Checking frames and audio" : "Simulating mission and caching cameras");
+        label(238,352,17,MUTED,packet_percent<100 ? "Checking replay data" : "Preparing cameras and sound");
         label(238,399,17,MUTED,"Esc    Cancel");
         return;
     }
@@ -558,6 +709,7 @@ static void scrub(void)
 
 static void choose_camera(int mode)
 {
+    pending_dx = pending_dy = pending_wheel = 0;
     use_saved = movie.head.magic[6]<'4';
     native = NULL;
     if (mode >= RP_ORBIT && !replay_viewer_available()) {
@@ -677,6 +829,14 @@ static void action(SDL_Scancode sc)
     }
 }
 
+static void open_keys(void)
+{
+    if (recording()) return;
+    drag = 0;
+    silence();
+    port_open_replay_keys();
+}
+
 static void click(void)
 {
     if (!playing) {
@@ -685,12 +845,15 @@ static void click(void)
         if (hit(44,172,476,ROWS*48) && i < count) {
             if (selected == i) start();
             else select_row(i);
-        } else if (game_in_mission && hit(44,93,290,38)) enter_photo();
+        } else if (hit(432,58,203,38)) open_keys();
+        else if (game_in_mission && hit(44,93,290,38)) enter_photo();
         else if (hit(654,58,262,38)) toggle_record();
         else if (hit(550,454,366,38)) start();
         else if (hit(44,520,64,38)) action(SDL_SCANCODE_PAGEUP);
         else if (hit(116,520,64,38)) action(SDL_SCANCODE_PAGEDOWN);
         else if (hit(793,566,123,38)) back();
+    } else if (!hidden && !recording() && hit(806,578,110,38)) {
+        open_keys();
     } else if (!hidden && hit(355,455,205,38)) {
         toggle_video();
     } else if (!hidden && hit(32,493,896,30)) {
@@ -715,6 +878,17 @@ static void mouse_at(float x, float y)
     if (renderer) SDL_RenderCoordinatesFromWindow(renderer,x,y,&rx,&ry);
     mx = (rx-left)/k;
     my = (ry-top)/k;
+}
+
+/* With video running, sample mouse motion once per output frame. Changing
+ * the pending camera on every mouse event would cancel an entire render. */
+static void camera_input(float dx, float dy, float wheel)
+{
+    if (recording() && !photo && movie.tape.info.steps) {
+        pending_dx += dx;
+        pending_dy += dy;
+        pending_wheel += wheel;
+    } else replay_camera_move(&camera,photo ? NULL : &movie,0,dx,dy,wheel);
 }
 
 int replay_event(const SDL_Event *e)
@@ -743,6 +917,7 @@ int replay_event(const SDL_Event *e)
         }
         return 0;
     }
+    if (port_options_open) return 0; /* the shared key editor handles the event */
     if (preparing) {
         if (down && (e->key.scancode==SDL_SCANCODE_ESCAPE || hotkey)) {
             replay_viewer_end();
@@ -753,17 +928,27 @@ int replay_event(const SDL_Event *e)
                e->type==SDL_EVENT_MOUSE_WHEEL || e->type==SDL_EVENT_KEY_UP;
     }
     if (down) {
-        SDL_Scancode sc = e->key.scancode;
-        if (!e->key.repeat || sc == SDL_SCANCODE_COMMA || sc == SDL_SCANCODE_PERIOD ||
-            (sc >= SDL_SCANCODE_RIGHT && sc <= SDL_SCANCODE_UP))
-        {
-            int alt_p = sc == SDL_SCANCODE_P && (e->key.mod & SDL_KMOD_ALT);
-            if (alt_p && !photo && !playing && game_in_mission) enter_photo();
-            else action(hotkey || (photo && alt_p) ? SDL_SCANCODE_ESCAPE : sc);
+        SDL_Scancode raw = e->key.scancode;
+        int alt_p = raw==SDL_SCANCODE_P && (e->key.mod & SDL_KMOD_ALT);
+        if (raw==SDL_SCANCODE_F2) {
+            if (!e->key.repeat) open_keys();
+        } else if (hotkey || raw==SDL_SCANCODE_ESCAPE || (photo && alt_p)) {
+            if (!e->key.repeat) back();
+        } else if (alt_p && !photo && !playing && game_in_mission) {
+            if (!e->key.repeat) enter_photo();
+        } else {
+            SDL_Scancode sc = playing || photo ? replay_keys_translate(raw) : raw;
+            if (!e->key.repeat || sc==SDL_SCANCODE_COMMA || sc==SDL_SCANCODE_PERIOD ||
+                (sc>=SDL_SCANCODE_RIGHT && sc<=SDL_SCANCODE_UP)) action(sc);
         }
     } else if (button_event) {
         mouse_at(e->button.x,e->button.y);
-        if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) drag = 0;
+        int key = e->button.button==SDL_BUTTON_MIDDLE ? PORT_KEY_MOUSE_MIDDLE :
+                  e->button.button==SDL_BUTTON_X1 ? PORT_KEY_MOUSE_4 :
+                  e->button.button==SDL_BUTTON_X2 ? PORT_KEY_MOUSE_5 : 0;
+        if (key && (playing || photo)) {
+            if (e->type==SDL_EVENT_MOUSE_BUTTON_DOWN) action(replay_keys_translate(key));
+        } else if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) drag = 0;
         else if (photo) drag = 1;
         else if (e->button.button == SDL_BUTTON_LEFT) click();
         else if (e->button.button == SDL_BUTTON_RIGHT && playing) drag = 1;
@@ -771,10 +956,10 @@ int replay_event(const SDL_Event *e)
         mouse_at(e->motion.x,e->motion.y);
         if (drag == 2) scrub();
         else if (replay_look() || (drag && (playing || photo)))
-            replay_camera_move(&camera,&movie,0,e->motion.xrel/screen_w,e->motion.yrel/screen_h,0);
+            camera_input(e->motion.xrel/screen_w,e->motion.yrel/screen_h,0);
     } else if (e->type == SDL_EVENT_MOUSE_WHEEL) {
         float z = e->wheel.y * (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
-        if (playing || photo) replay_camera_move(&camera,&movie,0,0,0,z);
+        if (playing || photo) camera_input(0,0,z);
         else if (z) select_row(selected+(z > 0 ? -1 : 1));
     } else {
         if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) drag = 0;
@@ -818,7 +1003,7 @@ static void feed(SDL_FRect area, int clean, int preview)
     int w = p->w, h = p->h;
     float aspect = 4.f/3;
     if (!preview && native) {
-        pixels = (uint8_t *)native->pixels;
+        pixels = (uint8_t *)native->canvas+RP_MARGIN;
         w = native->width;
         h = native->height;
         aspect = (float)w/h;
@@ -948,6 +1133,7 @@ static void library(void)
         }
     }
     label(44,83,34,ACCENT,"MISSION REPLAYS");
+    button(432,58,203,"F2    Key bindings",0);
     if (game_in_mission) button(44,93,290,"Alt + P    Photo mode",0);
     else label(44,117,18,MUTED,"Alt + P    Photo mode in a mission");
     button(654,58,262,replay_wanted() ? (replay_status() == RP_RECORDING ? "R    Stop and save" : "R    Cancel recording") :
@@ -988,7 +1174,11 @@ static void library(void)
         if (!bad && movie.file) {
             feed((SDL_FRect){left+550*k,top+172*k,366*k,268*k},RP_CLEAN,1);
             button(550,454,366,"Enter    Play replay",1);
-            snprintf(text,sizeof text,"%u frames      %.1f MB      %s",movie.head.frames,movie.head.index/1e6, movie.head.magic[6]>='5' ? "Input + FX" : movie.head.magic[6]=='4' ? "HD + FX" : movie.head.magic[6]=='3' ? "Legacy / stereo" : "Legacy / silent");
+            char version=movie.head.magic[6];
+            const char *kind=version=='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
+                             version=='4' ? "HD + FX" : version=='3' ? "Legacy / stereo" : "Legacy / silent";
+            size_t bytes=movie.head.index+movie.head.frames*sizeof(ReplayIndex);
+            snprintf(text,sizeof text,"%u frames    %.1f MB    %s",movie.head.frames,bytes/1e6,kind);
             label(550,523,18,MUTED,text);
         } else {
             label(575,298,22,GOLD,"This replay cannot be opened.");
@@ -997,7 +1187,9 @@ static void library(void)
     }
     if (movie.file && movie.head.magic[6]<'4')
         label(550,548,16,GOLD,"Older file. Use 6 / 7 for recorded effects.");
-    label(44,592,18,message[0] ? GOLD : MUTED,message[0] ? message : "H  Controls       Space  Pause       4  Orbit       5  Fly       V  Video       Enter  Photo");
+    snprintf(text,sizeof text,"%.12s  Pause     %.12s  Orbit     %.12s  Fly     %.12s  Video     %.12s  Photo",
+             KEY_NAME(SPACE),KEY_NAME(4),KEY_NAME(5),KEY_NAME(V),KEY_NAME(RETURN));
+    label(44,592,18,message[0] ? GOLD : MUTED,message[0] ? message : text);
     button(793,566,123,"Esc    Back",0);
 }
 
@@ -1014,8 +1206,11 @@ static void transport(void)
     if (!native && camera.mode==RP_CHASE) name = "Saved chase";
     snprintf(text,sizeof text,"%s    /    %gx    /    %s",paused ? "PAUSED" : "PLAYING",rates[speed],name);
     label(44,484,22,paused ? GOLD : ACCENT,text);
-    snprintf(text,sizeof text,"V    Stop %s    %02u:%02u",ffmpeg ? "MP4" : "AVI",submitted/(60*clip_fps()),submitted/clip_fps()%60);
-    label(368,484,18,recording() ? GOLD : ACCENT,recording() ? text : "V    Record 1080p");
+    if (recording())
+        snprintf(text,sizeof text,"%.10s  Stop %s  %02u:%02u",KEY_NAME(V),ffmpeg ? "MP4" : "AVI",
+                 submitted/(60*clip_fps()),submitted/clip_fps()%60);
+    else snprintf(text,sizeof text,"%.10s  Record 1080p",KEY_NAME(V));
+    label(361,484,17,recording() ? GOLD : ACCENT,text);
     snprintf(text,sizeof text,"%s  /  %s      Frame %d",now,end,movie.current+1);
     label(584,484,20,WHITE,text);
     float fraction = 872.f/SDL_max(movie.head.duration,1u);
@@ -1029,15 +1224,21 @@ static void transport(void)
     button(226,532,66,"1  >",0);
     button(298,532,54,"-  x",0);
     button(358,532,54,"+  x",0);
-    button(418,532,156,"F    Camera",0);
-    button(580,532,95,"L    Loop",loop);
-    button(681,532,107,"H    Hide",0);
+    button(418,532,156,"Camera",0);
+    button(580,532,95,"Loop",loop);
+    button(681,532,107,"Hide",0);
     button(794,532,122,"Esc    Back",0);
-    label(44,594,17,WHITE,"Space   Play / pause       ,  .   Step       Left / right   5 sec       I / O   Loop points       1 - 5   Cameras       R   Reset");
-    label(44,616,17,MUTED,camera.mode < RP_ORBIT ?
-          "Drag / WASD   Pan      Wheel or Q / E   Zoom      1 - 5   HD on new files      6 / 7   Classic views" :
-          camera.mode == RP_ORBIT ? "Drag or A / D   Orbit       Wheel   Distance       Q / E   Roll       Z / C   Lens       Tab   Next unit" :
-          "Mouse   Look       WASD   Fly       X / Ctrl   Height       Q / E   Roll       Z / C   Lens       Shift or wheel   Speed");
+    if (!recording()) button(806,578,110,"F2   Keys",0);
+    snprintf(text,sizeof text,"%.10s  Play / pause     %.8s / %.8s  Step     %.8s / %.8s  Seek     %.8s / %.8s  Mark     %.8s  Hide",
+             KEY_NAME(SPACE),KEY_NAME(COMMA),KEY_NAME(PERIOD),KEY_NAME(LEFT),KEY_NAME(RIGHT),
+             KEY_NAME(I),KEY_NAME(O),KEY_NAME(H));
+    label(44,594,16,WHITE,text);
+    snprintf(text,sizeof text,"%.7s %.7s %.7s %.7s  %s     %.7s / %.7s  %s     %.7s  Camera     %.7s  Reset",
+             KEY_NAME(W),KEY_NAME(A),KEY_NAME(S),KEY_NAME(D),
+             camera.mode<RP_ORBIT ? "Pan" : camera.mode==RP_ORBIT ? "Orbit" : "Fly",
+             camera.mode==RP_FLY ? KEY_NAME(X) : KEY_NAME(Q),camera.mode==RP_FLY ? KEY_NAME(LCTRL) : KEY_NAME(E),
+             camera.mode<RP_ORBIT ? "Zoom" : camera.mode==RP_ORBIT ? "Roll" : "Height",KEY_NAME(F),KEY_NAME(R));
+    label(44,616,16,MUTED,text);
 }
 
 static void scene(int w, int h)
@@ -1048,44 +1249,87 @@ static void scene(int w, int h)
     feed((SDL_FRect){0,0,w,h},camera.mode,0);
 }
 
-/* Capture before drawing the transport or cursor. Step by exactly one
- * output frame even if rendering takes longer. */
+/* SDL submits the target's draw commands at present. Queue the copy after
+ * that submission, before any subsequent frame can reuse the target. */
+void replay_after_present(void)
+{
+    if (!encoder.pending) return;
+    encoder.pending = 0;
+    unsigned i = (submitted-1)%ENCODE_SLOTS;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(encoder.device);
+    if (cmd) {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureRegion src = {.texture=encoder.source,.w=CLIP_W,.h=CLIP_H,.d=1};
+        SDL_GPUTextureTransferInfo dst = {encoder.download[i],0,CLIP_W,CLIP_H};
+        SDL_DownloadFromGPUTexture(copy,&src,&dst);
+        SDL_EndGPUCopyPass(copy);
+        encoder.fence[i] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    }
+    if (!encoder.fence[i]) {
+        SDL_SignalSemaphore(encoder.done);
+        stop_video(0);
+        return;
+    }
+    SDL_SignalSemaphore(encoder.ready);
+}
+
+/* Capture the scene without the transport or cursor. Never skip a video
+ * frame when the encoder falls behind or the display refreshes slowly. */
 static void film(uint64_t us)
 {
-    unsigned index = submitted&1;
+    unsigned index = submitted%ENCODE_SLOTS;
+    SDL_WaitSemaphore(encoder.done);
+    int status = SDL_GetAtomicInt(&encoder.result);
+    if (status) {
+        SDL_SignalSemaphore(encoder.done);
+        stop_video(status>0);
+        return;
+    }
     uint8_t *rgb = encoder.rgb[index];
     if (native && camera.mode!=RP_PILOT && !native->gpu && native->width==CLIP_W && native->height==CLIP_H && camera.roll==0 && (camera.mode>=RP_ORBIT || camera.zoom==1)) {
         int swap=ffmpeg ? 2 : 0;
         for (int i=0; i<CLIP_W*CLIP_H; i++) {
-            const uint8_t *color=native->palette+3*native->pixels[i];
+            const uint8_t *color=native->palette+3*native->canvas[RP_MARGIN+i];
             rgb[3*i]=color[swap];
             rgb[3*i+1]=color[1];
             rgb[3*i+2]=color[2-swap];
         }
     } else {
-        if (!SDL_SetRenderTarget(renderer,stage)) { stop_video(0); return; }
+        if (!SDL_SetRenderTarget(renderer,stage)) goto failed;
         scene(CLIP_W,CLIP_H);
-        SDL_Surface *shot = SDL_RenderReadPixels(renderer,NULL);
-        SDL_SetRenderTarget(renderer,NULL);
-        int ok = shot && shot->w == CLIP_W && shot->h == CLIP_H &&
-            SDL_ConvertPixels(CLIP_W,CLIP_H,shot->format,shot->pixels,shot->pitch,
-                              ffmpeg ? SDL_PIXELFORMAT_BGR24 : SDL_PIXELFORMAT_RGB24,rgb,CLIP_W*3);
-        if (shot) SDL_DestroySurface(shot);
-        if (!ok) { stop_video(0); return; }
+        encoder.pending = encoder.download[ENCODE_SLOTS-1] != NULL;
+        if (!encoder.pending) {
+            SDL_Surface *shot = SDL_RenderReadPixels(renderer,NULL);
+            int ok = shot && shot->w == CLIP_W && shot->h == CLIP_H &&
+                SDL_ConvertPixels(CLIP_W,CLIP_H,shot->format,shot->pixels,shot->pitch,
+                                  ffmpeg ? SDL_PIXELFORMAT_BGR24 : SDL_PIXELFORMAT_RGB24,rgb,CLIP_W*3);
+            if (shot) SDL_DestroySurface(shot);
+            if (!ok) { SDL_SetRenderTarget(renderer,NULL); goto failed; }
+        }
+        if (!SDL_SetRenderTarget(renderer,NULL)) goto failed;
     }
     replay_audio(&movie,position,paused || drag==2 || photo ? 0 : rates[speed],
                  encoder.pcm[index],44100/video.fps);
-    SDL_WaitSemaphore(encoder.done);
-    if (encoder.result) {
-        SDL_SignalSemaphore(encoder.done);
-        stop_video(encoder.result>0);
-        return;
-    }
-    encoder.index = index;
-    SDL_SignalSemaphore(encoder.ready);
     submitted++;
-    capture_due = SDL_max(capture_due+1000000/video.fps,us);
-    if (submitted==1) capture_due = us+1000000/video.fps;
+    if (!encoder.pending) SDL_SignalSemaphore(encoder.ready);
+    capture_due = submitted==1 ? us+1000000/video.fps : SDL_max(capture_due+1000000/video.fps,us);
+    return;
+failed:
+    encoder.pending = 0;
+    SDL_SignalSemaphore(encoder.done);
+    stop_video(0);
+}
+
+static double advance(double dt)
+{
+    if (paused || drag==2) return position;
+    double next = position + dt*1000*rates[speed];
+    if (loop && marker_out > marker_in && next > movie.index[marker_out].ms) {
+        double a = movie.index[marker_in].ms;
+        double span = movie.index[marker_out].ms-a;
+        next = span>0 ? a+fmod(next-a,span) : a;
+    }
+    return SDL_min(next,movie.head.duration);
 }
 
 static void playback(void)
@@ -1093,18 +1337,12 @@ static void playback(void)
     uint64_t us = port_now_us();
     double dt = (us-last_us)*1e-6;
     last_us = us;
-    int capture = recording() && us >= capture_due;
+    int capture = recording() && us+1000 >= capture_due;
     if (recording()) dt = capture && submitted ? 1./video.fps : 0;
     if (loading && !photo) dt = 0;
-    if (!paused && drag != 2) {
-        position += dt*1000*rates[speed];
-        if (loop && marker_out > marker_in && position > movie.index[marker_out].ms) {
-            double a = movie.index[marker_in].ms;
-            position = a + fmod(position-a,movie.index[marker_out].ms-a);
-        } else if (position >= movie.head.duration) {
-            position = movie.head.duration;
-            paused = 1;
-        }
+    if (!photo) {
+        position = advance(dt);
+        if (position >= movie.head.duration) paused = 1;
     }
     if (!photo && !replay_seek(&movie,frame_at(position))) {
         back();
@@ -1133,6 +1371,14 @@ static void playback(void)
     }
     if (loading) last_us = port_now_us();
     loading = 0;
+    ReplayCamera next_camera = camera;
+    if (capture && recording() && !photo && native && movie.tape.info.steps) {
+        double step = 1./video.fps;
+        replay_camera_move(&next_camera,&movie,0,pending_dx,pending_dy,pending_wheel);
+        pending_dx = pending_dy = pending_wheel = 0;
+        replay_prefetch(&movie,frame_at(advance(step)),&next_camera,(float)step);
+    }
+    if (native) replay_submit_scene();
     if (!photo) play_audio();
     if (camera.mode >= RP_ORBIT && !native && !photo && !replay_viewer_available())
         choose_camera(RP_ORBIT);
@@ -1180,11 +1426,17 @@ static void playback(void)
             SDL_DestroySurface(shot);
         }
     }
+    if (capture && recording()) camera = next_camera;
     if (!hidden && !photo) transport();
     if (!hidden && photo) {
         box(28,540,904,84,BASE);
-        label(44,570,19,ACCENT,"PHOTO MODE     WASD  Fly     Space / Ctrl  Height     Q / E  Roll     Z / C  Lens     Shift or wheel  Speed");
-        label(44,602,19,WHITE,"Enter  Save PNG       V  Video       R  Reset       H  Hide controls       Esc  Return to mission");
+        char line[180];
+        snprintf(line,sizeof line,"PHOTO MODE     %.8s %.8s %.8s %.8s  Fly     %.8s / %.8s  Height     %.8s / %.8s  Roll     %.8s / %.8s  Lens",
+                 KEY_NAME(W),KEY_NAME(A),KEY_NAME(S),KEY_NAME(D),KEY_NAME(X),KEY_NAME(LCTRL),KEY_NAME(Q),KEY_NAME(E),KEY_NAME(Z),KEY_NAME(C));
+        label(44,570,17,ACCENT,line);
+        snprintf(line,sizeof line,"%.10s  Save PNG     %.10s  Video     %.10s  Reset     %.10s  Hide     F2  Keys     Esc  Return",
+                 KEY_NAME(RETURN),KEY_NAME(V),KEY_NAME(R),KEY_NAME(H));
+        label(44,602,17,WHITE,line);
     }
     if (!hidden && !recording() && us < video_notice_until) {
         box(44,54,340,36,BASE);
@@ -1222,6 +1474,12 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
     }
     SDL_SetRenderDrawColor(s,5,6,6,255);
     SDL_RenderClear(s);
+    if (port_options_open) {
+        last_us = port_now_us();
+        port_options_render(s,&(SDL_FRect){0,0,w,h});
+        return;
+    }
+    if (!recording()) probe_encoder(1);
     if (playing || photo) replay_gpu_target(s);
     if (preparing) prepare();
     else if (playing || photo) playback();

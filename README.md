@@ -1,10 +1,14 @@
-# Terra Nova: Freefall
+# Kentavra
 
-## Purpose of this fork
+Kentavra is a development fork of [Replica-/terranova-freefall](https://github.com/Replica-/terranova-freefall/tree/414ddcdbf80d4f277293453817c16dfee2f9b239), built on [Cyber1on's Terra Nova Freefall](https://github.com/Cyber1on/terranova-freefall). It runs **Terra Nova: Strike Force Centauri** on Windows. You need your own English v1.09 Steam or GOG installation.
 
-**Enhancing into GPU mode with various particle and weather effects, and removing texture wobble.**
+- [Build the source](#building) or use the packaged Windows artifact from this fork's GitHub Actions. The executable is still named `tnfree.exe`.
+- [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
+- [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 
-This fork moves Terra Nova's 3D world from the original software renderer onto the graphics card: full colour instead of the 256-colour palette, textures that no longer swim as you move, and room for better rain, snow, explosions, water and per-pixel effects. The original project, which this builds on, is [Cyber1on/terranova-freefall](https://github.com/Cyber1on/terranova-freefall).
+**Development status.** Replay physics can diverge on some missions. The viewer logs mismatches and uses recorded scene corrections. Four-arm and four-leg configurations are experimental visual rigs. They use the existing weapon slots and collision model. The performance comparisons and original-game verification described below are from upstream.
+
+## GPU rendering inherited from Freefall
 
 ### How GPU rendering works
 
@@ -14,7 +18,7 @@ Terra Nova draws its world on the processor, into a 256-colour picture that the 
 2. **Drawing it on the card** (SDL_gpu on Direct3D 12): perspective-correct texturing with a depth buffer and floating-point positions, so nothing swims or wobbles; the game's square texels close up with smoothed edges, full-colour mipmaps with 8x anisotropic filtering further away; light blended smoothly between the game's light levels; fog per pixel by real distance; the far land built from the map's heights; rain and snow as thousands of particles in the world; effects-pack explosions and smoke in their own colours and alpha.
 3. **Putting it together.** A mask from the game's picture says, pixel by pixel, whether the ground, an object, an effect or nothing of the card's shows there, so the game's own drawing order, the cockpit, the HUD, target brackets and everything drawn over the 3D stay exactly where they were. Where the card has nothing (water, units drawn as sprites), the game's own pixel shows.
 
-Turn it on with **O** (the Freefall options), **Display**, **GPU rendering: On** (saved as `screen_renderer=gpu` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour. Every change is checked against a deterministic baseline of all 39 campaign missions (`tools/baseline.py`): with GPU rendering off, the pictures stay identical to the original renderer's.
+Turn it on with **O** (the Freefall options), **Display**, **GPU rendering: On** (saved as `screen_renderer=gpu` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour.
 
 To check performance, run `tnfree --bench` with `FREEFALL_PRESENT_TIMES=1` in the environment. Check `tnfree.log` for the active renderer and the `game shown` rate during each mission scene. The benchmark counts frames the game can produce. The display log counts distinct game frames presented each second, so repeated refreshes of one frame only count once. The `gpu` and `unlock` times measure CPU time spent submitting GPU work and uploading pixels.
 
@@ -58,6 +62,10 @@ Snow in Operation Sherwood. Left: the original's dots and short streaks on the s
 
 ### Frame rate and smoothness
 
+Press **O → Display → Frame rate** to choose 25 (classic), 60, 120 or 144 game frames per second. This changes the gameplay limit independently of resolution, GPU rendering and controls. The game still advances by elapsed time. Actual FPS depends on the scene and hardware. **Show FPS** reports game frames and display refreshes separately.
+
+The setting is stored as `game_fps` in `tnfree.ini`. Older files with `smooth_fps=true` start at 60. The command-line option `--fps N` overrides the limit for one run. Set `FREEFALL_GAME_FPS=1` to log mission FPS, 3D drawing time, longest frame and elapsed game time in `tnfree.log`. A late frame took over 1.5 times the target interval.
+
 Measured with the built-in benchmark (`tnfree --bench`: a fixed course through mission 3, every frame drawn as fast as the PC can) on a Ryzen 7 5800X with an RTX 3080, 1920x1080, the Freefall settings:
 
 | 3D resolution | Software renderer | GPU renderer | |
@@ -85,6 +93,7 @@ Freefall is not an emulator and does not need DOSBox. The game's program was tur
 - [Main features](#main-features)
 - [Download and play](#download-and-play)
 - [Controls](#controls)
+- [Replays and filming](#replays-and-filming)
 - [How the game was decompiled](#how-the-game-was-decompiled)
 - [How we know it is true to the original](#how-we-know-it-is-true-to-the-original)
 - [How the port works](#how-the-port-works)
@@ -101,9 +110,9 @@ Freefall is not an emulator and does not need DOSBox. The game's program was tur
   - **Classic**: the DOS game as it was.
   - **Vanilla+**: the classic look with modern controls and comfort.
   - **Freefall**: every improvement on.
-- **Picture:** widescreen with 16:9 cockpits and goggles for every suit, sharp 3D up to 6 times the original resolution, 60 frames a second, longer terrain and object distances, true colour sky and fog, water reflection and ripples, sharp maps, a science-fiction infrared view, screen filters (smooth edges, CRT, scanlines).
+- **Picture:** widescreen with 16:9 cockpits and goggles for every suit, sharp 3D up to 6 times the original resolution, up to 144 game frames a second, longer terrain and object distances, true colour sky and fog, water reflection and ripples, sharp maps, a science-fiction infrared view, screen filters (smooth edges, CRT, scanlines).
 - **Controls:** mouse look, a second controls style with its own key bindings, auto-aim, keys you can rebind, a new help screen.
-- **Freefall Mod Pack included:** new cockpits with a helmet that moves as you turn, your suit's arms, new explosions and effects, trees, bushes and rocks. Every mod is one zip file in the `Mods` folder, and you can make your own: [docs/modding/](docs/modding/).
+- **Optional Freefall Mod Pack:** new cockpits with a helmet that moves as you turn, your suit's arms, new explosions and effects, trees, bushes and rocks. Every mod is one zip file in the `Mods` folder, and you can make your own: [docs/modding/](docs/modding/).
 - **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG or MP3 packs play too.
 - **Menus and tools:** an options screen in the game's own style, a Mission Selector, a built-in benchmark, movies smoothed to 30 pictures a second. [Replays and filming](#replays-and-filming) lets you play back a mission, fly the camera and save 1080p clips.
 - **48 bugs of the original game fixed**, each one documented: [docs/BUGS.md](docs/BUGS.md).
@@ -112,11 +121,11 @@ Everything Freefall changes or adds, by version: [docs/CHANGES.md](docs/CHANGES.
 
 ## Download and play
 
-1. Get **tnfree-1.0.0-windows-x86.zip** from the [Releases](https://github.com/Cyber1on/terranova-freefall/releases) page.
+1. In the fork's **Actions** tab, open a successful **build** run. Download the **kentavra-...-windows-x86** artifact, or [compile from source](#building).
 2. Unzip it into a folder of its own that you can write to (not Program Files).
 3. Double-click `tnfree.exe`. It finds a Steam or GOG installation by itself. If it finds none, it asks once for the folder of your game.
 
-The zip holds everything: the program, the Freefall Mod Pack, the Freefall Music pack and the GeneralUser GS SoundFont. The player guide in it (`README.txt`, from [dist/README.txt](dist/README.txt)) explains every option and key.
+The packaged build contains the player guide, FFmpeg and its notices. The original game files and optional Freefall music and graphics packs are supplied separately. See [the player guide](dist/README.txt) for controls and settings.
 
 Freefall keeps its own files next to `tnfree.exe`: saved games in `Saves`, settings in `tnfree.ini`, messages in `tnfree.log`. Nothing is written to AppData or to your game folder.
 
@@ -139,20 +148,23 @@ Please attach `tnfree.log` when you report a problem.
 
 ## Controls
 
-Four keys are worth knowing before anything else. Freefall also names them on the screen at the start of a mission, until you have opened the help screen once:
+These keys help you get started. The mission shows a short reminder until you open the help screen for the first time.
 
 | Key | What it does |
 |---|---|
 | **H** | The help screen, in a mission: your own cockpit with each part named, and every control with the key you set for it |
 | **O** | The Freefall options screen, in the menus and in missions (Alt+O is the game's own options screen) |
 | **Esc** | Also opens the Freefall options in a mission, when the game has no other use for it |
-| **F** | With the Advanced controls: turn your body to face where you look. The mouse only moves your head, so this is the key that makes you walk where you are looking |
+| **X** | Switch between direct suit steering and independent head movement in Advanced controls |
+| **F** | Align the suit with your aim when using independent head movement |
 
 There are two controls styles, chosen on the options screen (Gameplay, **Controls style**). Each keeps its own key bindings, and every key can be changed on the **Key bindings** page.
 
 **Classic** is the original game's keyboard and mouse: the mouse moves the aiming reticle over the view, and the keys turn the body and the head. The game's manual and its own help screen describe it.
 
-**Advanced** (in the Vanilla+ and Freefall presets) is mouse look. The aiming reticle stays at the centre of the view, and the mouse moves your head without changing where you walk. Left and right click fire and target at the reticle, as in the original.
+**Advanced** (Vanilla+ and Freefall) starts every mission with **Plus mouselook**. The mouse turns the suit directly, so W follows your aim. Press **X** for independent head movement and press it again to return to Plus mouselook. Switching modes keeps the sight on target. Left and right click fire and target at the centred reticle.
+
+Hold **Left Shift** with a movement key to run. The suit's speed factor increases by 45% while held, with the usual damage and diagonal limits. Hold **Right Shift** for the original short bounds. Run and Plus mouselook each have their own binding in the Advanced controls. Existing custom Gimbal bindings carry over to Plus mouselook.
 
 | Key | What it does |
 |---|---|
@@ -161,13 +173,17 @@ There are two controls styles, chosen on the options screen (Gameplay, **Control
 | Z | Forward at half speed |
 | A / D | Strafe left / right |
 | Q / E | Turn left / right |
-| F | Align body to head view: turn to face where you look |
-| X | Gimbal mode on / off: keep turning to face where you look, as if F were held |
+| F | Align the suit with your head in independent look |
+| X | Toggle Plus mouselook |
 | Middle button | Free the pointer for the HUD / capture it again |
-| Left Shift (hold) | Free the pointer while held |
+| Mouse 4 (hold) | Free the pointer while held |
+| Left Shift (hold) | Run |
+| Right Shift (hold) | Short bound |
 | Mouse wheel | Zoom in / out |
 
-Everything else stays on the game's own keys. The pointer is also free while the map fills the view (M): there the wheel zooms the map, and dragging with the right button moves it, as in the original game.
+The full-screen map (M) releases the pointer. Scroll to zoom and drag with the right button to pan. Closing the map restores the selected look mode.
+
+The run factor, direct steering and pitch limits follow skw-1337's Terra Nova Plus 1.2.6. At 100% sensitivity, Plus mouselook uses 12 heading units horizontally and 8 pitch units vertically per mouse count. Your sensitivity and invert settings still apply. New replays store both actions with the mission inputs. Older replays retain their original turning behaviour.
 
 **The help screen (H).** With the Classic preset it is the game's own help screen. With any other settings it is Freefall's: your cockpit or goggles as they were when you pressed H, each part named with its key, and the controls of your controls style in five lists. The keys shown are the ones you set. Press H again for the game's own help screen; any other key or a click goes back to the mission.
 
@@ -175,7 +191,9 @@ Everything else stays on the game's own keys. The pointer is also free while the
 
 Open **Replays** on the main menu and press **R** to record the next mission. You can also press **Alt+R** during a mission and choose **Record from here**. Open **Alt+R** again and press **R** to stop and save, or play to the end of the mission. Select a recording and press **Enter** to watch. The library holds the current mission still until you return.
 
-**Alt+P** opens photo mode during a mission. The game freezes and the screen starts clear. Move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a move through the frozen scene. **Esc** resumes the mission.
+Press **F2** in the library, replay or photo mode to open **Key bindings**. Stop video capture first. You can also use **O → Key bindings → Replay / Photo** in a mission. **Tab** switches between gameplay and camera controls. Click a slot or select it with the arrows and press **Enter**, then press a key or mouse button 3, 4 or 5. **Esc** cancels and **Backspace** clears the slot. Assigning a key already in use swaps the two bindings. Changes save immediately. **Default keys** resets just the selected tab and control style.
+
+The controls below are the defaults. **Alt+P** opens photo mode during a mission. The game freezes and the screen starts clear. Move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a move through the frozen scene. **Esc** resumes the mission.
 
 Replays start with a clean widescreen view. **H** shows the timeline, pointer and controls. Drag the timeline to scrub. All replay cameras work during playback and while paused.
 
@@ -197,25 +215,33 @@ Replays start with a clean widescreen view. **H** shows the timeline, pointer an
 
 With controls visible, drag to look. Esc twice returns to the live mission you paused when opening the library. Replays cannot be turned into playable saves.
 
-New version 6 recordings contain Terra Nova's original **TN.REC** event stream inside the Freefall `.tnr` file. The game keeps the mission's input history in memory so **Record from here** can reproduce what happened before the first visible frame. The file includes that earlier input history. Audio and camera data start at the selected point. The original DOS `+REC` and `+PLAY` commands still use separate `.rec` files.
+Version 7 recordings contain Terra Nova's original **TN.REC** event stream inside the Freefall `.tnr` file. The game keeps the mission's input history in memory so **Record from here** can reproduce what happened before the first visible frame. The file includes that earlier input history. Playback and export start at the selected point. The original DOS `+REC` and `+PLAY` commands still use separate `.rec` files.
 
 Press **Play** to load the timeline and audio. A separate viewer runs the mission once using the recorded timing, random streams, squad, scenario settings and controls. It checks the original physics checksums and logs the result in `tnfree-viewer.log`. **Esc** cancels preparation. Once ready, the viewer can jump in either direction without rerunning the mission. Large recordings use a temporary cache when they exceed the in-memory budget. The end of a replay stays paused.
 
 Cameras **1 to 5** render the world at 1920 x 1080 on input replays. Camera **1** overlays the original indexed helmet art, instruments and reticle. The Windows viewer uses Freefall's GPU terrain, object, weather and effect passes where available, with a software fallback. The classic cameras stay available on **6** and **7**. These choices leave the live game's controls and display preferences intact.
 
-The replay contains one library thumbnail, the recorded stereo mix and lossless corrections for camera position, poses, shots and effects. Version 6 compresses joint movement and particle motion between frames. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
+The replay stores one library thumbnail and lossless corrections for camera position, poses, shots and effects. Versions 7 and 8 compress the input history and each indexed frame with Zstandard. Neither stores audio samples. Version 8 also saves the resolved custom squad kits once per recording. Install the same sprite packs to reproduce their appearance. The viewer draws physical rounds using the same artwork as the live game. Beam weapons keep their beam and particle effects without an extra grenade sprite. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
 
-Versions 2 through 5 still play. Version 5 gets HD cockpit playback and the new timeline cache. Version 4 uses saved views, poses and effects. Version 3 supports free flight and orbit with limited effects. Version 2 has only the original views and no audio.
+The tactical map keeps recording the pilot's position and suit animation. When opening older version 5 or 6 recordings, the viewer also rebuilds map frames from mission inputs so the suit can keep moving. It leaves the original file untouched.
 
-Recording leaves your controls, screen settings and live music output in place. Select **OPL3** for Terra Nova's FM arrangements and `SOUND/FF.OPL` instruments. OPL2, OPL3, SoundFont and music packs record directly from the live stereo mix. Changing synth keeps the current piece going. Newly loaded pieces use the arrangement for the chosen synth.
+Versions 2 through 6 still play. Versions 5 and 6 get HD cockpit playback and the timeline cache. Version 4 uses saved views, poses and effects. Version 3 supports free flight and orbit with limited effects. Version 2 has only the original views and no audio.
+
+During preparation, the engine plays the mission's sounds and music into a temporary cache. Playback and video export use that cache, so you can seek without restarting the soundtrack. Closing the replay releases the cache. Versions 3 through 6 still play their saved audio.
+
+Choose your music setting before opening a version 7 or 8 replay. Sound depends on the local game data, music packs and synthesizer. Select **OPL3** for Terra Nova's FM arrangements and `SOUND/FF.OPL` instruments. Recording leaves the live controls, graphics and music settings in place.
 
 OPL3 follows the Steam release's Sound Blaster Pro 2 driver channel order, including its unusual hard panning. The emulator runs at 49,716 Hz with buffered register writes, 1.5x gain and a 20 Hz high-pass filter. Freefall mixes at 44.1 kHz and uses its own peak limiter. The bundled DOSBox Staging setup mixes at 48 kHz and compresses the master output, so a busy scene can sound slightly different.
 
-The recorder buffers about 40 ms of audio. If a long frame stalls the mixer, the replay can shorten that frame to keep the recorded audio continuous. This leaves the live game clock and saved effect states unchanged.
+System MIDI plays on the selected Windows device in missions. The replay viewer uses FluidSynth with Windows' `gm.dls` bank and falls back to OPL3 if unavailable. It can sound different from an external device. Pause, scrubbing and live photo mode are silent.
 
-System MIDI plays on the selected Windows device. Its recording uses FluidSynth with Windows' `gm.dls` bank, so it can sound different from an external device. If that bank or FluidSynth is unavailable, the recorder uses OPL3. Pause, scrubbing and live photo mode are silent.
+Files go in `Saves/Replays` or the `Replays` folder under `--user`. Each `.tnr` stops and saves at roughly 1 GiB or 216,000 frames. **V** starts and stops 1080p MP4 capture with H.264 video and 44.1 kHz stereo AAC. The Windows package includes [FFmpeg 9.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) for 64-bit Windows. Keep the `FFmpeg` folder next to `tnfree.exe`. If the bundled executable is missing, Freefall looks for `ffmpeg` on the search path. If FFmpeg cannot start, capture falls back to Motion JPEG AVI with stereo PCM, limited to about 1.89 GB or 108,000 frames. Clips run at 30 fps for the classic 25 FPS setting and 60 fps for all higher settings. Export steps through every output frame, so the preview can run slower than real time.
 
-Files go in `Saves/Replays` or the `Replays` folder under `--user`. Each `.tnr` stops and saves at roughly 1 GiB or 216,000 frames. **V** starts and stops 1080p MP4 capture with H.264 video and 44.1 kHz stereo AAC. Freefall looks for FFmpeg with libx264 and AAC support on the executable search path. It streams frames and audio directly to the encoder. If FFmpeg cannot start, capture falls back to Motion JPEG AVI with stereo PCM, limited to about 1.89 GB or 108,000 frames. Smooth FPS selects 60 fps, otherwise capture runs at 30 fps. Export steps through every output frame, so the preview can run slower than real time.
+While the library or photo mode is open, Freefall tests H.264 encoding with three synthetic frames. It tries the display GPU first, then other available encoders. It supports NVIDIA NVENC, AMD AMF, Intel Quick Sync and, on Windows, hardware encoding through Media Foundation. It uses libx264 if no hardware encoder passes or if recording starts before a test succeeds. Each clip keeps one encoder for its entire duration. GPU capture queues up to three frames with their audio for a background thread.
+
+To prefer a particular encoder on a multi-GPU system, set `FREEFALL_VIDEO_ENCODER` to `nvenc`, `amf`, `qsv` or `mf` before launching the game. Leave it unset for automatic selection. `x264` forces software encoding. The choice affects MP4 capture only and leaves game rendering and `.tnr` files unchanged.
+
+For troubleshooting, set `FREEFALL_SOFTWARE_ENCODE=1` to use libx264 or `FREEFALL_SYNC_CAPTURE=1` to read each image back on the display thread. Check `tnfree.log` for the encoder and capture mode in use.
 
 ## How the game was decompiled
 
@@ -329,12 +355,13 @@ More detail: [docs/PORTING.md](docs/PORTING.md).
 
 You need CMake, Python 3 and a 32-bit GNU-compatible C compiler (MinGW-w64 GCC or Clang). Microsoft's Visual C++ compiler can't build this code yet, because it uses GNU C extensions.
 
+CMake downloads Zstandard 1.5.7 for the replay codec and links it statically. To use an existing source tree, configure with `-DFETCHCONTENT_SOURCE_DIR_ZSTD=/path/to/zstd-1.5.7`.
+
 **On Windows with MSYS2** (free, [msys2.org](https://www.msys2.org)): open the **MSYS2 MINGW32** shell and run:
 
 ```sh
 pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja mingw-w64-i686-python git
-git clone https://github.com/Cyber1on/terranova-freefall.git
-cd terranova-freefall
+# Run the following commands from the Kentavra source directory.
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -350,9 +377,15 @@ cmake --build build
 
 The result is `build/tnfree.exe`, a single file with no extra DLLs. On Windows the build also makes `tnfree-rife.dll` for the optional video smoothing; `-DFREEFALL_RIFE=OFF` leaves it out.
 
-The release zip is made by `tools/package.sh`. The Mod Pack, the Music pack and the SoundFont are not in git; the build downloads pinned copies (`tools/fetch-freefall-files.sh`, `tools/fetch-generaluser.sh`).
+Windows builds also prepare `build/FFmpeg` for MP4 capture. `tools/bundle_ffmpeg.py` verifies the pinned archive against its SHA-256 checksum and caches it in `build/ffmpeg-cache`. Use `-DFREEFALL_BUNDLE_FFMPEG=OFF` in a clean build to skip that download.
+
+To assemble a Windows release from the source root, run `sh tools/package.sh build/tnfree.exe build/package` in a POSIX shell. The script replaces the output directory. Zip its contents to distribute the build. The GitHub workflow also includes GeneralUser GS. Optional Freefall graphics and music packs are separate from this fork.
 
 ## Running the tests yourself
+
+For the replay tests, configure with `-DFREEFALL_REPLAY_TESTS=ON`, rebuild, then run `ctest --test-dir build -R "^replay-" --output-on-failure` on the target system. These tests check file round trips, damaged recordings, control bindings and encoder selection. They run without game assets or a GPU. To check a hardware encoder, record an MP4 on a machine with that GPU and look for `Video encoder` in `tnfree.log`.
+
+### Original game verification
 
 Requirements: Linux, `gcc-multilib`, Python 3 with `unicorn==2.1.4` and `capstone`, and your own copy of the game.
 
@@ -403,7 +436,7 @@ Each main folder has its own short README.
 
 **Terra Nova: Freefall** was created by Nikolay "Cyberion" Ivliev. The decompilation and the port were written by Claude (Anthropic's AI model) under his direction, and tested by him in the game.
 
-The MP3 music was synthesized by Rich "Weeds" Nagel and is included with his permission. The SoundFont is GeneralUser GS by S. Christian Collins. All bundled components and their licences: [dist/THIRD-PARTY.txt](dist/THIRD-PARTY.txt).
+Rich "Weeds" Nagel synthesized the optional Freefall MP3 pack. The SoundFont is GeneralUser GS by S. Christian Collins. All bundled components and their licences: [dist/THIRD-PARTY.txt](dist/THIRD-PARTY.txt).
 
 **Purpose.** Preservation, running the game on modern systems, study and modding. The project is non-commercial. Please buy the game: [GOG](https://www.gog.com/game/terra_nova_strike_force_centauri) · [Steam](https://store.steampowered.com/app/368600).
 

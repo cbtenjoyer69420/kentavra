@@ -44,9 +44,6 @@ volatile int port_fog_cols;             /* colras.c draws the caster's columns f
 ushort port_fog_f[4096];                /* per column (sharp3d.c MAX_COLS) its fog, 0..0x1000 */
 uchar port_fog_dd[8][8];                /* 8 x 8 dither thresholds, 0..255 */
 
-/* start and end of the fog in squares at the game's zoom: Off, On */
-static const long fog_start[2] = { 0, 80 }, fog_end[2] = { 0, 240 };
-
 static ulong fog_key;                   /* the tables' version (a new palette, fog colour, planet) */
 static ulong fog_key_base;              /* the fog colour and the planet's tables */
 static grs_rgb fog_pal[256];            /* the palette the tables were made for */
@@ -241,7 +238,7 @@ void port_fog_end(void)
 void port_fog_view(const FfCamera *c)
 {
     long k = c->band_end - 1, b, e, i;
-    double s, S, E;
+    double S, E;
     if (k < 0 || k > 5)
         return;
     b = c->band[k].b;
@@ -252,15 +249,17 @@ void port_fog_view(const FfCamera *c)
     fog_view_e = e;
     fog_view_lvl = port_fog;
     fog_view_wx = game_35CADA;
-    s = e > 0 && b > 0 ? (double)b / e : 1.0;
-    S = fog_start[port_fog] * s;
-    E = fog_end[port_fog] * s;
+    /* High used to stop the caster at the same 240 squares as Medium.
+     * Follow the enhanced camera's actual outer band, including its zoom cap.
+     * Classic keeps the original 80..240 curve at normal zoom. */
+    E = b > 0 && e > 0 ? (port_terrain ? (double)b : 240.0 * b / e) : 240.0;
+    S = E / 3.0;
     if (game_35CADA != 0xFF) {          /* weather fog: rain or snow, nearer and thicker */
         S *= 0.55;
         E *= 0.7;
     }
-    fog_e = (long)(E * 65536.0);
     E = E < 1.0 ? 1.0 : E > 500.0 ? 500.0 : E;
+    fog_e = (long)(E * 65536.0);
     fog_e2 = (unsigned long)(E * 64.0) * (unsigned long)(E * 64.0);
     fog_mul = (unsigned long)((1ull << 42) / fog_e2);
     /* the gentler curve: t^2 (2 - t) from the start to the end, the near land clear longer than

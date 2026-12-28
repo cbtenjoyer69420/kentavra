@@ -15,6 +15,10 @@
  *  - shell_2B7820's up / down buttons wake the shell with shell_screen;
  */
 #include "g10_a.h"
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+#include <string.h>
+#endif
 #include "g1_c.h"      /* g1c_strcpy / g1c_strcat */
 #include "g10_b.h"     /* g10b: list helpers, header, squad strip */
 
@@ -187,6 +191,10 @@ long shell_2B6C74(void)
 {
     short v;
 
+#ifndef TN_WATCOM_ABI
+    /* Each new outfitting session starts from the mission roster. */
+    port_pba_next = (PbaLoadout){0};
+#endif
     shell_count = game_359708 == 0x1D ? 1 : game_391F6E;
     v = game_391F6E != 1;
     shell_43D466 = v;
@@ -768,6 +776,66 @@ static void cell(long id, long fill, long x, long y, long size, char *s)
     uiwidget_2B61D8(id, 0, fill, uiw_font, pt(x, y), size, s);
 }
 
+#ifndef TN_WATCOM_ABI
+/* Custom profiles share the native Suit Type dropdown. Keep their IDs
+ * outside camp_sel_c, which is also used to index game resources. */
+enum { KIT_ROWS = 12 };
+static PbaSpec suit_menu[KIT_ROWS];
+static int suit_rows;
+
+static char *suit_label(const PbaSpec *p)
+{
+    static char name[64];
+    g1c_strcpy(name, (char *)p->name);
+    int n = (int)strlen(name);
+    while (n && gr_font_string_width(uiw_font, name) > 106) name[--n] = 0;
+    return name;
+}
+
+char *port_pba_popup_label(int i)
+{
+    return i >= 0 && i < suit_rows && suit_menu[i].name[0] ? suit_label(&suit_menu[i]) : NULL;
+}
+
+static void kit_cells(const PbaSpec *p, long x, long button)
+{
+    static const short row[] = {0xD3, 0xE1, 0xFB, 0x109};
+    cell(button, button >= 0 ? 0xBF : 0x8F, x, 0xBB, shell_size[0], suit_label(p));
+    for (int j = 0; j < 4; j++) {
+        unsigned w = p->weapon[j];
+        int both = w && ((uchar *)ord_table)[w * 0x24 + 1];
+        cell(-1, 0x8F, x, row[j], shell_size[both], w ? RefGet(0x16E0000 + w) : "-");
+        if (both) j++;
+    }
+    cell(-1, 0x8F, x, 0x121, shell_size[0], RefGet(0x16E0030 + p->equipment));
+}
+
+/* The popup is centred vertically on the current row. Leave room above
+ * and below for each selection even when a large mod library is installed. */
+static int choose_kit(LGRect *r, PbaSpec *selected, int initial)
+{
+    char names[64][64];
+    int count = port_pba_folders(names, 64);
+    int stock = (uchar)camp_done[2], rows = stock, current = initial;
+    if (stock < 1 || stock > 4) return -1;
+    schar items[KIT_ROWS] = {0};
+    memcpy(items, camp_sel_c, stock);
+    memset(suit_menu, 0, sizeof suit_menu);
+    if (selected->name[0]) {
+        current = rows;
+        suit_menu[rows++] = *selected;
+    }
+    for (int k = 0; k < count && rows < KIT_ROWS; k++)
+        if (strcmp(names[k], selected->name) && port_pba_read(names[k], &suit_menu[rows])) rows++;
+    suit_rows = rows;
+    int choice = shell_2C2438(r, 0x5AB0110, rows, current, 0, items);
+    suit_rows = 0;
+    if (choice < 0 || choice >= rows) return -1;
+    *selected = suit_menu[choice];
+    return choice < stock ? items[choice] : -1;
+}
+#endif
+
 void shell_2B8F60(void)
 {
     char buf[0x20];
@@ -790,6 +858,13 @@ void shell_2B8F60(void)
     for (i = 0; i < shell_count; i++) {
         uchar *b = (uchar *)&game_391E50[i];
         cell(-1, 0x8F, x, 0xA4, shell_size[0], RefGet(0x16C0000 + (schar)b[6]));
+#ifndef TN_WATCOM_ABI
+        if (i < PBA_MEMBERS && port_pba_next.member[i].name[0]) {
+            kit_cells(&port_pba_next.member[i], x, -1);
+            x += 0x79;
+            continue;
+        }
+#endif
         cell(-1, 0x8F, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
         cell(-1, 0x8F, x, 0xD3, shell_size[0], RefGet(0x16E0000 + (schar)b[9]));
         cell(-1, 0x8F, x, 0xE2, shell_size[0], RefGet(0x16E0000 + (schar)b[0xA]));
@@ -992,7 +1067,14 @@ uchar shell_2B97C0(TnEvent *ev)
                 break;
             }
         click(0x791);
-        c = camp_sel_c[(schar)shell_2C2438(&r, 0x5AB0110, (uchar)camp_done[2], j, 0, camp_sel_c)];
+#ifndef TN_WATCOM_ABI
+        if (shell_35CF20 < PBA_MEMBERS) {
+            int choice = choose_kit(&r, &port_pba_next.member[shell_35CF20], j);
+            if (choice < 0) break;
+            c = (uchar)choice;
+        } else
+#endif
+            c = camp_sel_c[(schar)shell_2C2438(&r, 0x5AB0110, (uchar)camp_done[2], j, 0, camp_sel_c)];
         b = (uchar *)&game_391E50[(schar)shell_35CF20];
         b[8] = c;
         if (!c) {
@@ -1140,6 +1222,26 @@ void shell_2BA5B8(long idx)
     grd_canvas->gc.fcolor = 0xF2;
     WATCOM_CALL(grd_canvas_table[DRAW_BOX], 0x19, 0x4B, 0x96, 0x136);
     WATCOM_CALL(grd_canvas_table[DRAW_BOX], 0x1E, 0x50, 0x91, 0x9B);
+#ifndef TN_WATCOM_ABI
+    if (shell_35CF21 == 1 && i < suit_rows && suit_menu[i].name[0]) {
+        PbaSpec *p = &suit_menu[i];
+        if (p->rig & (PBA_REAR_LEGS | PBA_LOWER_ARMS)) {
+            lg_sprintf(buf, "%u arms  %u legs", pba_arms(p), pba_legs(p));
+            font_string(uiw_font, buf, 0x22, 0x52);
+        } else
+            centred(buf, 0x5AB0110 + p->base, 0x1E, 0x52);
+        gen_hline(0x23, 0x60, 0x8C);
+        lg_sprintf(buf, "Speed   %u%%", p->speed);
+        font_string(uiw_font, buf, 0x22, 0x65);
+        lg_sprintf(buf, "Armor   %u%%", p->armor);
+        font_string(uiw_font, buf, 0x22, 0x76);
+        lg_sprintf(buf, "Energy  %u%%", p->energy);
+        font_string(uiw_font, buf, 0x22, 0x87);
+        cell(-1, 0x8F, 0x1E, 0xA4, shell_size[0], RefGet(0x16C0000 + game_391E50[shell_35CF20].voice));
+        kit_cells(p, 0x1E, -1);
+        return;
+    }
+#endif
     switch (shell_35CF21) {
     case 0:
         id = shell_soldiers[i];
@@ -1300,6 +1402,12 @@ void shell_2BB45C(void)
 
         cell(i ? i + 0xB : -1, squad_390320[i] ? 0x8F : 0xBF, x, 0xA4, shell_size[0],
              RefGet(0x16C0000 + (schar)b[6]));
+#ifndef TN_WATCOM_ABI
+        if (i < PBA_MEMBERS && port_pba_next.member[i].name[0]) {
+            kit_cells(&port_pba_next.member[i], x, 15 + i);
+            continue;
+        }
+#endif
         cell(i + 0xF, 0xBF, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
         if (ord_b1((schar)b[9]))
             cell(i + 0x13, 0xBF, x, 0xD3, shell_size[1], RefGet(0x16E0000 + (schar)b[9]));

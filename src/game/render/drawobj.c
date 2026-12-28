@@ -73,6 +73,8 @@
 #define RES_TYPE(ref) (gResDesc2[(ulong)(ref) >> 16].type)
 #ifndef TN_WATCOM_ABI
 /* a sprite's width in the world; "Tree size" in the sharp view (port/video/sharp3d.c) */
+#include "projectiles.h"
+#include <string.h>
 #define IMAGE_WIDTH(e, ref) port_tree_scale(ref, (e)->x, (e)->y, ff_image_model_width(e))
 #else
 #define IMAGE_WIDTH(e, ref) ff_image_model_width(e)
@@ -180,7 +182,11 @@ uchar drawobj_29ACA8(GameEntity *e, uchar *buf)
         }
         break;
     case 5:
+#ifndef TN_WATCOM_ABI
+        if (projectile_missile(e->type)) {
+#else
         if (e->type == 0xA) {
+#endif
             d->ref = 0x53F0001;
             d->draw = 1;
             return 1;
@@ -287,6 +293,18 @@ void drawobj_29AF98(GameEntity *e, uchar *buf)
                         drawobj_29BE78(e, hdr, sc, shade);
                     ResUnlock((Id)((ulong)d->ref >> 16));
                     return;
+                }
+            }
+            /* Shared by live and replay views. Leave the resource and any
+             * mod replacement untouched, including its original hotspot. */
+            uchar header[0x1C];
+            if (e->cls==5 && d->ref==0x48C0000 && S16(p,8)==10 && S16(p,10)==9 &&
+                S16(p,12)==10 && p[4]==2) {
+                uchar *bits=projectile_pixels(e->type);
+                if (bits) {
+                    memcpy(header,p,sizeof header);
+                    memcpy(header,&bits,sizeof bits);
+                    p=header;
                 }
             }
 #endif

@@ -2,6 +2,7 @@
 #include <math.h>
 #include "replays.h"
 #include "platform.h"
+#include "keys.h"
 
 static const ReplayUnit *subject(const Replay *r, int id)
 {
@@ -57,11 +58,10 @@ void replay_camera_reset(ReplayCamera *c, const Replay *r, int mode)
 /* Camera integration uses display time even at zero playback speed. */
 void replay_camera_move(ReplayCamera *c, const Replay *r, float dt, float dx, float dy, float zoom)
 {
-    const bool *key = SDL_GetKeyboardState(NULL);
-    float side = key[SDL_SCANCODE_D] - key[SDL_SCANCODE_A];
-    float forward = key[SDL_SCANCODE_W] - key[SDL_SCANCODE_S];
-    float up = key[SDL_SCANCODE_E] - key[SDL_SCANCODE_Q];
-    float speed = dt * (key[SDL_SCANCODE_LSHIFT] || key[SDL_SCANCODE_RSHIFT] ? 4 : 1);
+    float side = replay_key_down(SDL_SCANCODE_D) - replay_key_down(SDL_SCANCODE_A);
+    float forward = replay_key_down(SDL_SCANCODE_W) - replay_key_down(SDL_SCANCODE_S);
+    float up = replay_key_down(SDL_SCANCODE_E) - replay_key_down(SDL_SCANCODE_Q);
+    float speed = dt * (replay_key_down(SDL_SCANCODE_LSHIFT) ? 4 : 1);
     if (c->mode < RP_ORBIT) {
         c->zoom = SDL_clamp(c->zoom * expf(.15f*zoom + up*speed), 1.f, 8.f);
         float edge = .5f - .5f/c->zoom;
@@ -73,7 +73,7 @@ void replay_camera_move(ReplayCamera *c, const Replay *r, float dt, float dx, fl
     c->yaw += dx*3*sensitivity/c->zoom;
     c->pitch += dy*2*sensitivity*(port_mouselook_invert ? -1 : 1)/c->zoom;
     c->roll += up*dt*1.1f;
-    c->zoom = SDL_clamp(c->zoom*expf(dt*(key[SDL_SCANCODE_Z]-key[SDL_SCANCODE_C])),.75f,3.f);
+    c->zoom = SDL_clamp(c->zoom*expf(dt*(replay_key_down(SDL_SCANCODE_Z)-replay_key_down(SDL_SCANCODE_C))),.75f,3.f);
     c->pitch = SDL_clamp(c->pitch,-.87f,.87f);
     if (c->mode == RP_ORBIT) {
         c->yaw += side*speed;
@@ -82,8 +82,10 @@ void replay_camera_move(ReplayCamera *c, const Replay *r, float dt, float dx, fl
         follow(c, r);
     } else {
         c->speed = SDL_clamp(c->speed*expf(zoom*.25f),.125f,32.f);
-        float rise = (key[SDL_SCANCODE_X] || (!r && key[SDL_SCANCODE_SPACE])) -
-                     (key[SDL_SCANCODE_LCTRL] || key[SDL_SCANCODE_RCTRL]);
+        /* Retain Space as a photo shortcut unless it has been reassigned. */
+        int photo_rise = !r && replay_keys_translate(SDL_SCANCODE_SPACE)==SDL_SCANCODE_SPACE &&
+                         SDL_GetKeyboardState(NULL)[SDL_SCANCODE_SPACE];
+        float rise = (replay_key_down(SDL_SCANCODE_X) || photo_rise) - replay_key_down(SDL_SCANCODE_LCTRL);
         speed *= c->speed;
         c->x += (forward*cosf(c->pitch)*cosf(c->yaw) - side*sinf(c->yaw))*speed;
         c->y += (forward*cosf(c->pitch)*sinf(c->yaw) + side*cosf(c->yaw))*speed;
@@ -93,4 +95,3 @@ void replay_camera_move(ReplayCamera *c, const Replay *r, float dt, float dx, fl
         c->z = SDL_clamp(c->z,-100.f,150.f);
     }
 }
-

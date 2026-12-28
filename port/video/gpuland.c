@@ -198,6 +198,9 @@ typedef struct {
 } Capture;
 
 static Capture *cur;
+/* Only the separate viewer supplies a packet. Its first array is the
+ * full-size layer mask, filled in place by the drawing threads. */
+static uint16_t *reply_mask;
 static unsigned serial;
 static int last_tex = -1, last_lt = -1;
 
@@ -208,6 +211,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     size_t n = (size_t)W * H;
     if ((!port_gl && !port_gl_replay) || W <= 0 || H <= 0)
         return;
+    if (reply_mask && n > (PORT_GL_PACKET-sizeof(Capture))/sizeof *reply_mask) return;
     if (n > sh_n) {                     /* the shadow, as big as the canvas */
         free(sh_buf);
         sh_buf = malloc(n * sizeof *sh_buf);
@@ -233,7 +237,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
         }
         *slot = c;
     }
-    if (n > c->mask_n) {
+    if (!reply_mask && n > c->mask_n) {
         free(c->mask);
         c->mask = malloc(n * sizeof *c->mask);
         c->mask_n = c->mask ? n : 0;
@@ -414,17 +418,18 @@ void port_gl_shadow(int on)
 static void finish_band(void *arg, int part, int thread)
 {
     Capture *c=arg;
+    uint16_t *mask = reply_mask ? reply_mask : c->mask;
     int row=part*16;
     int end=SDL_min(row+16,c->H)*c->W;
     (void)thread;
     for (int i=row*c->W; i<end; i++) {
         uint16_t shadow=sh_buf[i];
         uint8_t pixel=c->canvas[i];
-        c->mask[i]=pixel | ((uint8_t)shadow==pixel ? shadow&0x300 : 0);
+        mask[i]=pixel | ((uint8_t)shadow==pixel ? shadow&0x300 : 0);
     }
     if (fx_used)
         for (int i=row*c->W; i<end; i++)
-            if ((fxsh_buf[i]&0x100) && (uint8_t)fxsh_buf[i]==c->canvas[i]) c->mask[i]|=0x400;
+            if ((fxsh_buf[i]&0x100) && (uint8_t)fxsh_buf[i]==c->canvas[i]) mask[i]|=0x400;
 }
 
 void port_gl_end(void)
@@ -435,7 +440,7 @@ void port_gl_end(void)
     port_gl_sh = NULL;
     port_gl_shc = NULL;
     port_gl_fxsh = NULL;
-    if (c->mask) port_parallel(finish_band,c,(c->H+15)/16);
+    if (reply_mask || c->mask) port_parallel(finish_band,c,(c->H+15)/16);
     c->serial = ++serial;
     port_gl_capturing = 0;
     cur = NULL;
@@ -567,7 +572,6 @@ static unsigned drawn_serial;
 static int filter = 1;
 static SDL_GPURenderState *mix;         /* the ground put into the picture (port_gl_state) */
 static SDL_GPUShader *mix_sh;
-static SDL_GPUTexture *mix_for;         /* ... the colour target it was made with */
 
 /* GPU rendering cannot go on with this renderer: the game draws everything again (the weather's
  * drops, the effects) */
@@ -606,7 +610,6 @@ static void forget(void)
     drawn_serial = 0;
     mix = NULL;
     mix_sh = NULL;
-    mix_for = NULL;
 }
 
 void port_gl_shutdown(void)
@@ -949,6 +952,14 @@ static int targets(int W, int H)
     SDL_PropertiesID p;
     if (shown && tw == W && th == H)
         return 1;
+    /* All four sampler bindings belong to this set of targets. A new
+     * allocation may reuse the colour address but replace the other layers. */
+    if (mix) {
+        SDL_FlushRenderer(g_r);
+        SDL_DestroyGPURenderState(mix);
+        mix = NULL;
+    }
+    drawn_serial = 0;
     if (shown)
         SDL_DestroyTexture(shown);
     if (color)
@@ -1573,10 +1584,6 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
     float map[4];
     if (broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex)
         return NULL;
-    if (mix && mix_for != color) {      /* a new picture size: made again with the new target */
-        SDL_DestroyGPURenderState(mix);
-        mix = NULL;
-    }
     if (!mix) {
         SDL_GPURenderStateCreateInfo ri;
         SDL_GPUTextureSamplerBinding sb[4];
@@ -1615,7 +1622,6 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
             gl_off();
             return NULL;
         }
-        mix_for = color;
     }
     map[0] = sx;
     map[1] = sy;
@@ -1638,8 +1644,9 @@ int port_gl_replay_ready(SDL_Renderer *r)
     return 1 | (fx_ready ? 2 : 0) | (port_gl_wx_on ? 4 : 0);
 }
 
-void port_gl_replay_mode(int flags)
+void port_gl_replay_mode(int flags, void *packet)
 {
+    reply_mask = packet && flags ? (uint16_t *)((uint8_t *)packet+sizeof(Capture)) : NULL;
     port_gl_replay = flags;
     port_gl_ok = flags!=0;
     fx_ready = (flags&2)!=0;
@@ -1668,11 +1675,16 @@ static int packet_arrays(Capture *c, uint8_t *buf, int send)
     else c->field=(void *)(buf+pos); \
     pos+=n; \
 } while (0)
+    size_t bytes=(size_t)c->W*c->H*sizeof *c->mask;
+    if (bytes>PORT_GL_PACKET-pos) return 0;
+    if (send) {
+        if (reply_mask!=(uint16_t *)(buf+pos)) return 0;
+    } else c->mask=(uint16_t *)(buf+pos);
+    pos+=bytes;
     ARRAY(v,c->nv*sizeof *c->v);
     ARRAY(ov,c->onv*sizeof *c->ov);
     ARRAY(tex,c->ntex*TEX_SIZE);
     ARRAY(lt,c->nlt*LT_SIZE);
-    ARRAY(mask,(size_t)c->W*c->H*sizeof *c->mask);
     ARRAY(opool,c->opool_used);
     for (int i=0; i<c->nfx; i++) {
         unsigned w=c->fx[i].w,h=c->fx[i].h;
@@ -1686,7 +1698,7 @@ static int packet_arrays(Capture *c, uint8_t *buf, int send)
 int port_gl_send(void *capture, void *buffer)
 {
     Capture *src=capture, *out=buffer;
-    if (!src || !src->mask || !packet_arrays(src,buffer,1)) return 0;
+    if (!src || !packet_arrays(src,buffer,1)) return 0;
     *out=*src;
     out->canvas=NULL;
     out->v=NULL;

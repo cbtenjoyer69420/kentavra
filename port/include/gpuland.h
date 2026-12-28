@@ -12,7 +12,7 @@ struct SDL_Texture;
 int port_frame_lock(struct SDL_Renderer *renderer, struct SDL_Texture *texture, void **pixels, int *pitch);
 void port_frame_unlock(struct SDL_Texture *texture);
 int port_gl_replay_ready(struct SDL_Renderer *renderer);
-void port_gl_replay_mode(int flags);
+void port_gl_replay_mode(int flags, void *packet);
 int port_gl_send(void *capture, void *buffer);
 void *port_gl_receive(void *buffer, int w, int h);
 extern int port_gl_replay;

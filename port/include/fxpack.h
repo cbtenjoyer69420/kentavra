@@ -35,6 +35,13 @@ FxAnim *port_fx_marks(int big);             /* its BlastMarks/1x (big 0, 64 x 64
 unsigned port_fx_gen(void);                 /* goes up with every pack loaded */
 FxAnim *port_obj_set(unsigned short res);   /* the objects pack's frames of res (pic[k].pix NULL:
                                              * the game's frame k), or NULL */
+/* Directional art for an external sprite PBA. Joint identifies the segment start.
+ * The loader owns the source pixels. effects.c prepares the current palette. */
+typedef struct { int suit, angle, member; unsigned tick; } PbaView;
+extern int port_pba_replay_player;
+int port_pba_loaded(void);
+FxPic *port_pba_part(const PbaView *view, int joint, int *mirror);
+const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror);
 int port_obj_loaded(void);                  /* resources in the loaded objects pack */
 unsigned char *port_png_indexed(const char *path, int *w, int *h);  /* an indexed PNG's colour
                                              * numbers, w * h (malloc'd), or NULL */

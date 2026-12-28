@@ -6,6 +6,7 @@
 #include "res.h"
 #include "mapedge.h"
 #include "replays.h"
+#include "projectiles.h"
 
 static const ReplayEffects *drawing;
 static uint32_t line_seed[64];
@@ -61,6 +62,9 @@ void replay_effects_save(ReplayEffects *fx)
         if (e->cls!=5 && e->cls!=6) continue;
         v->slot = e->slot;
         if (e->cls==5) {
+            /* fire_lob enters the grid. fire_ray only moves the ray's
+             * collision record and spawns independent visible effects. */
+            v->flags = e->f05 ? SHOT_IN_GRID : SHOT_TRACE;
             v->a = *(short *)(game_cls5[e->slot]+6);
             continue;
         }
@@ -263,7 +267,11 @@ int replay_effect_model(const ReplayEffects *fx, const ReplayUnit *u, void *enti
     if (!v->slot || u->type>=0x80) return 0;
     *e = (GameEntity){.active=1,.cls=u->cls,.type=u->type,.slot=v->slot};
     if (u->cls==5) {
-        if (v->slot>=0x50) return 0;
+        if (v->slot>=0x50 || u->type>=0x22 ||
+            !projectile_visible(v->flags,ord_table[u->type].ray)) {
+            e->active=0;
+            return 0;
+        }
         uchar *shot = game_cls5[v->slot];
         memset(shot,0,0x1e);
         *(short *)shot = u->id;

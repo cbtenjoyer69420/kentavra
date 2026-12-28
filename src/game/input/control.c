@@ -43,11 +43,11 @@ static inline fix fmul(fix a, fix b)
  * cx, cy: the centre of the main view, where the captured pointer aims; map: the map fills the
  * main view (M puts the 3D view, mode 8, in a side view), mouselook waits */
 int port_mouselook_take(int *turn, int *look, int cx, int cy, int map);
-extern int port_gimbal;
+#include "player_controls.h"
 
 /* Advanced controls: F turns the player toward the view while the head turns back the same
  * amount, so the view stays put (like torso alignment in MechWarrior); 0x20 angle units a tick,
- * 90 degrees in half a second.  Gimbal mode (port_gimbal) keeps doing it, as if F were held. */
+ * 90 degrees in half a second.  Old recordings can keep this held. */
 static int ml_align;
 #define ML_ALIGN_RATE 0x20
 
@@ -170,14 +170,8 @@ void CtrlApplySlots(void)
     int ml_turn, ml_look, ml_head;
     HudWidget *mw = hud_w_389DF4;
     int ml_map = hud_views[1].mode == 8 || hud_views[2].mode == 8;
-    static int gimbal_shown;
-
-    if (gimbal_shown != port_gimbal) {   /* the label (helmet.c) */
-        gimbal_shown = !gimbal_shown;
-        if (HUD_VIEW_W(1) && !(hud_helmet && (hud_35AEF0 & 1)))    /* (P105: not while hidden;
-                                                                      Tab redraws it) */
-            DIRTY(HUD_VIEW_W(1));
-    }
+    static int was_direct;
+    int direct;
     auto_target_camera();
 
     if (mw)
@@ -189,6 +183,7 @@ void CtrlApplySlots(void)
                                            map, ended it): the game's keys are off, so is the
                                            mouse's look, and with it the head's whirr */
         ml_turn = ml_look = 0;
+    direct = port_look_mode == LOOK_PLUS && !ml_map && !game_35B77C;
 #endif
 
     speed = fmul(*(fix *)(PBA_B(game_player_slot) + 0xC6), 0x20000) >> 1;
@@ -201,12 +196,23 @@ void CtrlApplySlots(void)
     game_ctl_sum.flags |= game_ctl_slots[1].flags;
     game_ctl_sum.flags |= game_ctl_slots[2].flags;
 #ifndef TN_WATCOM_ABI
-    if (!ml_head)
+    if (port_run_held)
+        speed = plus_run_speed(speed);
+    if (direct) {
+        /* TNovaPlus turns the suit before resolving movement. Transfer
+         * any head yaw once on entry so the sight stays on target. */
+        GameEntity *player = &game_entities[game_player_entity];
+        int align = !was_direct || (game_ctl_sum.flags & 3);
+        player->heading = plus_heading(player->heading, align ? (short)hud_441355 : 0, ml_turn);
+        if (align) hud_441355 = 0;
+        ml_turn = ml_align = 0;
+    } else if (!ml_head)
         ml_align = 0;
-    else if ((game_ctl_sum.flags & 3) || port_gimbal) {  /* F: align the player, keep the view */
+    else if ((game_ctl_sum.flags & 3) || port_look_mode == LOOK_LEGACY_ALIGN) {  /* F: align the player, keep the view */
         ml_align = 1;
         game_ctl_sum.flags &= ~3;
     }
+    was_direct = direct;
 #endif
     game_ctl_sum.v[0] = fmul(game_ctl_sum.v[0], speed);
     game_ctl_sum.v[1] = fmul(game_ctl_sum.v[1], speed);
@@ -335,7 +341,9 @@ void CtrlApplySlots(void)
     if (snd == -1) {                    /* mouselook: look up / down as R / V do */
         short before = hud_441357;
 
-        if (ml_look)
+        if (direct && ml_look)
+            hud_441357 = plus_pitch(before, ml_look);
+        else if (ml_look)
             mis103_2C9180(1, ml_look, &changed);
         snd = 1;                        /* the looking loop, by the mouse's rule */
         changed = ml_whirr_gate(&ml_whirr[1], (short)(hud_441357 - before));

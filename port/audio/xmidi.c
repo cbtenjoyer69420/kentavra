@@ -61,10 +61,6 @@ static Seq *seq_of(void *S)
 
 static void send(int status, int d1, int d2)
 {
-    if (xmi_capture == MUSIC_SF)
-        sf_msg(status, d1, d2);
-    else if (xmi_capture == MUSIC_FM)
-        fm_msg(status, d1, d2);
     if (xmi_output == MUSIC_FM)
         fm_msg(status, d1, d2);
     else if (xmi_output == MUSIC_GM)
@@ -253,7 +249,6 @@ static void controller(Seq *s, int ch, int cc, int v)
         remember(0xB0 | ch, cc, v);
         if (xmi_output == MUSIC_FM)
             sout(s, 0xB0 | ch, cc, v);
-        else if (xmi_capture == MUSIC_FM) fm_msg(0xB0 | ch, cc, v);
         return;
     }
     sout(s, 0xB0 | ch, cc, v);

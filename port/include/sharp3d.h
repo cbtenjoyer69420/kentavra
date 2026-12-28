@@ -217,6 +217,7 @@ void port_s3d_view_drawn(int slot);     /* the view was drawn this frame (any ki
 unsigned port_s3d_views(int slot);      /* ... how many times so far */
 void port_s3d_view_plain(int slot);     /* its widget drew with no picture made for it */
 /* after the game drew a 3D view (FfView, FfCamera); mirror: the game mirrors its rows after */
+void port_s3d_replay_map(void);
 void port_s3d_render(int slot, void *view, void *cam, int mirror);
 /* after the game drew a map (MapDisp, mapdisp_276EF8(map, b)) on the current canvas: the squad
  * map, the other side screens' maps (1 + view) and the full-screen map (0) drawn sharp too */

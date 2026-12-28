@@ -288,5 +288,3 @@ int avi_close(avi *a)
     memset(a, 0, sizeof *a);
     return ok;
 }
-
-

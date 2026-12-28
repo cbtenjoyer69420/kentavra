@@ -1,11 +1,10 @@
-TERRA NOVA: FREEFALL @VERSION@
-==========================
+KENTAVRA @VERSION@
+==================
 
-Terra Nova: Freefall runs Terra Nova: Strike Force Centauri (Looking Glass
-Technologies, 1996) natively on modern Windows, without DOSBox. It is built
-from a full decompilation of the original game, so it plays exactly like the
-DOS version, with optional improvements: Classic keeps them all off, Freefall
-turns them all on (see THE OPTIONS SCREEN).
+Kentavra builds on the Replica- fork of Terra Nova Freefall. It runs
+Terra Nova on modern Windows. The game executable is called tnfree.exe.
+Replay cameras and custom PBA rigs are in development. The viewer logs
+physics mismatches in tnfree-viewer.log.
 
 Please report anything that looks wrong (see "Reporting a problem" below).
 
@@ -22,9 +21,8 @@ WHAT YOU NEED
 
 DOWNLOADS
 ---------
-- Freefall (this zip, with the Freefall Mod Pack, the Freefall Music pack
-  and the GeneralUser GS SoundFont inside):
-    https://github.com/Cyber1on/terranova-freefall/releases
+- Kentavra builds are available through this fork's GitHub Actions.
+  The upstream graphics and music packs are optional.
 - AWE32 ROM (optional), for the game's own Sound Blaster AWE32 music: the
   file awe32.raw from the 86Box emulator's ROM collection,
     https://github.com/86Box/roms/tree/master/sound/creative
@@ -58,7 +56,7 @@ The first start is full screen (a window if full screen fails). Alt+Enter
 switches between a window and full screen (the options screen's Fullscreen
 line does too, and Freefall remembers it for the next start).
 
-The Freefall Mod Pack comes with Freefall, in the Mods folder as
+Install the optional Freefall Mod Pack in the Mods folder as
 Freefall.zip: the cockpit and the goggles painted for 16:9 for every suit,
 your suit's arms holding its weapons, new explosions and deaths, trees,
 bushes and rocks. The Freefall preset uses it; Vanilla+ and Classic show
@@ -74,10 +72,8 @@ Freefall writes only next to tnfree.exe, never into your game folder or into
 AppData:
   Saves\       the game's config and saved games
   CD\          the copy of the CD files
-  Music\       the Freefall Music pack and the GeneralUser GS SoundFont;
-               other music packs and SoundFonts (optional)
-  Mods\        the Freefall Mod Pack (Freefall.zip); other mods, each one
-               zip file (optional, see Mods\README.txt)
+  Music\       optional music packs and SoundFonts
+  Mods\        optional graphics packs and PBA kits (see Mods\README.txt)
   tnfree.ini   Freefall's settings
   tnfree.log   messages (attach it when you report a problem)
 
@@ -234,12 +230,12 @@ An option that needs another one shows grey until that one is on.
                         style's own.
 
   Display
-    Frame rate          25 fps (classic) or 60 fps instead of the game's
-                        25. The original game's shots stop hitting above
-                        about 30 frames a second; Freefall fixes that at 60
-                        fps. The cockpit's 3D screens are then drawn every
-                        frame too (the game draws them in turns, each at a
-                        third of the frame rate).
+    Frame rate          25 (classic), 60, 120 or 144 game frames a second.
+                        Higher limits keep the shot timing fix and draw
+                        the cockpit's 3D screens every frame. Game speed,
+                        controls and graphics stay the same. The actual
+                        rate depends on the scene and your hardware.
+                        Show FPS displays game and display rates separately.
     3D resolution       The 3D view and the maps drawn at 2, 4 or 6 times
                         the game's pixels; the target's label sharp, at 3/4
                         of the game's size.
@@ -274,20 +270,22 @@ An option that needs another one shows grey until that one is on.
                           means the PC has neither.
 
   Distance & Detail
-    Terrain distance    Classic (the game's), Medium or High: smooth land
-                        out to 12, 32 or 48 squares.
-    Object distance     Classic (the game's), Far or Farthest: units,
-                        vehicles and buildings drawn twice or 4 times as
-                        far as the game draws them, trees out to 48 or 96
-                        squares; enemies that can shoot follow Enemy
-                        distance.
-    Enemy distance      Classic (the game's) or Far: the enemy's
-                        soldiers, vehicles, aircraft and shots twice as far
-                        (gun turrets always the game's).
-    Fog                 Off or On: the far land fades into the sky's colour
-                        and is not drawn past 240 squares; nearer and
-                        thicker in rain and snow; in the infrared view the
-                        far land fades into the infrared's own haze colour.
+    Terrain distance    Classic, Medium or High. Smooth ground extends
+                        12, 32 or 48 squares at normal zoom.
+    Object distance     Far and Farthest extend the range for friendly
+                        units, buildings and their shots to at least 192
+                        and 384 squares at normal zoom, where terrain and
+                        weather allow. Trees and rocks reach 96 and 160
+                        squares. Classic keeps the original distances.
+    Enemy distance      Far uses the same 192-square minimum for enemy
+                        soldiers, vehicles, aircraft, gun turrets and
+                        their shots. Classic keeps the original distances.
+                        These options leave AI and weapon ranges unchanged.
+    Fog                 At normal zoom in clear weather, High terrain
+                        fades into the sky from 128 to 384 squares.
+                        Classic and Medium fade from 80 to 240. Rain and
+                        snow bring the fog closer. Infrared uses its own
+                        haze colour.
 
     Terrain smoothing   The land beyond the polygons textured like the near
                         ground (no noise or stairs), and the near ground's
@@ -434,9 +432,9 @@ An option that needs another one shows grey until that one is on.
                         with what is behind; trees, rocks, soldiers and
                         vehicles can have deaths of their own, and the
                         ground its blast marks (see Mods\README.txt).
-    Objects pack        Off (the game's) or a pack: trees, bushes and rocks
-                        drawn with the pack's pictures, coloured for each
-                        planet as the game's own (see Mods\README.txt).
+    Objects mod         Optional scenery and directional sprites for
+                        external PBA views. See Mods\README.txt
+                        for file names and suit overrides.
 
 The game's own options (Alt+O) start with two Freefall defaults: Resolution
 320 X 400 (missions open in the high detail screen with the finer HUD) and
@@ -454,24 +452,31 @@ Two fixes to the original game are always on:
 
 ADVANCED CONTROLS (mouselook)
 -----------------------------
-The aiming reticle stays at the centre of the view; the mouse moves your
-head (the game's Q/E and R/V) without changing where you walk. Left and
-right click fire and target at the reticle, as in the original.
+Plus mouselook is on at the start of every mission. The mouse turns
+the suit directly, so W follows your aim. Press X for independent head
+movement and press it again to return to Plus mouselook. Left and right
+click fire and target at the centred reticle.
 
   Mouse                look around
-  F                    Align body to headview: turn to face where you look
-  X                    Gimbal mode on/off: keep turning to face where you
-                       look, as if F were held ("GIMBAL MODE: ON" shows)
+  F                    align the suit with your head in independent look
+  X                    toggle Plus mouselook
   Middle button        free the pointer for the HUD / capture it again
-  Left Shift (hold)    free the pointer while held
+  Mouse 4 (hold)       free the pointer while held
+  Left Shift (hold)    run without leaping
+  Right Shift (hold)   original short bound
   Mouse wheel          zoom in / out
   W / S                forward / back
   Z                    forward at half speed
   A / D                strafe left / right
   Q / E                turn left / right
 
-Everything else stays on the game's own keys. Each controls style keeps its
-own key bindings; on the Key bindings page, DEFAULT KEYS brings back the defaults.
+Run raises your suit's speed factor by 45% while held. Run and Plus
+mouselook follow skw-1337's Terra Nova Plus 1.2.6. Both can be rebound.
+Existing Gimbal bindings carry over to Plus mouselook. Replays remember
+these controls, including the original turning behaviour in older files.
+
+Each controls style has its own bindings. Use DEFAULT KEYS on the Key
+bindings page to restore them.
 The pointer is also free while the map fills the view (M); there the wheel
 zooms the map, and dragging with the right button moves it, as in the
 original game.
@@ -493,7 +498,7 @@ game's own help screen; any other key or a click goes back to the mission.
 
 FREEFALL MUSIC
 --------------
-Freefall comes with the Freefall Music pack (Music\Freefall-MP3.zip): the
+The optional Freefall Music pack (Music\Freefall-MP3.zip) contains the
 game's music recorded as MP3 by Rich "Weeds" Nagel (http://www.richnagel.net),
 shared with his permission. The Freefall preset plays it; Vanilla+ and
 Classic play the game's own music, as the Music line sets it. Choose it or
@@ -558,7 +563,10 @@ COMMAND LINE AND tnfree.ini
   --mission N      New Campaign starts at mission N (see STARTING AT A
                    MISSION)
   --bench          the benchmark (see BENCHMARK)
-In tnfree.ini: smooth_fps=true, controls=advanced, mouse_sensitivity=100,
+Older settings with smooth_fps=true still select 60 fps. The new setting
+is game_fps=25, 60, 120 or 144. Use --fps N for a single run.
+
+In tnfree.ini: controls=advanced, mouse_sensitivity=100,
 mouse_invert=on, auto_target_camera=on, music_pack=<folder>,
 soundfont=<file>, screen_effects=<folder>, screen_objpack=<folder>,
 screen_trees=realistic.
@@ -570,6 +578,14 @@ Choose Replays on the main menu, press R to arm recording, then Esc and
 start a mission. In a mission, Alt+R opens the library and holds the game
 still. Press R to record from here or to stop and save. Recordings also
 save at mission end. Pick a replay with the arrow keys and press Enter.
+
+Press F2 in the library, replay or photo mode to change the keys. Stop
+video capture first. In a mission, press O and choose Key bindings.
+Tab switches between Gameplay and Replay / Photo. Click a slot or use
+the arrows and Enter. Press a key or mouse button 3, 4 or 5 to bind it.
+Esc cancels and Backspace clears a slot. Assigning a key already in use
+swaps the two bindings. Changes save immediately. Default keys resets
+the active group. The defaults for replay and photo mode follow.
 
   Space or P     Pause / resume. Cameras work while playing and paused.
   , and .        Step one frame backward or forward.
@@ -597,24 +613,43 @@ Replays start clean. Press H to show the timeline. Esc twice returns to
 the live mission held in place while you watched. A replay is read-only.
 Press Enter to prepare the replay. Esc cancels. The viewer simulates
 the mission once before playback, so you can then scrub in either
-direction. Versions 5 and 6 render cameras 1-5 at 1920x1080, using
-Freefall's GPU renderer where available. Camera 1 keeps the original
-helmet artwork and redraws the world behind it in HD. Some weather,
-cosmetics and mod effects may differ. Versions 2 and 3 lack effect
-data. Use 6/7 for the original pictures. Version 2
-files have no sound. New files include stereo game audio. Choose OPL3
-for the FM arrangements and FF.OPL instruments. OPL2, OPL3, SoundFont
-and music packs record the live mix. System MIDI recordings use Windows'
-gm.dls through FluidSynth and fall back to OPL3 if unavailable. Pause,
-scrubbing and live photo mode are silent.
+direction. Versions 5 and 6 rebuild suit movement while the map is open
+without changing the replay file. Versions 5 through 8 render cameras
+1-5 at 1920x1080 using Freefall's GPU renderer where available. Camera 1
+keeps the original helmet artwork and redraws the world behind it in HD.
+Some weather, cosmetics and mod effects may differ. Versions 2 and 3 lack
+effect data. Use 6/7 for the original pictures. Version 2 has no sound.
+
+Version 8 adds custom squad kits to version 7. Install the same art packs
+for matching visuals. Both versions compress world updates and store no
+audio samples. The engine generates game sounds and music while loading
+the replay. Playback and video export share a temporary audio cache.
+Versions 3 through 6 still use their saved audio.
+
+Choose your music setting before opening a replay. Select OPL3 for the
+FM arrangements and FF.OPL instruments. System MIDI playback in replays
+uses Windows' gm.dls through FluidSynth and falls back to OPL3. Music
+packs and local settings can change how a replay sounds. Pause, scrubbing
+and live photo mode are silent.
 
 Saves/Replays (Replays under --user) holds recordings, PNGs and clips.
 Each replay saves at about 1 GiB or 216,000 frames. Clips use H.264
-MP4 with stereo AAC when FFmpeg is available on the search path. They
-capture 1920x1080 at 60 fps with Smooth FPS or 30 fps otherwise. The
-preview can slow down during export. If FFmpeg cannot start, Freefall
-uses Motion JPEG AVI with stereo PCM and stops each clip at about
-1.89 GB or 108,000 frames.
+MP4 with stereo AAC. On 64-bit Windows, keep the bundled FFmpeg folder
+beside tnfree.exe when you unzip the game. If that program is missing,
+Freefall searches for ffmpeg on the system path.
+Freefall tests NVIDIA NVENC, AMD AMF, Intel Quick Sync and Windows
+Media Foundation hardware encoding, starting with the display GPU.
+It uses libx264 if no hardware encoder is ready when you press V.
+Clips capture 1920x1080 at 60 fps when the game limit is 60, 120 or
+144 fps. The classic 25 fps setting captures at 30 fps.
+The preview can slow down during export. If FFmpeg cannot start,
+Freefall uses Motion JPEG AVI with stereo PCM and stops each clip
+at about 1.89 GB or 108,000 frames.
+
+Check tnfree.log for the encoder used. To prefer one, set the environment
+variable FREEFALL_VIDEO_ENCODER to nvenc, amf, qsv or mf before starting
+the game. Set it to x264 for software encoding or leave it unset for
+automatic selection. This setting only affects MP4 capture.
 
 
 MISSION SELECTOR
@@ -712,8 +747,7 @@ KNOWN ISSUES
 
 REPORTING A PROBLEM
 -------------------
-Report it on GitHub (github.com/Cyber1on/terranova-freefall, the Issues
-tab) or on the TTLG forums (ttlg.com/forums), with:
+Report problems to the maintainer of this Kentavra build. Please include
 - tnfree.log (next to tnfree.exe; after a crash it names where it happened),
 - which mission, and what you did just before,
 - your options (or tnfree.ini),

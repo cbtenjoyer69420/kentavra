@@ -6,13 +6,13 @@
  * two keys, each standing for one of the game's own keys (slot 1 for W, slot 2 for the Up arrow,
  * ...), so combinations the game treats differently (Alt + arrows strafe, Alt + A does not) stay
  * as they are.  The middle mouse button, mouse buttons 4 and 5 and the wheel can be bound too, and
- * Freefall's own actions (mouselook switch, mouselook hold, gimbal mode, show FPS) are actions
+ * Freefall's own actions (pointer capture, Plus mouselook, run, show FPS) are actions
  * like the others.
  *
  * Each controls style (port_mouselook: 0 Vanilla, 1 Advanced) has its own list, order, names,
  * defaults and bindings.  Vanilla is the original game's keys; Advanced moves to S back and Z
- * slow forward, strafes with A and D and turns with Q and E, frees R V C and Left Shift (the mouse
- * looks), zooms with the wheel, and adds the mouselook actions and gimbal mode.
+ * slow forward, strafes with A and D, turns with Q and E, runs with Left Shift, zooms with
+ * the wheel and adds independent head aim and Plus mouselook.
  *
  * Bindings apply only while a mission's controls run; in the menus, the base and the briefing
  * every key is the game's own.  With no binding changed in Vanilla nothing is translated.
@@ -35,7 +35,7 @@ typedef struct {
 enum {
     A_FORWARD, A_FORWARD_SLOW, A_BACK, A_TURN_LEFT, A_TURN_RIGHT, A_STRAFE_LEFT, A_STRAFE_RIGHT,
     A_STRAFE_MOD, A_BOUND, A_JUMP, A_LOOK_UP, A_LOOK_DOWN, A_HEAD_LEFT, A_HEAD_RIGHT, A_LOOK_AHEAD,
-    A_MOUSELOOK, A_MOUSELOOK_HOLD, A_GIMBAL, A_FIRE, A_WEAPON1, A_WEAPON2, A_WEAPON3, A_WEAPON4,
+    A_MOUSELOOK, A_MOUSELOOK_HOLD, A_PLUS_LOOK, A_RUN, A_FIRE, A_WEAPON1, A_WEAPON2, A_WEAPON3, A_WEAPON4,
     A_TARGET_PREV, A_TARGET_NEXT, A_DRONE, A_HELMET, A_VIEW360, A_INFRARED, A_MAP, A_NAV,
     A_ZOOM_IN, A_ZOOM_OUT
 };
@@ -56,9 +56,10 @@ static const KeyAction actions[] = {
     { "head_left", "Head left", { SDL_SCANCODE_Q, SDL_SCANCODE_KP_4 } },
     { "head_right", "Head right", { SDL_SCANCODE_E, SDL_SCANCODE_KP_6 } },
     { "look_ahead", "Look straight ahead", { SDL_SCANCODE_F, SDL_SCANCODE_KP_5 } },
-    { "mouselook", "Mouselook", { PORT_KEY_MOUSELOOK, NONE } },
-    { "mouselook_hold", "Mouselook (hold)", { PORT_KEY_MOUSELOOK_HOLD, NONE } },
-    { "gimbal", "Gimbal mode", { PORT_KEY_GIMBAL, NONE } },
+    { "mouselook", "Free pointer (toggle)", { PORT_KEY_MOUSELOOK, NONE } },
+    { "mouselook_hold", "Free pointer (hold)", { PORT_KEY_MOUSELOOK_HOLD, NONE } },
+    { "plus_look", "Plus mouselook", { PORT_KEY_PLUS_LOOK, NONE } },
+    { "run", "Run (hold)", { PORT_KEY_RUN, NONE } },
     { "fire", "Fire at target", { SDL_SCANCODE_5, NONE } },
     { "weapon1", "Weapon 1", { SDL_SCANCODE_1, NONE } },
     { "weapon2", "Weapon 2", { SDL_SCANCODE_2, NONE } },
@@ -103,8 +104,8 @@ static const signed char order_head[NSTYLE][32] = {
     { A_FORWARD, A_BACK, A_TURN_LEFT, A_TURN_RIGHT, A_FORWARD_SLOW, A_STRAFE_LEFT, A_STRAFE_RIGHT,
       A_JUMP, A_LOOK_UP, A_LOOK_DOWN, A_HEAD_LEFT, A_HEAD_RIGHT, A_LOOK_AHEAD, A_FIRE, A_WEAPON1,
       A_WEAPON2, A_WEAPON3, A_WEAPON4, A_TARGET_PREV, A_TARGET_NEXT, A_STRAFE_MOD, A_BOUND, -1 },
-    { A_MOUSELOOK, A_MOUSELOOK_HOLD, A_FORWARD, A_BACK, A_TURN_LEFT, A_TURN_RIGHT, A_FORWARD_SLOW,
-      A_STRAFE_LEFT, A_STRAFE_RIGHT, A_LOOK_AHEAD, A_GIMBAL, A_JUMP, A_LOOK_UP, A_LOOK_DOWN,
+    { A_PLUS_LOOK, A_MOUSELOOK, A_MOUSELOOK_HOLD, A_FORWARD, A_BACK, A_TURN_LEFT, A_TURN_RIGHT, A_FORWARD_SLOW,
+      A_STRAFE_LEFT, A_STRAFE_RIGHT, A_LOOK_AHEAD, A_RUN, A_JUMP, A_LOOK_UP, A_LOOK_DOWN,
       A_HEAD_LEFT, A_HEAD_RIGHT, A_FIRE, A_WEAPON1, A_WEAPON2, A_WEAPON3, A_WEAPON4,
       A_TARGET_PREV, A_TARGET_NEXT, A_STRAFE_MOD, A_BOUND, -1 },
 };
@@ -123,8 +124,9 @@ static const short adv_defaults[][3] = {
     { A_STRAFE_RIGHT, 0, SDL_SCANCODE_D },
     { A_BOUND, 0, NONE },
     { A_MOUSELOOK, 0, PORT_KEY_MOUSE_MIDDLE },
-    { A_MOUSELOOK_HOLD, 0, SDL_SCANCODE_LSHIFT },
-    { A_GIMBAL, 0, SDL_SCANCODE_X },
+    { A_MOUSELOOK_HOLD, 0, PORT_KEY_MOUSE_4 },
+    { A_RUN, 0, SDL_SCANCODE_LSHIFT },
+    { A_PLUS_LOOK, 0, SDL_SCANCODE_X },
     { A_ZOOM_IN, 1, PORT_KEY_WHEEL_UP },
     { A_ZOOM_OUT, 1, PORT_KEY_WHEEL_DOWN },
 };
@@ -141,7 +143,7 @@ static int style(void) { return port_mouselook ? 1 : 0; }
 
 static int in_style(int st, int a)
 {
-    return st == 1 || (a != A_MOUSELOOK && a != A_MOUSELOOK_HOLD && a != A_GIMBAL);
+    return st == 1 || (a != A_MOUSELOOK && a != A_MOUSELOOK_HOLD && a != A_PLUS_LOOK && a != A_RUN);
 }
 
 static void make_lists(void)
@@ -302,11 +304,137 @@ static char *split_keys(char *v)
     return p + 1;
 }
 
+/* The first default scancode identifies an action. Keep this map separate
+ * from the two mission styles so playback never changes recorded controls. */
+typedef struct { const char *name, *label; int keys[2]; } ReplayBinding;
+#define RK(id, label, key) { #id, label, { SDL_SCANCODE_##key, NONE } }
+static const ReplayBinding replay_default[] = {
+    {"pause","Play / pause",{SDL_SCANCODE_SPACE,SDL_SCANCODE_P}},
+    RK(video,"Start / stop video",V),
+    {"photo","Save screenshot",{SDL_SCANCODE_RETURN,SDL_SCANCODE_KP_ENTER}},
+    RK(hide,"Hide controls",H),
+    RK(cycle,"Cycle cameras",F),
+    RK(reset,"Reset camera",R),
+    RK(target,"Next orbit target",TAB),
+    RK(forward,"Fly forward / zoom closer",W),
+    RK(back,"Fly back / zoom out",S),
+    RK(left,"Fly / orbit left",A),
+    RK(right,"Fly / orbit right",D),
+    RK(up,"Fly up",X),
+    {"down","Fly down",{SDL_SCANCODE_LCTRL,SDL_SCANCODE_RCTRL}},
+    {"fast","Fast movement",{SDL_SCANCODE_LSHIFT,SDL_SCANCODE_RSHIFT}},
+    RK(roll_left,"Roll left",Q),
+    RK(roll_right,"Roll right",E),
+    RK(zoom_in,"Narrow lens",Z),
+    RK(zoom_out,"Widen lens",C),
+    RK(previous,"Previous frame",COMMA),
+    RK(next,"Next frame",PERIOD),
+    RK(rewind,"Back 5 seconds",LEFT),
+    RK(skip,"Forward 5 seconds",RIGHT),
+    RK(start,"Go to start",HOME),
+    RK(end,"Go to end",END),
+    {"slower","Slower playback",{SDL_SCANCODE_MINUS,SDL_SCANCODE_KP_MINUS}},
+    {"faster","Faster playback",{SDL_SCANCODE_EQUALS,SDL_SCANCODE_KP_PLUS}},
+    RK(mark_in,"Set loop start",I),
+    RK(mark_out,"Set loop end",O),
+    RK(loop,"Toggle loop",L),
+    RK(pilot,"Cockpit",1),
+    RK(clean,"Clean HD",2),
+    RK(chase,"Chase HD",3),
+    RK(orbit,"Orbit HD",4),
+    RK(free,"Free camera",5),
+    RK(classic,"Classic clean",6),
+    RK(classic_chase,"Classic chase",7)
+};
+#undef RK
+#define RP_KEYS ((int)SDL_arraysize(replay_default))
+static int replay_bound[RP_KEYS][2];
+
+int replay_keys_count(void) { return RP_KEYS; }
+const char *replay_keys_label(int i) { return replay_default[i].label; }
+int replay_keys_get(int i, int slot) { return replay_bound[i][slot]; }
+
+void replay_keys_reset(void)
+{
+    for (int i=0; i<RP_KEYS; i++)
+        memcpy(replay_bound[i],replay_default[i].keys,sizeof replay_bound[i]);
+}
+
+static int replay_allowed(int key)
+{
+    return key>=0 && key<PORT_KEY_WHEEL_UP && key!=SDL_SCANCODE_ESCAPE &&
+           key!=SDL_SCANCODE_F2 && key!=SDL_SCANCODE_PAUSE &&
+           key!=SDL_SCANCODE_BACKSPACE && key!=SDL_SCANCODE_DELETE;
+}
+
+int replay_keys_set(int i, int slot, int key)
+{
+    if (!replay_allowed(key)) return -2;
+    int swapped = -1;
+    for (int j=0; key && j<RP_KEYS; j++)
+        for (int k=0; k<2; k++)
+            if (replay_bound[j][k]==key && (j!=i || k!=slot)) {
+                replay_bound[j][k] = replay_bound[i][slot];
+                swapped = j;
+            }
+    replay_bound[i][slot] = key;
+    return swapped;
+}
+
+int replay_keys_translate(int key)
+{
+    if (key==SDL_SCANCODE_PAUSE) return SDL_SCANCODE_SPACE;
+    for (int i=0; key && i<RP_KEYS; i++)
+        if (replay_bound[i][0]==key || replay_bound[i][1]==key) return replay_default[i].keys[0];
+    return NONE;
+}
+
+int replay_key_down(int action)
+{
+    for (int i=0; i<RP_KEYS; i++) {
+        if (replay_default[i].keys[0]!=action) continue;
+        for (int k=0; k<2; k++) {
+            int key = replay_bound[i][k];
+            if (key==NONE) continue;
+            if (key<SDL_SCANCODE_COUNT) {
+                if (SDL_GetKeyboardState(NULL)[key]) return 1;
+            } else {
+                Uint32 bit = key==PORT_KEY_MOUSE_MIDDLE ? SDL_BUTTON_MMASK :
+                             key==PORT_KEY_MOUSE_4 ? SDL_BUTTON_X1MASK : SDL_BUTTON_X2MASK;
+                if (SDL_GetMouseState(NULL,NULL)&bit) return 1;
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
+const char *replay_key_name(int action)
+{
+    for (int i=0; i<RP_KEYS; i++)
+        if (replay_default[i].keys[0]==action)
+            return port_keys_name(replay_bound[i][0] ? replay_bound[i][0] : replay_bound[i][1]);
+    return "";
+}
+
 void port_keys_load(void (*get)(const char *key, char *out, int size))
 {
-    int a, st;
+    int a, st, explicit_adv[NACT] = {0};
     make_lists();
     memcpy(bound, defkey, sizeof bound);
+    replay_keys_reset();
+    for (int i=0; i<RP_KEYS; i++) {
+        char key[64], v[128] = "";
+        snprintf(key,sizeof key,"replaykey.%s",replay_default[i].name);
+        get(key,v,sizeof v);
+        if (!v[0]) continue;
+        char *other=split_keys(v);
+        int a=key_from_name(v), b=other ? key_from_name(other) : NONE;
+        if (known(v) && (!other || known(other)) && replay_allowed(a) && replay_allowed(b)) {
+            replay_bound[i][0]=a;
+            replay_bound[i][1]=b;
+        }
+    }
     for (st = 0; st < NSTYLE; st++)
         for (a = 0; a < NACT; a++) {
             char key[64], v[128] = "", *comma;
@@ -314,18 +442,35 @@ void port_keys_load(void (*get)(const char *key, char *out, int size))
                 continue;
             snprintf(key, sizeof key, "%s%s", prefix[st], actions[a].name);
             get(key, v, sizeof v);
+            if (!v[0] && a == A_PLUS_LOOK)
+                get("advkey.gimbal", v, sizeof v);   /* retain the old toggle binding */
             if (!v[0])
                 continue;
+            if (st == 1) explicit_adv[a] = 1;
             comma = split_keys(v);
             bound[st][a][0] = actions[a].game[0] == NONE ? NONE : key_from_name(v);
             if (comma && actions[a].game[1] != NONE)
                 bound[st][a][1] = key_from_name(comma);
         }
+    /* A custom binding from an older installation takes priority over a
+     * new default. In particular, Mouse 4 may already be used for fire. */
+    const int changed[] = { A_RUN, A_MOUSELOOK_HOLD, A_PLUS_LOOK };
+    for (int i=0; i<SDL_arraysize(changed); ++i) {
+        int action=changed[i], k=bound[1][action][0];
+        if (!k || explicit_adv[action]) continue;
+        for (a=0; a<NACT; ++a)
+            if (explicit_adv[a] && (bound[1][a][0]==k || bound[1][a][1]==k))
+                bound[1][action][0]=NONE;
+    }
     rebuild();
 }
 
 void port_keys_save(FILE *f)
 {
+    for (int i=0; i<RP_KEYS; i++)
+        if (memcmp(replay_bound[i],replay_default[i].keys,sizeof replay_bound[i]))
+            fprintf(f,"replaykey.%s=%s,%s\n",replay_default[i].name,
+                    port_keys_name(replay_bound[i][0]),port_keys_name(replay_bound[i][1]));
     int a, st;
     for (st = 0; st < NSTYLE; st++)
         for (a = 0; a < NACT; a++) {

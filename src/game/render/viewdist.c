@@ -105,9 +105,8 @@ uchar viewdist_2A0E14(uchar *p, long d)
 
 #ifndef TN_WATCOM_ABI
 /* "Object distance" leaves the enemy's (side 2, as the game's own enemy checks) shooters to
- * "Enemy distance": its soldiers, vehicles and aircraft and the shots they fire (class 5, owner
- * +6), 2; its armed installations (a weapon in the class 4 record, +0x33), 1, always at the
- * game's own distance; anything else 0. */
+ * "Enemy distance", including armed installations (class 4 weapon at +0x33).
+ * Projectiles use the setting of the shooter (class 5 owner at +6). */
 static int vd_enemy(GameEntity *e)
 {
     if (e->cls == 5) {
@@ -118,9 +117,7 @@ static int vd_enemy(GameEntity *e)
     }
     if (e->cls < 1 || e->cls > 4 || !e->f21 || game_brains[e->f21].f005 != 2)
         return 0;
-    if (e->cls == 4)
-        return game_cls4[e->slot][0x33] != 0;
-    return 2;
+    return e->cls != 4 || game_cls4[e->slot][0x33] != 0;
 }
 #endif
 
@@ -133,12 +130,15 @@ uchar viewdist_2A0E54(GameEntity *e)
     d = dx > dy ? dx : dy;
     f = ((ulong)ff_cam.fov_x + 0x100) >> 11;
 #ifndef TN_WATCOM_ABI
-    /* "Object distance" (port/video/screen.c): Far twice, Farthest 4 times as far in the sharp view;
-     * the enemy's by "Enemy distance": Far twice */
+    /* Give units, structures and shots a common minimum range in the picture
+     * so the short per-type distances don't hide them on open ground. Keep
+     * zero entries, longer ranges and the game's field-of-view scaling. */
     if (port_s3d_on && (port_obj_dist || port_enemy_dist)) {
-        long en = vd_enemy(e), sh = en == 2 ? port_enemy_dist : en ? 0 : port_obj_dist;
-        if (sh)
-            return d * f <= vd_dist_tab[e->cls][e->type] * 4 << sh;
+        int level = vd_enemy(e) ? port_enemy_dist : port_obj_dist;
+        long range = vd_dist_tab[e->cls][e->type];
+        if (level && range && range < 96 && e->cls >= 1 && e->cls <= 5)
+            range = 96;
+        return d * f <= (range * 4 << level);
     }
 #endif
     return d * f <= vd_dist_tab[e->cls][e->type] * 4;
@@ -306,8 +306,13 @@ void viewdist_2A13B8(TerrBin *b, uchar flag)
         GridSquare *s = &grid_squares[sq];
         short e = s->ent;
         if (s->e0 == 0 && e != SKIP_ENT && !seen(e) && viewdist_2A0E54(ENT(e))) {
-            if (vd_node_count >= VD_NODES)
+            if (vd_node_count >= VD_NODES) {
+#ifndef TN_WATCOM_ABI
+                if (port_s3d_on)
+                    return;             /* never reuse a node in another live strip */
+#endif
                 vd_node_count--;
+            }
             if (b == BIN_LAST) {
                 long col = b->col;
                 viewdist_2A10E8(b, e);
@@ -382,8 +387,13 @@ void viewdist_2A13B8(TerrBin *b, uchar flag)
 #endif
         if (!(tile_3C9E1C[id >> 3] & (1 << (id & 7)))) {
             VdNode *n;
-            if (vd_node_count >= VD_NODES)
+            if (vd_node_count >= VD_NODES) {
+#ifndef TN_WATCOM_ABI
+                if (port_s3d_on)
+                    return;
+#endif
                 vd_node_count--;
+            }
             n = &vd_nodes[vd_node_count];
             if (b->list == NULL) {
                 b->list = n;

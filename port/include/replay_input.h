@@ -3,7 +3,8 @@
 #ifndef PORT_REPLAY_INPUT_H
 #define PORT_REPLAY_INPUT_H
 #include <stdint.h>
-enum { DEMO_FAST = 1, DEMO_SMOOTH = 2, DEMO_ADVANCED = 4, DEMO_TARGET_CAM = 8 };
+#include "pba.h"
+enum { DEMO_FAST = 1, DEMO_SMOOTH = 2, DEMO_ADVANCED = 4, DEMO_TARGET_CAM = 8, DEMO_RUN = 16 };
 #define DEMO_HEADER (3+0xb4)
 #define DEMO_LIMIT (64u*1024*1024)
 typedef struct {
@@ -11,7 +12,7 @@ typedef struct {
     uint32_t seeds[12];
     int32_t turn, look, muzzle[3], aim[3];
     uint32_t mount;
-    uint8_t head, gimbal, settings, paused;
+    uint8_t head, look_mode, settings, paused;  /* 0/1 retain the old gimbal byte */
 } DemoTick;
 typedef struct {
     uint32_t bytes, steps, crc;
@@ -23,6 +24,7 @@ typedef struct {
 } DemoInfo;
 typedef struct {
     DemoInfo info;
+    PbaLoadout pba;
     uint8_t *events;
     DemoTick *ticks;
 } DemoTape;

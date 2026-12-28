@@ -338,7 +338,7 @@ void helm_2617F4(void)
 {
 #ifndef TN_WATCOM_ABI
     void port_mission_begin(void);
-    port_mission_begin();               /* gimbal mode off, the keys' hint from now (port/core/platform.c) */
+    port_mission_begin();               /* reset mission controls and start the keys hint */
 #endif
     lg_memset(air_mission_flags, 0, 0, 5);
     game_35A95C = 0;
@@ -443,16 +443,6 @@ void helm_261A00(void)
 }
 
 #ifndef TN_WATCOM_ABI
-/* Freefall: "GIMBAL MODE: ON" while gimbal mode is on (Advanced controls), in white, at the bottom
- * of the middle screen (view 1; at its top it covered the order menu's first line, P93; not while
- * the order menu's lines reach down there, as F7 in the seven-line menus).  In the goggles with
- * their screens hidden (Tab, hud_35AEF0 bit 0) it stays just there, drawn over the main view, and
- * so do the screen's map's view cone ("Map view cone") and the suit's mark and, with "Show enemies
- * without MFD", its contacts, or with "Radar without MFD" the screen's whole map as a round radar
- * (mapdisp.c port_map_hidden; not while the full map (M) fills the view: it has its own cone).  P105: that was above the weapon selector, and "hidden" was read as view 1 not drawn for
- * half a second: switching gimbal mode redraws view 1 even then, so the label and the cone went
- * away for half a second each time, and came half a second late after Tab. */
-extern int port_gimbal;
 extern int port_map_cone, port_map_enemies, port_map_radar;
 void port_map_hidden(void *view1, long x, long y);
 /* a canvas's place on the game's screen (the widgets' rectangles can differ: the goggles' middle
@@ -472,25 +462,18 @@ void port_hint_mission(void);
 int port_hint_show(void);
 static void helm_keys_hint(HudWidget *w)
 {
-    /* the lines after the first with the Advanced controls: the head turns alone there, and F is
-     * how the body follows it (owner: "it is important key"), X how it keeps following; Shift
-     * frees the pointer for the screens' buttons */
-    static char *const wide[3] = { "H: HELP   O: OPTIONS", "F: ALIGN BODY TO HEADVIEW   X: GIMBAL MODE",
-                                   "SHIFT (HOLD): FREE MOUSE CURSOR" };
-    static char *const narrow[4] = { "H: HELP   O: OPTIONS", "F: ALIGN BODY TO HEADVIEW", "X: GIMBAL MODE",
-                                     "SHIFT (HOLD): FREE MOUSE CURSOR" };
-    char *const *text = wide;
     extern int port_mouselook;
+    void port_hint_controls(char *align, char *toggle, char *run, int size);
+    char align[80], toggle[80], run[80];
+    char *text[4] = { "H: HELP   O: OPTIONS", align, toggle, run };
     grs_font *f;
-    long i, n = port_mouselook ? 3 : 1, th, y;
+    long i, n = port_mouselook ? 4 : 1, th, y;
 
     if (w != hud_w_389DF4 || !w->x1 || !port_hint_show())
         return;
     f = ResLock(0x1F7);
-    if (n == 3 && gr_font_string_width(f, wide[1]) >= w->canvas.bm.w) {     /* a narrow view: X below */
-        text = narrow;
-        n = 4;
-    }
+    if (port_mouselook)
+        port_hint_controls(align, toggle, run, sizeof align);
     th = gr_font_string_height(f, text[0]);
     y = w->canvas.bm.h / 6;
     for (i = 0; i < n; i++) {
@@ -502,56 +485,27 @@ static void helm_keys_hint(HudWidget *w)
     }
     ResUnlock(0x1F7);
 }
-static void helm_gimbal_label(HudWidget *w)
+static void helm_hidden_map(HudWidget *w)
 {
-    static char text[] = "GIMBAL MODE: ON";
-    int hidden = hud_helmet && (hud_35AEF0 & 1);
-    /* view 1; hidden, the goggles' own middle screen (helm_263BE4 picks the goggles' screens as
-     * the views only while they show: after the goggles came on with their screens hidden the
-     * views are still the cockpit's, its middle screen ten rows lower) */
-    HudWidget *v1 = hidden ? W(hud_eye.obj == game_396868 ? 61 : 48) : HUD_VIEW_W(1);
-    grs_font *f;
-    long tw, th, x, y, ox = 0, oy = 0, vx, vy, mx, my;
+    HudWidget *v1;
+    long ox, oy, vx, vy, mx, my;
 
+    if (w != hud_w_389DF4 || !hud_helmet || !(hud_35AEF0 & 1) || game_camera_38FB20 ||
+        !(port_map_cone || port_map_enemies || port_map_radar))
+        return;
+    /* With the screens hidden, HUD_VIEW_W(1) may still point at the cockpit's
+     * middle screen. Use the active goggles' own canvas for the radar. */
+    v1 = W(hud_eye.obj == game_396868 ? 61 : 48);
     if (!v1 || !v1->x1)
         return;
-    if (w == v1 && !hidden) {
-        if (!port_gimbal)
-            return;
-    } else if (w == hud_w_389DF4 && hidden) {
-        if (canvas_xy(&v1->canvas, &vx, &vy) && canvas_xy(&w->canvas, &mx, &my)) {
-            ox = vx - mx;               /* view 1's place on the main view */
-            oy = vy - my;
-        } else {
-            ox = v1->x0 - w->x0;
-            oy = v1->y0 - w->y0;
-        }
-        if ((port_map_cone || port_map_enemies || port_map_radar) && !game_camera_38FB20)   /* not over the full map */
-            port_map_hidden(v1, ox, oy);
-        if (!port_gimbal)
-            return;
-    } else
-        return;
-    f = ResLock(0x1F7);
-    tw = gr_font_string_width(f, text);
-    th = gr_font_string_height(f, text);
-    x = v1->canvas.bm.w / 2;
-    y = v1->canvas.bm.h - th - (HIRES ? 2 : 1);   /* its bottom line, below the order menu's lines */
-    if (!hidden && hud_views[1].mode == 7 && mfd_38FC87) {     /* the order menu (mfdpanel.c mfd_26E208) */
-        MfdItem *it = mfd_38FC87->items;
-        long n = 0, step = HIRES ? 0xE : 7;
-        for (; it->fn; it++)
-            n++;
-        it = mfd_38FC87->items;
-        if (2 + (n - 1) * step + th > y ||              /* its lines reach the bottom (F7) */
-            ((it == mfd_35A038 || it == mfd_35A090 || it == mfd_35A2FC) && (HIRES ? 0x5C : 0x2E) + th > y))
-            y = -1;                     /* or its status line is there: no label meanwhile */
+    if (canvas_xy(&v1->canvas, &vx, &vy) && canvas_xy(&w->canvas, &mx, &my)) {
+        ox = vx - mx;
+        oy = vy - my;
+    } else {
+        ox = v1->x0 - w->x0;
+        oy = v1->y0 - w->y0;
     }
-    if (y >= 0) {
-        grd_canvas->gc.fcolor = 0x1D;
-        GfxDrawText(0x1F7, text, ox + x - tw / 2, oy + y);
-    }
-    ResUnlock(0x1F7);
+    port_map_hidden(v1, ox, oy);
 }
 #endif
 
@@ -566,7 +520,7 @@ static void helm_widget_draw(HudWidget *w)
 #ifndef TN_WATCOM_ABI
     if (sv && port_s3d_views(sv) == seen)
         port_s3d_view_plain(sv);        /* none this time (the order menu over the map: P94) */
-    helm_gimbal_label(w);
+    helm_hidden_map(w);
     helm_keys_hint(w);
     /* widescreen: the screen's pixels there; not with the screens hidden (Tab, hud_35AEF0 bit 0),
      * where the game still draws a screen once when its mode changes (Auto target camera picking

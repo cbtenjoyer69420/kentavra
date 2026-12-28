@@ -44,12 +44,28 @@ void port_save_settings(void);                  /* main.c */
 
 /* ------------------------------------------------------------------ the hint at a mission's start */
 /* New players do not know the two keys that explain everything else, so a line on the main view
- * names them for the first seconds of a mission (helmet.c draws it, in the gimbal label's font):
+ * names them for the first seconds of a mission (helmet.c draws it, in the HUD font):
  * with Freefall's own help screen in force (not the Classic preset), until the help screen has
  * been opened once (help_seen in tnfree.ini), and not in lockstep runs or the benchmark. */
 int port_help_seen;                             /* the help screen was opened once (main.c: the ini) */
 static Uint64 hint_from;                        /* the mission started then (0: none) */
 #define HINT_MS 12000
+
+/* Display the actual bindings even when they were changed before the
+ * first mission. Keep the helmet text within its original font. */
+void port_hint_controls(char *align, char *toggle, char *run, int size)
+{
+    const char *ids[] = { "look_ahead", "plus_look", "run" };
+    const char *label[] = { "ALIGN BODY", "PLUS MOUSELOOK", "RUN (HOLD)" };
+    char *lines[] = { align, toggle, run };
+    for (int i=0; i<3; i++) {
+        int k=port_keys_bound(ids[i],-1);
+        if (k) {
+            SDL_snprintf(lines[i],size,"%s  %s",port_keys_name(k),label[i]);
+            SDL_strupr(lines[i]);
+        } else lines[i][0]=0;
+    }
+}
 
 void port_hint_mission(void)
 {
@@ -155,7 +171,7 @@ static const char *under_row =
 static const char *view_box[2] = {
     "{look_up}{look_down}|Look up/down \xC2\xB7;{head_left}{head_right}|Look left/right \xC2\xB7;"
     "{look_ahead}|Center",
-    "<X>|Mouse: look around \xC2\xB7;{gimbal}|Gimbal mode \xC2\xB7;{look_ahead}|Align body",
+    "<X>|Mouse: look around \xC2\xB7;{plus_look}|Plus mouselook \xC2\xB7;{look_ahead}|Align body",
 };
 
 typedef struct { const char *title; const char *rows[2][7]; } List;    /* rows[style] */
@@ -166,12 +182,12 @@ static const List lists[5] = {
           "{jump}|Jump jets", "{bound}|Short bound (hold)" },
         { "{forward}{back}|Forward / back", "{turn_left}{turn_right}|Turn left / right",
           "{strafe_left}{strafe_right}|Strafe left / right", "{forward_slow}|Forward at half speed",
-          "{jump}|Jump jets", "{strafe_mod}+[\xE2\x86\x90][\xE2\x86\x92]|Strafe with the arrows" } } },
+          "{jump}|Jump jets", "{run}|Run (hold)", "{bound}|Short bound (hold)" } } },
     { NULL, {
         { "{look_up}{look_down}|Look up / down", "{head_left}{head_right}|Look left / right",
           "{look_ahead}|Center view", "{zoom_in:1}{zoom_out:1}|HUD zoom" },
         { "<X>|Look around (mouselook)", "{look_ahead}|Align body to head view",
-          "{gimbal}|Gimbal mode on / off", "{mouselook}|Free the pointer / look again",
+          "{plus_look}|Plus mouselook on / off", "{mouselook}|Free the pointer / look again",
           "{mouselook_hold}|Free the pointer (hold)", "{zoom_in:2}{zoom_in:1}{zoom_out:1}|Zoom in / out" } } },
     { "FIGHT", {
         { "<L>|Fire weapon", "<R>|Lock target", "{weapon1}~{weapon4}|Weapon select", "{fire}|Use ASF",
@@ -941,7 +957,7 @@ static unsigned keys_sum(void)
 {
     static const char *const names[] = { "forward", "back", "turn_left", "turn_right", "strafe_left",
         "strafe_right", "strafe_mod", "bound", "jump", "look_up", "look_down", "head_left", "head_right",
-        "look_ahead", "mouselook", "mouselook_hold", "gimbal", "fire", "weapon1", "weapon4",
+        "look_ahead", "mouselook", "mouselook_hold", "plus_look", "run", "fire", "weapon1", "weapon4",
         "target_prev", "target_next", "drone", "helmet", "view360", "infrared", "map", "nav", "zoom_in",
         "zoom_out", "map_out", "map_in", "view_9", "view_0", "mfd", "command", "squad1", "squad2",
         "squad3", "squad_all", "objectives", "map_squad", "map_mission", "pause" };

@@ -46,6 +46,11 @@
  *  - pbasim_28ADBC writes game_391E4C back with the value it read (no effect).
  */
 #include "g3_c.h"
+#ifndef TN_WATCOM_ABI
+#include "player_controls.h"
+#include "pba.h"
+extern void port_log(const char *fmt, ...);
+#endif
 #include "g3_b.h"
 #include "g4_a.h"      /* AI callees (owners g4a/g4b/g4c1/g4c2; G4 merge) */
 #include "g6_a.h"     /* added at the G5-G8 merge */
@@ -165,6 +170,34 @@ void pbasim_289948(void)
     ResCloseFile(f);
 }
 
+#ifndef TN_WATCOM_ABI
+void port_pba_scale(uchar *p, int member)
+{
+    const PbaSpec *spec = &port_pba_active.member[member];
+    if (!spec->name[0]) return;
+    ObjMeter *energy = (ObjMeter *)(p + 0x86);
+    /* Preserve mission damage and the base suit's regeneration rate. */
+    L(p, 0xC6) = (fix)((int64_t)L(p, 0xC6) * spec->speed / 100);
+    for (int i = 0; i < 4; i++) {
+        uchar *q = p + 0x15 + i * 7;
+        for (int j = 0; j < 6; j += 2) {
+            long v = W(q, j);
+            if (v > 0) {
+                v = (v * spec->armor + 50) / 100;
+                W(q, j) = (short)(v > 32767 ? 32767 : v ? v : 1);
+            }
+        }
+    }
+    energy->cur = (fix)((int64_t)energy->cur * spec->energy / 100);
+    energy->max = (fix)((int64_t)energy->max * spec->energy / 100);
+    energy->f08 = (fix)((int64_t)energy->f08 * spec->energy / 100);
+    port_log("PBA slot %d: %s (base %u, model %u, %u arms, %u legs, speed %ld, armor %d, energy %ld, weapons %u/%u/%u/%u, equipment %u)\n",
+             member, spec->name, spec->base, pba_model(spec), pba_arms(spec), pba_legs(spec),
+             L(p, 0xC6) >> 16, W(p, 0x17),
+             (long)(energy->max >> 16), p[0x45], p[0x54], p[0x63], p[0x72], spec->equipment);
+}
+#endif
+
 void pbasim_289A64(long kind, long f21, uchar *tmpl)
 {
     GameEntity *e;
@@ -186,6 +219,9 @@ void pbasim_289A64(long kind, long f21, uchar *tmpl)
     fire_next_time = 0;
     damage_27E0B4();
     pbasim_289948();
+#ifndef TN_WATCOM_ABI
+    port_pba_scale(PBA_REC(game_player_slot), 0);
+#endif
     objtype_2933FC(game_player_entity, 0x8000);
 }
 
@@ -615,7 +651,14 @@ void pbasim_28AB74(uchar *p6, long dir)
 static fix speed_limit(uchar *p6)
 {
     fix s = pbasim_28ACD4(L(p6, 0xC4));
-    fix m = G3C_FIXMUL(L(p6, 0xC0), s);
+    fix factor = L(p6, 0xC0);
+#ifndef TN_WATCOM_ABI
+    /* Match the player's input factor at the damage-adjusted speed cap.
+     * The same cap limits diagonal movement. AI suits keep their pace. */
+    if (port_run_held && p6 == PBA_REC(game_player_slot) + 6)
+        factor = plus_run_speed(factor);
+#endif
+    fix m = G3C_FIXMUL(factor, s);
     return G3C_FIXMUL(m, 0x20000);
 }
 

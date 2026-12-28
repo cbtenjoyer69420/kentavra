@@ -21,7 +21,7 @@ in the Mods folder) or a preset: they stay here.
 The full list of tracks, their names and lengths is in MUSIC-PACKS.md in the
 Freefall source (docs/modding/MUSIC-PACKS.md).
 
-Freefall-MP3.zip here is the Freefall Music pack that comes with Freefall:
+Freefall-MP3.zip is the optional Freefall Music pack. It contains
 the game's music recorded as MP3 by Rich "Weeds" Nagel
 (http://www.richnagel.net), shared with his permission. The Freefall preset
 plays it; choose it or Off on the Music pack line. Keep it as it is.

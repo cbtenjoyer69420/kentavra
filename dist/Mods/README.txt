@@ -1,12 +1,12 @@
 MODS
 ====
 
-Mods change only pictures: the cockpit and goggles art, the suit's arms,
-the explosions and effects, and the trees, bushes and rocks. The game
-plays the same.
+Mods can change the cockpit, goggles, first-person arms, external PBA
+sprites, explosions, effects and scenery. Custom PBA profiles can also
+change suit stats and loadouts.
 
 Each mod is one zip file, straight in this folder, as it is (no
-unzipping). Freefall comes with one, the Freefall Mod Pack:
+unzipping). One optional example is the Freefall Mod Pack.
 
   Mods\Freefall.zip
 
@@ -27,7 +27,7 @@ folders (one to four of them):
   Cockpits\    16:9 cockpit and goggles art         (COCKPITS below)
   Arms\        the suit's arms in the goggles view  (ARMS below)
   Effects\     explosions and effects               (EFFECTS below)
-  Objects\     trees, bushes and rocks              (OBJECTS below)
+  Objects\     scenery and external PBA sprites     (OBJECTS below)
   mod.txt      (optional) the mod's name, version and author (MOD.TXT)
 
 For example:
@@ -233,6 +233,35 @@ docs/modding/EFFECT-PACKS.md in the Freefall source.
 
 OBJECTS
 -------
+
+External PBA sprites
+
+Choose the mod under Options > Mods > Objects mod. The following PNGs are
+optional. Place them in the mod folder or at the same paths inside its ZIP.
+
+  Objects\PBA\body-front.png        helmet and torso down to the hips
+  Objects\PBA\upper-arm-front.png   shoulder to elbow
+  Objects\PBA\forearm-front.png     elbow to hand or weapon
+
+Paint arms for the wearer's right side. The game mirrors them for the left.
+For separate art, use left-upper-arm-front.png, right-upper-arm-front.png,
+left-forearm-front.png or right-forearm-front.png. These appear as painted.
+Draw the upper joint at the top. Use transparent RGBA PNGs up to 1024x1024.
+The palette is applied in game. Alpha below 16 is transparent. The total
+PBA image budget is 8,388,608 pixels per mod.
+
+For one suit, put a file in its model folder, numbered 0 through 10.
+Objects\PBA\2\body-front.png overrides the shared body for suit 2.
+Within each folder a side-specific arm wins over shared arm art. The
+numbered folder wins over Objects\PBA. Missing or unusable pieces fall
+back to the next choice and then to the original sprites.
+
+Use thigh, shin and foot for the legs. Replace front with front-right,
+right, back-right, back, back-left, left or front-left for other angles.
+Append -02 through -08 before .png for a loop at 10 frames per second.
+The external sprites do not replace first-person arms.
+
+Scenery
 One folder for each game resource the mod changes (1160 to 1163: the trees,
 bushes and rocks), with one picture for each object, named by the object's
 frame number plus one:

@@ -99,6 +99,10 @@ void port_gl_far(void)
         }
         if (s < 1)
             s = 1;
+        /* Rain and snow can hide entire bands. Keep each square that
+         * touches the fog radius, including the transition at a step. */
+        if (gpu_fog && b > (long)fog_e + s + 1)
+            b = (long)fog_e + s + 1;
         if (b <= a)
             continue;
         x0 = (cx - b) & ~(s - 1);
@@ -118,6 +122,8 @@ void port_gl_far(void)
                 {   /* the square's middle at its height, with room for its size: off the view
                      * (behind, or well past a side), before its corners are worked out */
                     float ex = gx + s * 0.5f - vx, ey = gy + s * 0.5f - vy;
+                    if (gpu_fog && ex * ex + ey * ey > (fog_e + s) * (fog_e + s))
+                        continue;
                     float h = (float)((short)*(ushort *)(cell + 1) >> 4);
                     float zc = ey * M[6] + ex * M[8] + h * M[7] + mz[2];
                     float xc = ey * M[0] + ex * M[2] + h * M[1] + mz[0];

@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "platform.h"
-#include "mapedge.h"
 #include "replays.h"
+#include "projectiles.h"
 
 char port_user_dir[1024];
 char mission_file_name[] = "miss3.res";
@@ -15,10 +15,8 @@ ulong game_time;
 short game_player_entity = 1;
 GameEntity game_entities[GAME_MAX_ENTITIES];
 GamePBA game_pba[GAME_MAX_PBA];
-static uchar map[PF_W * RP_SIDE * 3], vram[PORT_VRAM_KB * 1024], chase[RP_CHASE_SIZE];
-uchar *port_pf = map;
+static uchar vram[PORT_VRAM_KB * 1024];
 port_video_state port_video;
-void port_pf_sync(void) {}
 void replay_effects_save(ReplayEffects *fx)
 {
     memset(fx,0,sizeof *fx);
@@ -41,11 +39,7 @@ void replay_effects_save(ReplayEffects *fx)
     }
     fx->scorch[511][63] = game_time/40;
 }
-int port_irq_save(void) { return 0; }
-void port_irq_restore(int was) { (void)was; }
-void replay_music_capture(int on) { (void)on; }
-int port_options_open;
-int replay_menu_open(void) { return 0; }
+FILE *replay_temporary_cache(void) { return tmpfile(); }
 void port_log(const char *fmt, ...) { (void)fmt; }
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -57,8 +51,78 @@ static uint8_t pixel(int i, int x, int y)
     return x < 160 ? (x * 7 + y) : (x*y + i*13);
 }
 
+/* The game writes only V7. Build an old V4 file independently to check
+ * the legacy view, sound, corruption and seek paths. */
+static int legacy_file(const char *path)
+{
+    static ReplayFrame frame;
+    static uint8_t prev[sizeof frame.pixels], packet[2*sizeof frame];
+    ReplayIndex index[60];
+    ReplayHeader h={.magic="TNFRPL4",.mission=3,.frames=60,.duration=2360};
+    r.terrain[512][512]=48;
+    h.map_crc=SDL_crc32(0,r.terrain,sizeof r.terrain);
+    SDL_IOStream *file=SDL_IOFromFile(path,"wb");
+    CHECK(file && SDL_WriteIO(file,&h,sizeof h)==sizeof h);
+    CHECK(SDL_WriteIO(file,r.terrain,sizeof r.terrain)==sizeof r.terrain);
+    char map[16]="miss3.res";
+    CHECK(SDL_WriteIO(file,map,sizeof map)==sizeof map);
+    for (int i=0;i<60;i++) {
+        int w=width(i), height_px=height(i), size=w*height_px;
+        frame.pic=(ReplayPicture){.w=w,.h=height_px,.count=1,.player=1};
+        frame.pic.palette[4]=255;
+        frame.units[0]=(ReplayUnit){.x=i*100,.id=1,.cls=1};
+        frame.eye=(ReplayEye){.x=900-i,.pitch=-10};
+        frame.poses=1;
+        frame.pose[0]=(ReplayPose){.id=1,.count=RP_JOINTS};
+        frame.pose[0].joints[RP_JOINTS*3-1]=i;
+        for (int y=0;y<height_px;y++)
+            for (int x=0;x<w;x++) frame.pixels[y*w+x]=pixel(i,x,y);
+        if (i!=24) {
+            frame.pic.vw=w;
+            frame.pic.vh=height_px;
+            memcpy(frame.pixels+size,frame.pixels,size);
+            memset(frame.pixels+2*size,i,RP_CHASE_SIZE);
+            size=2*size+RP_CHASE_SIZE;
+        }
+        game_time=900+i*40;
+        replay_effects_save(&frame.effects);
+        memcpy(frame.pixels+size,&frame.effects,sizeof frame.effects);
+        if (!(i%RP_GROUP)) memset(prev,0,sizeof prev);
+        size_t n=sizeof frame.pic+sizeof frame.units[0];
+        memcpy(packet,&frame,n);
+        n+=replay_pack(packet+n,prev,frame.pixels,size+sizeof frame.effects);
+        memcpy(packet+n,frame.pose,sizeof frame.pose[0]);
+        n+=sizeof frame.pose[0];
+        memcpy(packet+n,&frame.poses,sizeof frame.poses);
+        n+=sizeof frame.poses;
+        memcpy(packet+n,&frame.eye,sizeof frame.eye);
+        n+=sizeof frame.eye;
+        if (i) {
+            int16_t stereo[2]={i-1,1-i};
+            for (int j=0;j<1764;j++,n+=4) memcpy(packet+n,stereo,4);
+        }
+        index[i]=(ReplayIndex){i*40,SDL_TellIO(file),SDL_crc32(0,packet,n)};
+        CHECK(SDL_WriteIO(file,packet,n)==n);
+    }
+    h.index=SDL_TellIO(file);
+    CHECK(SDL_WriteIO(file,index,sizeof index)==sizeof index);
+    CHECK(SDL_SeekIO(file,0,SDL_IO_SEEK_SET)==0 && SDL_WriteIO(file,&h,sizeof h)==sizeof h);
+    CHECK(SDL_CloseIO(file));
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(!projectile_visible(SHOT_TRACE,0) && !projectile_visible(SHOT_LEGACY,1));
+    CHECK(projectile_visible(SHOT_IN_GRID,1) && projectile_visible(SHOT_LEGACY,0));
+    CHECK(projectile_missile(10) && projectile_missile(30) && projectile_missile(32));
+    CHECK(!projectile_missile(3) && !projectile_pixels(3));
+    CHECK(projectile_pixels(8)==projectile_pixels(28) && projectile_pixels(13)==projectile_pixels(14));
+    int art[]={2,8,14,31};
+    for (int i=0;i<4;i++) {
+        CHECK(projectile_pixels(art[i]));
+        for (int j=0;j<i;j++) CHECK(memcmp(projectile_pixels(art[i]),projectile_pixels(art[j]),90));
+    }
     char folder[1100], path[1400];
     snprintf(port_user_dir,sizeof port_user_dir,"replay-test-%llu",(unsigned long long)SDL_GetTicksNS());
     replay_folder(folder,sizeof folder);
@@ -70,43 +134,8 @@ int main(void)
     port_video.start = 53;
     game_entities[1].active = 1;
     game_entities[1].cls = 1;
-    PF_CELL(512,512)[2] = 3;
-    replay_arm(1);
-    replay_capture_frame();
-    CHECK(replay_wanted() && replay_status() == RP_IDLE);
-    game_in_mission = 1;
-    for (int i = 0; i < 60; i++) {
-        int32_t joints[RP_JOINTS*3] = {0};
-        joints[RP_JOINTS*3-1] = i;
-        replay_capture_eye((ReplayEye){.x=900-i,.pitch=-10});
-        replay_capture_pose(1,joints,RP_JOINTS);
-        int16_t block[1764*2];
-        for (int j=0; j<1764; j++) { block[2*j]=i; block[2*j+1]=-i; }
-        replay_mix(block,1764);
-        game_time = 900 + i*40;
-        game_entities[1].x = i*100;
-        port_video.w = width(i);
-        port_video.h = height(i);
-        for (int y = 0; y < height(i); y++)
-            for (int x = 0; x < width(i); x++)
-                vram[53+672*y+x] = pixel(i,x,y);
-        memset(chase,i,sizeof chase);
-        if (i != 24) replay_capture_view(vram+53,width(i),height(i),672,chase);
-        replay_capture_frame();
-        CHECK(replay_status() == RP_RECORDING);
-        game_paused = 1;
-        game_time += 10;
-        replay_capture_frame();
-        game_paused = 0;
-    }
-    game_in_mission = 0;
-    replay_capture_frame();
-    CHECK(replay_status() == RP_SAVED && !replay_wanted());
-    int n;
-    char **files = SDL_GlobDirectory(folder,"*.tnr",0,&n);
-    CHECK(files && n == 1);
-    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
-    SDL_free(files);
+    snprintf(path,sizeof path,"%s/legacy.tnr",folder);
+    CHECK(legacy_file(path)==0);
     CHECK(replay_load(&r,path));
     CHECK(r.head.frames == 60 && r.head.duration == 2360 && r.terrain[512][512] == 48);
     CHECK(!replay_seek(&r,-1) && !replay_seek(&r,60));
@@ -148,46 +177,14 @@ int main(void)
     CHECK(SDL_SaveFile(path,"TNFRPL",6) && !replay_load(&r,path));
     CHECK(SDL_RemovePath(path));
 
-    /* A long initial game step before audio starts, followed by a device
-     * delivering 419 frames per 10 ms. No gaps or duplicate samples. */
-    game_in_mission = 1;
     replay_arm(1);
-    replay_capture_view(vram+53,320,200,672,chase);
     replay_capture_frame();
-    game_time += 73;
+    CHECK(replay_wanted() && replay_status()==RP_IDLE);
+    game_in_mission=1;
+    port_video.w=320;
+    port_video.h=200;
     replay_capture_frame();
-    int sent = 0;
-    for (int i=0; i<100; i++) {
-        for (int k=0; k<419; k++) {
-            audio[2*k] = 1 + (sent++ % 30000);
-            audio[2*k+1] = -audio[2*k];
-        }
-        replay_mix(audio,419);
-        /* Two display stalls outlast the device queue. */
-        game_time += (i == 25 || i == 65) ? 105 : 10;
-        replay_capture_frame();
-    }
-    replay_capture_finish();
-    files = SDL_GlobDirectory(folder,"*.tnr",0,&n);
-    CHECK(files && n == 1);
-    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
-    SDL_free(files);
-    CHECK(replay_load(&r,path));
-    int count = r.head.duration*441/10;
-    int16_t *pcm = SDL_malloc(count*4);
-    CHECK(pcm && count > 43000);
-    replay_audio(&r,0,1,pcm,count);
-    int first = 0;
-    while (first < count && !pcm[2*first]) first++;
-    CHECK(count-first > 40000);
-    for (int k=first; k<count; k++) {
-        CHECK(pcm[2*k] == 1 + (k-first)%30000);
-        CHECK(pcm[2*k+1] == -pcm[2*k]);
-    }
-    SDL_free(pcm);
-    replay_close(&r);
-    CHECK(SDL_RemovePath(path));
-
+    CHECK(replay_wanted() && replay_status()==RP_IDLE);
     /* Input replay starting mid-mission. Only the first packet contains
      * a preview. Exercise both sides of keyframe and audio boundaries. */
     static uint8_t events[DEMO_HEADER+80*14] = {0xf8,4,0xf9};
@@ -209,28 +206,39 @@ int main(void)
         steps[i].end = demo_record.info.bytes;
         steps[i].rng = i*17;
         steps[i].turn = -i;
+        steps[i].look_mode = i%3;
+        steps[i].settings = DEMO_ADVANCED | ((i&2) ? DEMO_RUN : 0);
         CHECK(demo_valid_tick(&demo_record,i));
         demo_record.info.steps++;
         if (i<20) continue;
         game_time = time;
         game_entities[1].x = i*7;
+        game_entities[18].active = i&1;
+        game_entities[299].active = 1;
+        game_entities[299].z = 99999;
         int32_t joints[RP_JOINTS*3];
         for (int j=0; j<RP_JOINTS*3; j++)
             joints[j]=i+j*0x210003u+i*j*0x600081u;
         replay_capture_eye((ReplayEye){.x=i});
         replay_capture_pose(1,joints,RP_JOINTS);
         replay_capture_world();
-        int16_t block[1764*2];
-        for (int j=0; j<1764*2; j++) block[j] = i;
-        replay_mix(block,1764);
         replay_capture_frame();
+        CHECK(replay_status()==RP_RECORDING);
+        game_paused=1;
+        game_time+=10;
+        replay_capture_frame();
+        game_paused=0;
     }
-    replay_capture_finish();
-    files = SDL_GlobDirectory(folder,"*.tnr",0,&n);
+    game_in_mission=0;
+    replay_capture_frame();
+    CHECK(replay_status()==RP_SAVED && !replay_wanted());
+    int n;
+    char **files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
     CHECK(files && n==1);
     snprintf(path,sizeof path,"%s/%s",folder,files[0]);
     SDL_free(files);
-    CHECK(replay_load(&r,path) && r.head.magic[6]=='6' && r.head.frames==60);
+    CHECK(replay_load(&r,path) && r.head.magic[6]=='7' && r.head.frames==60);
+    CHECK(!pba_any(&r.tape.pba));
     int ready;
     do {
         ready = replay_preload(&r);
@@ -240,11 +248,14 @@ int main(void)
     for (int i=0; i<60; i++) CHECK(r.packets[i]);
     CHECK(r.head.index<1000000 && r.tape.info.steps==80 && r.step==21);
     CHECK(!memcmp(events,r.tape.events,sizeof events));
+    CHECK(!memcmp(steps,r.tape.ticks,sizeof steps));
     for (int j=0; j<120; j++) {
         int i = (j*37)%60;
         CHECK(replay_seek(&r,i) && r.step==i+21);
         CHECK(r.tape.ticks[r.step-1].turn==-i-20 && r.frame.eye.x==i+20);
         CHECK(r.frame.effects.time==(i+20)*40 && r.frame.units[0].x==(i+20)*7);
+        CHECK(r.frame.pic.count==2+(i&1));
+        CHECK(r.frame.units[1+(i&1)].id==299 && r.frame.units[1+(i&1)].z==99999);
         CHECK(r.frame.poses==1 && r.frame.pose[0].count==RP_JOINTS);
         for (int k=0; k<RP_JOINTS*3; k++)
             CHECK((uint32_t)r.frame.pose[0].joints[k]==i+20+k*0x210003u+(i+20)*k*0x600081u);
@@ -253,17 +264,86 @@ int main(void)
         replay_effects_save(&expected);
         CHECK(!memcmp(&expected,&r.frame.effects,sizeof expected));
     }
+    /* No live sound enters a V7 packet. Populate the viewer's cache, then
+     * check sample-accurate seeking and rate changes across a block. */
     replay_audio(&r,2320,1,audio,100);
-    CHECK(audio[0]==78);
+    CHECK(!audio[0] && !audio[1] && r.head.duration==2360);
+    static int16_t generated[RP_SOUND_BLOCK*2];
+    unsigned total=r.head.duration*441/10;
+    CHECK(!replay_audio_append(&r,generated,1));
+    for (unsigned k=0; k<total; k+=RP_SOUND_BLOCK) {
+        unsigned n=SDL_min(RP_SOUND_BLOCK,total-k);
+        for (unsigned j=0;j<n;j++) {
+            generated[2*j]=(int16_t)(k+j);
+            generated[2*j+1]=(int16_t)(-(int)(k+j));
+        }
+        CHECK(replay_audio_append(&r,generated,n));
+    }
+    replay_audio(&r,370,2,audio,100);
+    for (int i=0;i<100;i++) CHECK(audio[i*2]==16317+2*i && audio[i*2+1]==-16317-2*i);
+    replay_audio(&r,2359,1,audio,100);
+    CHECK(audio[0]==(int16_t)(2359*441/10) && !audio[90]);
+    replay_audio(&r,0,1,audio,100);
+    CHECK(audio[2]==1 && audio[3]==-1);
     off = r.data_end;
+    uint32_t packet = r.index[27].offset;
+    replay_close(&r);
+    f = SDL_IOFromFile(path,"r+b");
+    CHECK(f && SDL_SeekIO(f,packet,SDL_IO_SEEK_SET)==packet);
+    CHECK(SDL_WriteU8(f,0xf4) && SDL_CloseIO(f));
+    CHECK(replay_load(&r,path) && !replay_seek(&r,27));
     replay_close(&r);
     events[DEMO_HEADER+9] = 0xf4;
     CHECK(!demo_valid_tick(&demo_record,0));
     events[DEMO_HEADER+9] = 0xfb;
     CHECK(!demo_valid_tick(&demo_record,0));
     f = SDL_IOFromFile(path,"r+b");
-    CHECK(f && SDL_SeekIO(f,off+DEMO_HEADER,SDL_IO_SEEK_SET)==off+DEMO_HEADER);
+    CHECK(f && SDL_SeekIO(f,off,SDL_IO_SEEK_SET)==off);
     CHECK(SDL_WriteU8(f,0xf4) && SDL_CloseIO(f) && !replay_load(&r,path));
+    CHECK(SDL_RemovePath(path));
+    /* Custom kits are part of the verified mission input, once per tape. */
+    events[DEMO_HEADER+9] = 0xf5;
+    demo_record.pba.member[0] = (PbaSpec){.name="Test Pilot",.base=2,.rig=8 | PBA_LOWER_ARMS | PBA_REAR_LEGS,.weapon={13,0,10,0},
+                                .equipment=8,.speed=82,.armor=155,.energy=140};
+    demo_record.pba.member[2] = (PbaSpec){.name="Test Ally",.weapon={5,0,7,0},.equipment=4,
+                                           .speed=135,.armor=85,.energy=110};
+    CHECK(sizeof(PbaLoadout)==296 && pba_loadout_valid(&demo_record.pba));
+    PbaSpec bad = demo_record.pba.member[0];
+    bad.weapon[1]=4;
+    CHECK(!pba_valid(&bad) && !pba_name_valid("../test"));
+    bad=demo_record.pba.member[0];
+    CHECK(pba_arms(&demo_record.pba.member[0])==4 && pba_legs(&demo_record.pba.member[0])==4);
+    CHECK(pba_model(&demo_record.pba.member[0])==8 && pba_arms(&demo_record.pba.member[2])==2);
+    bad.rig=64;
+    CHECK(!pba_valid(&bad));
+    bad.rig=11;
+    CHECK(!pba_valid(&bad));
+    replay_arm(1);
+    game_in_mission=1;
+    for (int i=0; i<2; i++) {
+        demo_record.info.steps=79+i;
+        demo_record.info.bytes=steps[78+i].end;
+        game_time=(78+i)*40;
+        replay_capture_eye((ReplayEye){.x=i});
+        replay_capture_world();
+        replay_capture_frame();
+        CHECK(replay_status()==RP_RECORDING);
+    }
+    game_in_mission=0;
+    replay_capture_frame();
+    CHECK(replay_status()==RP_SAVED);
+    files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
+    CHECK(files && n==1);
+    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
+    SDL_free(files);
+    CHECK(replay_load(&r,path) && r.head.magic[6]=='8' && replay_seek(&r,1));
+    CHECK(!memcmp(&r.tape.pba,&demo_record.pba,sizeof(PbaLoadout)));
+    off=r.head.index-sizeof(DemoInfo)-sizeof(PbaLoadout);
+    replay_close(&r);
+    /* A valid but edited profile must still fail the input checksum. */
+    f=SDL_IOFromFile(path,"r+b");
+    CHECK(f && SDL_SeekIO(f,off,SDL_IO_SEEK_SET)==off);
+    CHECK(SDL_WriteU8(f,'X') && SDL_CloseIO(f) && !replay_load(&r,path));
     CHECK(SDL_RemovePath(path) && SDL_RemovePath(folder) && SDL_RemovePath(port_user_dir));
     return 0;
 }

@@ -459,6 +459,18 @@ int port_fx_blit(const uchar *bits, long x0, long y0, long w, long h, const ucha
     return 1;
 }
 
+/* Reuse the effects palette cache for the external suit's PNGs. */
+const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror)
+{
+    FxPic *p = port_pba_part(view, joint, mirror);
+    ulong key;
+    if (!p || !(key = pal_key()))
+        return NULL;
+    if (p->pal != key)
+        pic_convert(p, key);
+    return p;
+}
+
 /* ------------------------------------------------------------------ for burn.c */
 
 /* the loaded effects pack's picture k (0 .. *n - 1) of res in the palette's colours, or NULL */

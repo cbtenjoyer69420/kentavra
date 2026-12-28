@@ -28,6 +28,11 @@
 #include "3d_a.h"
 #include "3d_b.h"
 #include "3d_c.h"
+#ifndef TN_WATCOM_ABI
+#include "fxpack.h"
+#include "pba_pose.h"
+#include "game.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 long skel_cb_a[32];
@@ -220,8 +225,49 @@ static void draw_bm(grs_bitmap *bm, grs_vertex **vp)
     WATCOM_CALL(grd_canvas_table[55 + 2 * bm->type], (long)bm, 4, (long)vp);
 }
 
+#ifndef TN_WATCOM_ABI
+/* Quantize the camera direction around the pelvis once per skeleton.
+ * BipedComputePose stores (sin heading, -cos heading, 0) in up[0],
+ * mapped here to (y, -z, x). Limb swings retain the body's facing. */
+static const PbaView *pba_view(const Skel *sk, PbaView *v)
+{
+    if (!port_s3d_on || (!port_pba_loaded() && !pba_any(&port_pba_active)) ||
+        sk->type != 2 || sk->nseg != PBA_SEGMENTS || sk->njoint != PBA_JOINTS ||
+        !sk->n3 || sk->seg[5].j0 != 9 || sk->seg[5].j1 != 8)
+        return NULL;
+    long id = (long)(sk->seg[5].ref >> 16) - (0x320 + 5);
+    if (id < 0 || id >= 11 * 7 || id % 7)
+        return NULL;
+    double x = (double)_view_position.z - sk->joint[8].z;
+    double y = (double)_view_position.x - sk->joint[8].x;
+    double c = -(double)sk->up[0].x, s = sk->up[0].z;
+    double ahead = x * c + y * s, side = y * c - x * s;
+    double a = ahead < 0 ? -ahead : ahead, b = side < 0 ? -side : side;
+    if (a == 0 && b == 0) ahead = 1;
+    int angle = b <= a * 0.41421356237 ? (ahead > 0 ? 0 : 4) :
+                a <= b * 0.41421356237 ? 2 : ahead > 0 ? 1 : 3;
+    v->suit = id / 7;
+    v->angle = side < 0 ? (8 - angle) & 7 : angle;
+    v->tick = game_time / 100;
+    v->member = -1;
+    for (int i = 0; i < PBA_MEMBERS; i++) {
+        int id = !i && port_pba_replay_player >= 0 ? port_pba_replay_player : port_pba_entity[i];
+        if (id <= 0 || id >= GAME_MAX_ENTITIES) continue;
+        int slot = game_entities[id].slot;
+        if ((unsigned)slot < GAME_MAX_PBA && (const uchar *)sk == (const uchar *)&game_pba[slot] + 0xEB) {
+            v->member = i;
+            break;
+        }
+    }
+    return v;
+}
+
+static void draw_segment(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
+                         g3s_point *pa, g3s_point *pb, const PbaView *view, int art_joint)
+#else
 void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
                  g3s_point *pa, g3s_point *pb)
+#endif
 {
     grs_vertex v[4];
     grs_vertex *vp[4];
@@ -232,9 +278,15 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
     long q, t, k, old_ft;
     fix scale, dot, dx, dy, c0, c4, c8, cbc, dist, kk, A, r_ebx, r_esi, r_edi, r_ecx, W, H;
     uchar sym, flip;
+#ifndef TN_WATCOM_ABI
+    grs_bitmap custom;
+#endif
 
     if (s->flags & 0x10)
         return;
+#ifndef TN_WATCOM_ABI
+    if (pa->z <= 0 || pb->z <= 0) return;
+#endif
     q = pa->x / pa->z;
     if (q < 0) q = -q;
     if (q > 1) return;
@@ -312,6 +364,19 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
     v[2].y = pb->sy + c8 + r_ebx;
     v[3].x = pb->sx + cbc - r_ecx;
     v[3].y = pb->sy + c8 - r_esi;
+#ifndef TN_WATCOM_ABI
+    /* Keep the original quad, joint anchors and depth order. Only replace
+     * the texture and its UV range, never the locked model's bitmap. */
+    if (view) {
+        int mirror = 0;
+        const FxPic *pic = port_pba_sprite(view, art_joint, &mirror);
+        if (pic) {
+            gr_init_bitmap(&custom, pic->pix, BMT_FLAT8, BMF_TRANS, (short)pic->w, (short)pic->h);
+            bm = &custom;
+            flip = (uchar)mirror;
+        }
+    }
+#endif
     v[0].v = 0;
     v[1].v = 0;
     H = (fix)((ulong)(long)bm->h << 16) - 1;
@@ -359,6 +424,14 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
     }
     set_fill(old_ft);
 }
+
+#ifndef TN_WATCOM_ABI
+void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
+                 g3s_point *pa, g3s_point *pb)
+{
+    draw_segment(s, a, b, up, pa, pb, NULL, s->j0);
+}
+#endif
 
 /* ------------------------------------------------------------------ 3D sub-objects */
 
@@ -412,13 +485,25 @@ void skel_2F74A4(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up)
 
 void skel_2F74F0(Skel *sk, long mode)
 {
+#ifndef TN_WATCOM_ABI
+    PbaView facing;
+    const PbaView *view = pba_view(sk, &facing);
+    PbaPose pose;
+    if (view && view->member >= 0 && port_pba_pose(&pose, sk, &port_pba_active.member[view->member]))
+        sk = &pose.sk;
+#endif
     g3s_phandle *pts = temp_malloc(sk->njoint * 4);
     uchar *order = temp_malloc(sk->nseg);
     g3s_vector d00, d0c, d18, d24, d30, d3c;
     g3s_phandle pt = 0;
     long i, k;
 
-    g3_alloc_list(sk->njoint, pts);
+    /* g3_transform_list allocates its own points. Preserve the original
+     * allocation sequence for ordinary skeletons. */
+#ifndef TN_WATCOM_ABI
+    if (sk != &pose.sk)
+#endif
+        g3_alloc_list(sk->njoint, pts);
     g3_transform_list(sk->njoint, pts, sk->joint);
 #ifndef TN_WATCOM_ABI
     for (i = 0; i < sk->njoint; i++)
@@ -480,6 +565,12 @@ void skel_2F74F0(Skel *sk, long mode)
             up = &sk->up[s->up];
             pa = pts[s->j0];
             pb = pts[s->j1];
+#ifndef TN_WATCOM_ABI
+            if (sk == &pose.sk && k >= PBA_SEGMENTS) {
+                draw_segment(s, a, b, up, pa, pb, view, pose.art_joint[k]);
+                continue;
+            }
+#endif
             if (skel_cb_a[k] && ((pa->z > pb->z) ^ (skel_cb_flag[k] == 0))) {
                 if (pa->z > pb->z)
                     WATCOM_CALL((skel_fn)skel_cb_a[k], (long)pa, (long)a, k * 4);
@@ -505,7 +596,11 @@ void skel_2F74F0(Skel *sk, long mode)
                     skel_cb_b[k] = 0;
                 }
             }
+#ifndef TN_WATCOM_ABI
+            draw_segment(s, a, b, up, pa, pb, view, s->j0);
+#else
             skel_2F6C50(s, a, b, up, pa, pb);
+#endif
             if (skel_cb_a[k]) {
                 if (pa->z > pb->z)
                     WATCOM_CALL((skel_fn)skel_cb_a[k], (long)pb, (long)b, k * 4);

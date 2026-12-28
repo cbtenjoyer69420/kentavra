@@ -9,6 +9,9 @@
 *.elf
 *.bin
 freefall.log
+tnfree.log
+tnfree-viewer.log
+tnfree.ini
 __pycache__/
 *.pyc
 
@@ -42,6 +45,8 @@ __pycache__/
 *.tnr
 *.tnr.part
 clip-*.avi
+clip-*.mp4
+photo-*.png
 *.sav
 *.SAV
 /TNOVA/

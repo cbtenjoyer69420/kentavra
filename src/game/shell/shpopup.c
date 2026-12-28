@@ -412,6 +412,10 @@ uchar shell_2C2438(LGRect *r, long base, long n, long sel, long mask, schar *ite
         pop_frame(r, &mx, &my);
         top -= (uchar)sel * h;
         for (i = 0; i < (uchar)n; i++) {
+#ifndef TN_WATCOM_ABI
+            extern char *port_pba_popup_label(int row);
+            char *label = base == 0x5AB0110 ? port_pba_popup_label(i) : NULL;
+#endif
             en = !(mask & (1 << i));
             R.ul.x = x0;
             R.lr.x = r->lr.x;
@@ -420,7 +424,11 @@ uchar shell_2C2438(LGRect *r, long base, long n, long sel, long mask, schar *ite
             if (hover(&R, mx, my, x0)) {
                 shell_2C3060(&R, en ? 0xBF : 0x48);
                 grd_canvas->gc.fcolor = en ? 0xF2 : 0x8F;
+#ifdef TN_WATCOM_ABI
                 options_2CAAC0(&R, RefGet(items[i] + base), 0x167, &tnui_back_canvas);
+#else
+                options_2CAAC0(&R, label ? label : RefGet(items[i] + base), 0x167, &tnui_back_canvas);
+#endif
                 shell_pop_sel = R;
                 cur = (uchar)i;
                 shell_pop_cur = i;
@@ -437,7 +445,11 @@ uchar shell_2C2438(LGRect *r, long base, long n, long sel, long mask, schar *ite
                     shell_2C3060(&R, 0x48);
                     grd_canvas->gc.fcolor = en ? 0xF2 : 0x8F;
                 }
+#ifdef TN_WATCOM_ABI
                 options_2CAAC0(&R, RefGet(items[i] + base), 0x167, &tnui_back_canvas);
+#else
+                options_2CAAC0(&R, label ? label : RefGet(items[i] + base), 0x167, &tnui_back_canvas);
+#endif
             }
         }
         pop_show();

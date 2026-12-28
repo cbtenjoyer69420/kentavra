@@ -1069,6 +1069,12 @@ void haze_2B3A7C(void)
 void haze_2B3A94(short ent, long bucket)
 {
     short n;
+#ifndef TN_WATCOM_ABI
+    /* A replay camera can be outside the map. A parked object's distance
+     * can then exceed the bucket array even when its own square is valid. */
+    if ((ulong)bucket >= HZ_HEAD_SIZE / sizeof(short))
+        return;
+#endif
     ai_seen_bits[ent >> 3] |= 1 << (ent & 7);
     if (!viewdist_2A0E54(ENTP(ent)))
         return;
@@ -1124,10 +1130,9 @@ void haze_2B3BA4(long x, long y, long d)
                 haze_2B3A94(ent, k);
         }
     } else {
-        r = grid_cells[0][x];
         if (x < 0 || x >= 0x200)
             return;
-        for (; r; r = grid_cellrecs[0][r].next) {
+        for (r = grid_cells[0][x]; r; r = grid_cellrecs[0][r].next) {
             short ent = grid_cellrecs[0][r].ent;
             long k;
             if (ai_seen_bits[ent >> 3] & (1 << (ent & 7)))
@@ -1830,7 +1835,7 @@ static void hz_end(void)
 /* "Object distance" (port/video/screen.c): the objects that come with map tiles (trees, rocks ...).
  * The game collects them on the squares it walks in its near rings (walk_square, out to
  * dist[4], 20 squares) and on the polygons' strips (weather_2B1814, 12 to 48 squares with Terrain
- * detail); here also on every square of the rings past those out to 48 (Far) or 96 (Farthest)
+ * detail); here also on every square of the rings past those out to 96 (Far) or 160 (Farthest)
  * squares, a ring before the caster draws it, like the moving objects (haze_2B3BA4).  The rings
  * are counted from the viewer's own square (the caster's centre moves to the coarse grid). */
 static int hz_tiles;                    /* this drawing collects them */
@@ -1838,7 +1843,7 @@ static long hz_tat;                     /* the next ring of tile objects */
 
 static long hz_tile_end(void)
 {
-    return port_obj_dist == 1 ? 48 : port_obj_dist >= 2 ? 96 : 0;
+    return port_obj_dist == 1 ? 96 : port_obj_dist >= 2 ? 160 : 0;
 }
 
 /* the tile objects of square (x, y), when it is in the view */
@@ -1907,20 +1912,22 @@ static void hz_tile_rings(long ring, uchar pos)
     }
 }
 
-/* the fog's end (haze_2B5484): the moving objects the rings from at out to 120 squares would
- * still have collected (the rings' collection below, from the centre as it is now) */
-static void hz_fog_objects(long at, long mainc, long latc, uchar pos)
+/* The terrain centre snaps to multiples of 2, 4, 8 and 16. Moving the
+ * object scan with it repeats or skips entire rows at the band boundaries.
+ * For extended ranges use the same fixed origin as hz_tile_rings. */
+static void hz_object_rings(long at, long end, long cx, long cy, uchar pos)
 {
-    long xm = mainc - at, xp = at + mainc, yp = at + latc, ym = latc - at;
-    for (; at <= 0x78; at++) {      /* not those Object distance adds: they fade out */
+    if (port_s3d_on && (port_obj_dist || port_enemy_dist)) {
+        cx = hz_view.x >> 16;
+        cy = hz_view.y >> 16;
+        if (end > 0x200)
+            end = 0x200;
+    }
+    for (; at < end; at++) {
         if (hz_xmajor)
-            haze_2B3BA4(mainc, pos ? yp : ym, at);
+            haze_2B3BA4(cx, pos ? cy + at : cy - at, at);
         else
-            haze_2B3BA4(pos ? xp : xm, latc, at);
-        xm--;
-        xp++;
-        yp++;
-        ym--;
+            haze_2B3BA4(pos ? cx + at : cx - at, cy, at);
     }
 }
 #endif
@@ -2042,6 +2049,8 @@ void haze_2B5484(FfCamera *cam, FfView *view, void *strips)
 #ifndef TN_WATCOM_ABI
     if (port_s3d_on && (port_obj_dist || port_enemy_dist))
         hz_nheads = 0x200;              /* objects parked out to the land's end too */
+    if (hz_nheads > (long)(HZ_HEAD_SIZE / sizeof(short)))
+        hz_nheads = HZ_HEAD_SIZE / sizeof(short);
 #endif
     hz_ends[2] = mainc;
     hz_ends[3] = latc;
@@ -2067,6 +2076,10 @@ void haze_2B5484(FfCamera *cam, FfView *view, void *strips)
         hz_fine = step == 1;
         /* the objects of the rings inside the first one drawn */
         if (!hz_near && at <= HZ_OBJ_RING) {
+#ifndef TN_WATCOM_ABI
+            hz_object_rings(at, ring, mainc, latc, pos);
+            at = ring;
+#else
             long xm = mainc - at, xp = at + mainc, yp = at + latc, ym = latc - at;
             for (; at < ring; at++) {
                 if (hz_xmajor)
@@ -2078,6 +2091,7 @@ void haze_2B5484(FfCamera *cam, FfView *view, void *strips)
                 yp++;
                 ym--;
             }
+#endif
         }
 #ifndef TN_WATCOM_ABI
         if (!hz_near && hz_tiles)
@@ -2117,7 +2131,7 @@ void haze_2B5484(FfCamera *cam, FfView *view, void *strips)
         if (hz_fog && ring >= hz_fog_end) {
             /* the fog's end: past it all is the fog's colour, the sky's fill below the horizon.
              * The moving objects out to the game's 120 squares are still drawn (fogged). */
-            hz_fog_objects(at, mainc, latc, pos);
+            hz_object_rings(at, 0x78 + 1, mainc, latc, pos);
             hz_end();
             if (ff_ybuf_set)
                 ffpipe_29E234(hview_cols);

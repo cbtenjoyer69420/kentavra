@@ -10,6 +10,7 @@
 #include "cockpitpack.h"
 #include "arms.h"
 #include "keys.h"
+#include "player_controls.h"
 #include "port.h"
 #include "screen.h"
 #include "sharp3d.h"
@@ -280,6 +281,14 @@ static int pace_skip(void)
     n = pace_n;
     tick = pace_tick;
     pace_due_set = 0;
+    /* At one refresh per frame, a small overrun can otherwise show the
+     * previous frame twice and drop the next one. Give a late mission
+     * frame up to 1/8 of a refresh, leaving the rest for composition.
+     * Keep pumping events, and never wait a full refresh for a slow game. */
+    if (n == 1 && gf == shown_gf && !pace_off && !port_lockstep &&
+        !port_options_open && !replay_menu_open() && port_keys_in_mission() &&
+        refreshes_per_frame() == 1 && now < disp_phase + (uint64_t)(disp_per_us / 8))
+        return 1;
     /* (the frames coming: not the options screen's stand-still, the menus between missions) */
     if (pace_off || port_lockstep || n < 2 || disp_per_us <= 0 || now - seen_at > 100000 || port_options_open || replay_menu_open() ||
         refreshes_per_frame() != n) {
@@ -339,9 +348,53 @@ volatile int port_options_held;
  * then counts the last part step too (src/edms/ff_ftl.c; docs/BUGS.md G4) */
 int port_highfps_fix;
 
+/* Measure completed game frames separately from window refreshes. Ignore
+ * menu time and the first frame after a pause. */
+static void log_game_fps(uint64_t now, int active)
+{
+    static uint64_t start, last, work, worst, previous_boundary;
+    static unsigned frames, late;
+    static unsigned long first_game_time;
+    extern unsigned long game_time;
+    /* GameTimeFrame advances the simulation immediately AFTER this
+     * limiter. Match game_time to the previous boundary, including when
+     * the first live frame followed a long mission load. */
+    uint64_t boundary = previous_boundary;
+    previous_boundary = active ? now : 0;
+    if (!active || !boundary || now - boundary > 250000) {
+        start = 0;
+        return;
+    }
+    now = boundary;
+    if (!start) {
+        start = now;
+        first_game_time=game_time;
+        frames=late=0;
+        work=worst=0;
+    } else {
+        uint64_t elapsed=now-last;
+        frames++;
+        if (elapsed>worst) worst=elapsed;
+        if (port_frame_us>0 && elapsed>(uint64_t)port_frame_us*3/2) late++;
+        work+=port_s3d_us;
+        if (now-start>=1000000) {
+            port_log("Game FPS %.1f, 3D %.2f ms, longest %.2f ms, %u late, %lu game ms in %llu real ms\n",
+                     frames*1e6/(now-start),work/(1000.*frames),worst/1000.,late,
+                     game_time-first_game_time,(unsigned long long)((now-start)/1000));
+            start=now;
+            first_game_time=game_time;
+            frames=late=0;
+            work=worst=0;
+        }
+    }
+    last=now;
+}
+
 void port_frame_limit(void)
 {
     static uint64_t next, seen_last;
+    static unsigned remainder;
+    static int measure=-1;
     uint64_t now, seen = port_keys_mission_seen();
     int mission_frame = seen != seen_last;  /* the mission's controls ran in this frame */
 
@@ -357,6 +410,7 @@ void port_frame_limit(void)
         return;
     }
     replay_capture_frame();
+    if (measure<0) measure=SDL_getenv("FREEFALL_GAME_FPS")!=NULL;
     if (port_options_open || replay_menu_open()) {
         extern unsigned long tn_ticks, game_last_tick;
         unsigned long t = tn_ticks;
@@ -371,7 +425,10 @@ void port_frame_limit(void)
         }
         port_options_held = 0;
         game_last_tick += tn_ticks - t; /* the wait is not game time */
-        next = 0;
+        next = remainder = 0;
+        frame_n = 0;
+        frame_tick = 0;
+        if (measure) log_game_fps(port_now_us(),0);
     }
     now = port_now_us();
     if (port_frame_us > 0) {
@@ -393,8 +450,11 @@ void port_frame_limit(void)
                 long ahead = (long)(start_tick + (unsigned long)n - disp_ticks);
                 uint64_t at = disp_phase + (uint64_t)(ahead > 0 ? ahead * per : 0);
                 SDL_UnlockMutex(disp_mutex);
+                /* A long frame can already be past the safety deadline.
+                 * Never subtract a stale deadline from an unsigned clock. */
+                if (at>limit) at=limit;
                 if (ahead > 0 && ahead <= 2 * n && at > now) {
-                    port_sleep_us((at < limit ? at : limit) - now);
+                    port_sleep_us(at-now);
                     start_tick += (unsigned long)n;
                 } else {                /* late: from the refresh now */
                     SDL_LockMutex(disp_mutex);
@@ -413,11 +473,20 @@ void port_frame_limit(void)
             next = port_now_us() + (uint64_t)port_frame_us;
         } else {
             frame_n = 0;
+            /* Keep a steady phase through small overruns. After a stall
+             * restart from real time, without a burst of catch-up ticks. */
             if (now < next)
                 port_sleep_us(next - now);
-            else
+            else if (now-next > (uint64_t)port_frame_us/8)
                 next = now;
             next += (uint64_t)port_frame_us;
+            if (port_frame_us == 1000000/port_game_fps) {
+                remainder += 1000000 % port_game_fps;
+                if (remainder >= (unsigned)port_game_fps) {
+                    next++;
+                    remainder -= port_game_fps;
+                }
+            }
         }
     }
     {                                   /* the frame's time to the millisecond (timer.c, P55) */
@@ -425,6 +494,7 @@ void port_frame_limit(void)
         port_tick_sync();
         port_irq_restore(was);
     }
+    if (measure) log_game_fps(port_now_us(),mission_frame);
 }
 
 /* ------------------------------------------------------------------ video timing
@@ -594,38 +664,45 @@ static void ml_toggle(void);
 
 /* a physical key (or a bindable mouse button) goes down or up: the game gets the original key
  * it is bound to (keys.c; outside missions, or with the game's keys, the key itself) */
-static int ml_shift;                    /* Mouselook (hold) held: the pointer is free */
-int port_gimbal;                        /* gimbal mode: the body keeps turning to the view */
-static int ml_shift_mission(void);
+static int ml_pointer_held;                    /* Mouselook (hold) held: the pointer is free */
+static SDL_AtomicInt independent_look, run_down;  /* display thread -> physics */
+int port_look_mode, port_run_held;            /* sampled on the game thread */
+static int ml_pointer_mission(void);
 static void ml_update(void);
 static void ml_motion(uint64_t ns, float dx, float dy);
 
 static void phys_event(int k, int down)
 {
     unsigned c;
-    int g;
+    int g, pressed;
 
     if ((unsigned)k >= PORT_KEY_COUNT)
         return;
     if (!down && !keys_down[k])
         return;                         /* released already (options_toggled) */
-    if (down && !keys_down[k])
+    pressed = down && !keys_down[k];
+    if (pressed)
         keys_sent[k] = (short)(port_lockstep ? (k < SDL_SCANCODE_COUNT ? k : 0) : port_keys_translate(k));
     keys_down[k] = (uint8_t)down;
     g = keys_sent[k];
     if (g == PORT_KEY_MOUSELOOK) {
-        if (down)
+        if (pressed)
             ml_toggle();
         return;
     }
     if (g == PORT_KEY_MOUSELOOK_HOLD) {
-        ml_shift = down && ml_shift_mission();
+        ml_pointer_held = down && ml_pointer_mission();
         ml_update();
         return;
     }
-    if (g == PORT_KEY_GIMBAL) {
-        if (down)
-            port_gimbal = !port_gimbal;
+    if (g == PORT_KEY_PLUS_LOOK) {
+        if (pressed)
+            SDL_SetAtomicInt(&independent_look, !SDL_GetAtomicInt(&independent_look));
+        return;
+    }
+    if (g == PORT_KEY_RUN) {
+        /* A distinct action leaves the DOS Shift bitmap for Bound. */
+        SDL_SetAtomicInt(&run_down, down);
         return;
     }
     if (g == PORT_KEY_SHOW_FPS) {
@@ -3053,6 +3130,7 @@ replay_overlay:
     pace_wait();
     pt_start(PT_PRESENT);
     SDL_RenderPresent(renderer);
+    replay_after_present();
     {   /* FREEFALL_VSYNC_BLOCK=1 (testing a hidden window): the present returns when its refresh
          * begins, as a full screen's flip does, not at once */
         static int vb = -1;
@@ -3237,16 +3315,13 @@ static int sdl_buttons(SDL_MouseButtonFlags f)
 }
 
 /* ------------------------------------------------------------------ mouselook
- * Quality of life, off by default (tnfree.ini mouselook=on, --mouselook).  While the player's
+ * Advanced controls (tnfree.ini controls=advanced). While the player's
  * controls run in a mission (CtrlApplySlots calls port_mouselook_take each frame) the pointer
  * is captured: moving the mouse turns and looks up / down, and the game's own pointer, which
  * is the aiming reticle, stays at the centre of the main view, so the left and right buttons
  * fire and target there as usual.  The middle button frees the pointer for the HUD (it stays
  * where the reticle was) and captures it again.  Paused, in menus or between missions the
- * pointer is the game's.  Modes (tnfree.ini mouselook_mode): turn = the mouse turns the player;
- * head = it turns the view as Q / E do, up to 90 degrees either way, without changing where the
- * player walks, and F (look straight ahead) turns the player to face the view instead of
- * turning the head back (control.c).  (Hybrid and follow modes were tried and dropped.) */
+ * pointer is free. X switches between head aim and direct suit steering. */
 int port_mouselook;                     /* the controls style: 0 Vanilla, 1 Advanced (mouselook) */
 int port_mouselook_sens = 100;          /* percent */
 int port_mouselook_invert;              /* 1: mouse forward looks down */
@@ -3319,7 +3394,14 @@ static int SDLCALL ml_test_thread(void *arg)
     }
 }
 
-/* returns 1 in head mode (F then turns the player to face the view); map: the map fills the
+/* Advanced starts with direct steering. X opts into independent head
+ * movement until the next mission. Replays restore their own mode. */
+static int live_look_mode(void)
+{
+    return port_mouselook && !SDL_GetAtomicInt(&independent_look) ? LOOK_PLUS : LOOK_HEAD;
+}
+
+/* Returns 1 for the Advanced controls in the 3D view. Map: the map fills the
  * main view, so the pointer is free until it closes */
 int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
 {
@@ -3358,6 +3440,10 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         ml_frac_y -= *look;
         SDL_UnlockMutex(ml_mutex);
     }
+    if (!port_lockstep) {
+        port_look_mode = live_look_mode();
+        port_run_held = port_mouselook && SDL_GetAtomicInt(&run_down);
+    }
     ml_map = map;
     if (map)
         *turn = *look = 0;
@@ -3390,15 +3476,18 @@ static void ml_centre(int force)
     last_y = y;
 }
 
-/* helmet.c helm_2617F4 (game thread): a mission's HUD starts.  The mission starts with the
- * pointer captured and gimbal mode off.  (That was done whenever the mission's controls had not
- * run for a quarter of a second, so the options screen, the help screen and the game's own
- * options screen switched gimbal mode off too: owner.)  Lockstep: its g action's, lockstep.c. */
+/* Reset on mission entry. Opening a menu or freeing the pointer keeps
+ * the pilot's choice of look mode for the rest of the mission. */
 void port_hint_mission(void);           /* help.c */
 void port_mission_begin(void)
 {
-    if (!port_lockstep)
-        ml_freed = ml_shift = port_gimbal = 0;
+    if (!port_lockstep) {
+        ml_freed = ml_pointer_held = 0;
+        SDL_SetAtomicInt(&independent_look, 0);
+        SDL_SetAtomicInt(&run_down, 0);
+        port_look_mode = live_look_mode();
+        port_run_held = 0;
+    }
     port_hint_mission();
 }
 
@@ -3407,14 +3496,16 @@ static void ml_update(void)
 {
     uint64_t now = port_now_us();
     int in_mission = ml_seen_us && now - ml_seen_us < 250000;
-    int want = port_mouselook && !ml_freed && !ml_shift && in_mission &&
+    int want = port_mouselook && !ml_freed && !ml_pointer_held && in_mission &&
                (ml_test || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
 
     if (port_options_open || replay_menu_open() || ml_map || port_game_paused())
         want = 0;
     if (replay_look() && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) want = 1;
-    if (!port_mouselook)
-        port_gimbal = 0;                /* gimbal mode belongs to the Advanced controls */
+    if (!port_mouselook) {
+        SDL_SetAtomicInt(&independent_look, 0);
+        SDL_SetAtomicInt(&run_down, 0);
+    }
     if (want != ml_active) {
         ml_active = want;
         SDL_SetWindowRelativeMouseMode(window, want);
@@ -3439,7 +3530,7 @@ static void ml_update(void)
 }
 
 /* mouselook in a mission, map not open (Mouselook (hold) then frees the pointer while held) */
-static int ml_shift_mission(void)
+static int ml_pointer_mission(void)
 {
     return port_mouselook && !port_lockstep && !ml_map && ml_seen_us &&
            port_now_us() - ml_seen_us < 250000;
@@ -3472,8 +3563,10 @@ static void ml_add(uint64_t ns, float x, float y)
 
 static void ml_motion(uint64_t ns, float dx, float dy)
 {
-    float k = ML_UNITS * port_mouselook_sens / 100.0f;
-    ml_add(ns, dx * k, dy * k * (port_mouselook_invert ? -1 : 1));
+    int plus = live_look_mode() == LOOK_PLUS;
+    float scale = port_mouselook_sens / 100.0f;
+    float x = plus ? PLUS_SENS_X : ML_UNITS, y = plus ? PLUS_SENS_Y : ML_UNITS;
+    ml_add(ns, dx * (x * scale), dy * (y * scale) * (port_mouselook_invert ? -1 : 1));
 }
 
 /* lockstep runs (lockstep.c L action): a mouselook move as the mouse would give it, taken by the
@@ -3781,7 +3874,9 @@ static void handle_event(SDL_Event *e)
             wheel_notch((e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y) > 0);
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-        /* release everything held, as a DOS machine would see the keys go up */
+        /* Release keyboard and bindable mouse actions, including Run. */
+        for (int i=0; i<PORT_KEY_COUNT; ++i)
+            if (keys_down[i]) phys_event(i, 0);
         if (mouse_buttons) {
             int changed = mouse_buttons;
             mouse_buttons = 0;

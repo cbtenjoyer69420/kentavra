@@ -278,12 +278,9 @@ static int mute_gain = 4096;            /* 4096 = full */
 
 static void render(int16_t *outbuf, int frames)
 {
-    static int32_t mix[2 * 8192], music[2 * 8192];
-    static int16_t recorded[2 * 8192];
+    static int32_t mix[2 * 8192];
     int done = 0, i, k;
 
-    if (xmi_capture)
-        memset(music, 0, frames * 2 * sizeof *music);
     memset(mix, 0, sizeof(int32_t) * 2 * frames);
     while (done < frames) {
         int to_tick = (tick_frac + XMI_RATE - 1) / XMI_RATE;
@@ -303,10 +300,6 @@ static void render(int16_t *outbuf, int frames)
             fm_render(mix + 2 * done, n);
         else if (xmi_output == MUSIC_SF)
             sf_render(mix + 2 * done, n);
-        if (xmi_capture == MUSIC_SF)
-            sf_render(music + 2 * done, n);
-        else if (xmi_capture == MUSIC_FM)
-            fm_render(music + 2 * done, n);
         if (mdi_installed)
             xmi_render_packs(mix + 2 * done, n);
         done += n;
@@ -316,10 +309,6 @@ static void render(int16_t *outbuf, int frames)
     }
     for (i = 0; i < 2 * frames; i++) {
         int32_t v = mix[i];
-        if (xmi_capture) {
-            int32_t sum = v + music[i];
-            recorded[i] = SDL_clamp((int32_t)((int64_t)sum * mute_gain >> 12), -32768, 32767);
-        }
         if (mute_gain < 4096) {
             v = (int32_t)((int64_t)v * mute_gain >> 12);
         }
@@ -331,7 +320,18 @@ static void render(int16_t *outbuf, int frames)
         }
         outbuf[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
-    replay_mix(xmi_capture ? recorded : outbuf, frames);
+}
+
+/* The isolated viewer has no timer thread. Drive exactly the same mixer
+ * and XMIDI clock with sample counts derived from the replay timeline. */
+void replay_engine_mix(int16_t *dst, int frames)
+{
+    while (frames>0) {
+        int n=SDL_min(8192,frames);
+        render(dst,n);
+        frames-=n;
+        dst+=2*n;
+    }
 }
 
 /* the sound service (a Miles timer: interrupt time) */
@@ -544,8 +544,6 @@ static const char *prefix_file(const char *ext, char *host, int size)
     return miles_find_file(dos, host, size);
 }
 
-int xmi_capture;
-
 /* RESSOUND has separate FM and GM arrangements. Its startup sequence
  * also has one setup per DOS driver (SBPro2, AdLib, MPU-401, AWE32). */
 int port_music_variant(int dos_gm)
@@ -592,7 +590,11 @@ static int open_music(const char *drv)
         opl3 = 1;                       /* no SoundFont: FM, as General MIDI without a synthesizer */
     }
     if (strcmp(mode, "gm") == 0 || (is_auto && gm)) {
-        if (gm_open() == 0) {
+        /* The viewer must never play through an external MIDI device
+         * during fast-forward. Use the local GM bank or fall back to FM. */
+        if (SDL_getenv("FREEFALL_VIEWER")) {
+            if (sf_open_gm_capture()==0) return MUSIC_SF;
+        } else if (gm_open() == 0) {
             if (is_auto)
                 snprintf(port_music_mode, sizeof port_music_mode, "gm");
             return MUSIC_GM;
@@ -665,7 +667,6 @@ void port_music_reopen(void)
     }
     if (old < 0)
         return;                         /* no music driver yet: it opens as chosen */
-    replay_music_capture(0);
     close_music(old);
     now = open_music(mdi_name);
     {
@@ -681,35 +682,7 @@ void port_music_reopen(void)
         close_music(now);
         return;
     }
-    if (replay_status()==RP_RECORDING) replay_music_capture(1);
     port_log("Music: now playing %s\n", music_name(now));
-}
-
-/* OPL and SoundFont are already in the captured stereo mix. Only a
- * separate system MIDI device needs a renderer for the recording. */
-void replay_music_capture(int on)
-{
-    char host[1100];
-    LOCK;
-    if (on && !xmi_capture && xmi_output == MUSIC_GM) {
-        int capture = MUSIC_NONE;
-        if (sf_open_gm_capture() == 0)
-            capture = MUSIC_SF;
-        else if (prefix_file(".opl", host, sizeof host) && fm_open(host, 1) == 0) {
-            port_log("Recording: Windows GM bank unavailable, using OPL3 fallback\n");
-            capture = MUSIC_FM;
-        }
-        if (capture) {
-            xmi_output = capture;
-            xmi_restore();
-            xmi_output = MUSIC_GM;
-            xmi_capture = capture;
-        }
-    } else if (!on && xmi_capture) {
-        close_music(xmi_capture);
-        xmi_capture = MUSIC_NONE;
-    }
-    UNLOCK;
 }
 
 void AIL_uninstall_MDI_driver(void *mdi)
@@ -717,7 +690,6 @@ void AIL_uninstall_MDI_driver(void *mdi)
     LOCK;
     (void)mdi;
     xmi_all_off();
-    replay_music_capture(0);
     close_music(xmi_output);
     xmi_output = MUSIC_NONE;
     mdi_installed = 0;

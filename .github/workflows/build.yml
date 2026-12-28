@@ -1,7 +1,4 @@
-# Builds tnfree.exe (32-bit Windows) for every pull request and every push to main.
-# The .exe is attached to the run as an artifact ("tnfree-windows-x86") for download, and the
-# folder for testers (exe, player guide, licences, the GeneralUser GS SoundFont, the Freefall
-# Music pack) as "tnfree-<version>-windows-x86".
+# Build both the raw executable and a portable Windows archive.
 name: build
 on:
   push:
@@ -44,26 +41,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tnfree-windows-x86
-          path: build/tnfree.exe
+          path: |
+            build/tnfree.exe
+            build/FFmpeg/
       - name: Fetch GeneralUser GS
         # the SoundFont for the Music folder (not kept in git): one pinned copy, its SHA-256 checked
         timeout-minutes: 5
         run: sh tools/fetch-generaluser.sh downloads
-      - name: Fetch the Freefall Music pack and Mod Pack
-        # Freefall-MP3.zip for Music and Freefall.zip for Mods (not kept in git): this repository's
-        # releases music-mp3-1 and mod-pack-1.2, their SHA-256 checked; the build's token lets gh
-        # read them while the repo is private
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sh tools/fetch-freefall-files.sh downloads
-      - name: Package for testers
-        # the folder testers unzip: tnfree.exe, the player guide, licences, bug list, the SoundFont,
-        # the Freefall Music pack and the Freefall Mod Pack (tools/package.sh)
+      # A new fork has no upstream release assets. Graphics and music packs
+      # remain optional and can be installed separately by players.
+      - name: Package Kentavra
         run: |
           sh tools/package.sh build/tnfree.exe package downloads
           v=$(sed -n 's/^#define FREEFALL_VERSION_FULL "\(.*\)"/\1/p' build/gen/version.h | tr ' ' '-')
-          echo "PACKAGE_NAME=tnfree-$v-windows-x86" >> "$GITHUB_ENV"
+          echo "PACKAGE_NAME=kentavra-$v-windows-x86" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE_NAME }}

@@ -16,44 +16,67 @@ extern const char *port_replay_ini(void);
 extern char port_mods_dir[1024];
 
 static ReplayShot request;
-static ReplayImage result;
+static ReplayImage local_image, *result = &local_image;
 static uint32_t frame_serial;
 static SDL_AtomicInt photo_pending;
 /* The pipes also signal shutdown. On Windows, pass HD pixels through
  * shared memory and use the pipes only for the request/reply handshake.
- * A full reply must be consumed before submitting another camera. */
-typedef struct { ReplayShot shot; ReplayImage image; uint32_t scene[PORT_GL_PACKET/4]; } Exchange;
+ * The viewer fills the other slot while the window uses the current
+ * reply directly. Only one request can be outstanding at a time. */
+typedef struct { ReplayImage image; uint32_t scene[PORT_GL_PACKET/4]; } Reply;
+/* During preparation the same mapping carries mixed audio. The pipe
+ * carries a one-byte slot index until the game has copied the samples.
+ * A busy slot falls back to the pipe, as on non-Windows platforms. */
+enum { SOUND_PIPE=101, SOUND_SHARED=102, SOUND_SLOTS=8 };
+typedef struct { SDL_AtomicInt ready; int16_t pcm[RP_SOUND_BLOCK*2]; } SoundSlot;
+typedef struct {
+    ReplayShot shot;
+    unsigned slot;
+    Reply reply[2];
+    SoundSlot audio[SOUND_SLOTS];
+} Exchange;
+static Reply *front;
+static int scene_ready;
 static Exchange *shared;
 static SDL_Renderer *target;
 static int flags;
-static uint16_t layer_mask[RP_WIDTH*RP_HEIGHT];
+static const uint16_t *layer_mask;
 static uint8_t requested_palette[768];
 
 void replay_gpu_target(SDL_Renderer *r)
 {
     target = r;
     flags = port_gl_replay_ready(r);
-    if (!r) result.gpu = 0;
+    if (!r) result->gpu = 0;
 }
 
 const uint16_t *replay_gpu_mask(void) { return layer_mask; }
 
-/* Submit the scene before releasing the shared buffer for the next
- * request. Keep only the compositing keys and indexed fallback locally. */
+/* The mask and pixels belong to the same slot until the next reply. */
 static void submit_scene(void *capture)
 {
     uint32_t pal[256];
     for (int i=0; i<256; i++) {
-        const uint8_t *rgb=result.palette+3*i;
+        const uint8_t *rgb=result->palette+3*i;
         pal[i]=0xff000000u | rgb[0]<<16 | rgb[1]<<8 | rgb[2];
     }
-    result.gpu=0;
+    result->gpu=0;
     if (!target || !capture || !port_gl_render(target,capture,pal)) return;
     const uint16_t *mask=port_gl_mask(capture,0);
     if (!mask) return;
-    memcpy(layer_mask,mask,(size_t)result.width*result.height*sizeof *mask);
-    result.gpu=1;
+    layer_mask=mask;
+    result->gpu=1;
 }
+
+/* Start rendering the following frame before spending time on the GPU
+ * submission for this one. The other slot keeps both scenes independent. */
+void replay_submit_scene(void)
+{
+    if (!scene_ready) return;
+    scene_ready = 0;
+    submit_scene(port_gl_receive(front->scene,result->width,result->height));
+}
+
 #ifdef _WIN32
 static HANDLE mapping;
 static void share_frames(SDL_Environment *env)
@@ -72,7 +95,7 @@ static void share_frames(SDL_Environment *env)
 void replay_photo_poll(void)
 {
     if (SDL_CompareAndSwapAtomicInt(&photo_pending,1,2))
-        SDL_SetAtomicInt(&photo_pending,replay_native(&result,&request) ? 3 : 4);
+        SDL_SetAtomicInt(&photo_pending,replay_native(result,&request) ? 3 : 4);
 }
 
 static const char *viewer_map;
@@ -155,14 +178,15 @@ void replay_viewer_run(void)
             request = shared->shot;
         } else if (!transfer(0,&request,sizeof request)) exit(0);
         uint64_t ts=timing ? port_now_us() : 0;
-        ReplayImage *out = shared ? &shared->image : &result;
+        Reply *reply = shared ? &shared->reply[shared->slot & 1] : NULL;
+        ReplayImage *out = reply ? &reply->image : result;
         out->gpu=out->hud_w=out->hud_h=0;
         if (request.step && !replay_restore_frame(out,&request)) exit(1);
-        port_gl_replay_mode(request.gpu);
+        port_gl_replay_mode(request.gpu,reply ? reply->scene : NULL);
         if (!replay_native(out,&request)) exit(1);
         uint64_t te=timing ? port_now_us() : 0;
-        if (out->gpu && (!shared || !port_gl_send(replay_gl_capture,shared->scene))) {
-            port_gl_replay_mode(0);
+        if (out->gpu && (!reply || !port_gl_send(replay_gl_capture,reply->scene))) {
+            port_gl_replay_mode(0,NULL);
             request.gpu=0;
             if (!replay_native(out,&request)) exit(1);
         }
@@ -187,6 +211,9 @@ static SDL_Process *child;
 static size_t sent, received;
 static int pending, have_frame;
 static int progress;
+static unsigned audio_read, audio_bytes;
+static uint64_t audio_samples;
+static int16_t audio_packet[RP_SOUND_BLOCK*2];
 static ReplayImage incoming;
 
 int replay_viewer_available(void) { return child != NULL; }
@@ -204,8 +231,14 @@ void replay_viewer_end(void)
     shared = NULL;
     mapping = NULL;
 #endif
+    front = NULL;
+    scene_ready = 0;
+    result = &local_image;
+    layer_mask = NULL;
     child = NULL;
     progress = pending = have_frame = 0;
+    audio_read=audio_bytes=0;
+    audio_samples=0;
 }
 
 void replay_viewer_start(const Replay *r)
@@ -223,7 +256,7 @@ void replay_viewer_start(const Replay *r)
     SDL_strlcat(folder,"/Viewer",sizeof folder);
     if (!SDL_CreateDirectory(folder)) return;
     const char *args[] = {binary,"--game",port_game_dir,"--cd",port_cd_dir[0] ? port_cd_dir : port_game_dir,
-                          "--user",folder,"--music","off",NULL};
+                          "--user",folder,"--music",r->head.magic[6]>='7' ? port_music_mode : "off",NULL};
     SDL_Environment *env = SDL_CreateEnvironment(true);
     SDL_PropertiesID p = SDL_CreateProperties();
     if (env && p) {
@@ -255,12 +288,41 @@ void replay_viewer_start(const Replay *r)
     }
 }
 
-int replay_viewer_progress(void)
+/* Values 0..100 are progress. The verified duration gives the size of
+ * the last audio block. Never wait for a partial block on the UI thread. */
+int replay_viewer_progress(Replay *r)
 {
     if (!child) return -1;
+    SDL_IOStream *from=SDL_GetProcessOutput(child);
+    uint64_t expected=r->head.magic[6]>='7' ? (uint64_t)r->head.duration*441/10 : 0;
     while (progress<100) {
+        if (audio_bytes) {
+            size_t n=SDL_ReadIO(from,(uint8_t *)audio_packet+audio_read,audio_bytes-audio_read);
+            if (!n) break;
+            audio_read+=n;
+            if (audio_read==audio_bytes) {
+                if (!replay_audio_append(r,audio_packet,audio_bytes/4)) return -1;
+                audio_samples+=audio_bytes/4;
+                audio_bytes=audio_read=0;
+            }
+            continue;
+        }
         uint8_t value;
-        if (!SDL_ReadIO(SDL_GetProcessOutput(child),&value,1)) break;
+        if (!SDL_ReadIO(from,&value,1)) break;
+        if (value>100 && audio_samples<expected) {
+            unsigned count=SDL_min(RP_SOUND_BLOCK,expected-audio_samples);
+            if (value==SOUND_PIPE) {
+                audio_bytes=4*count;
+                continue;
+            }
+            if (!shared || value>=SOUND_SHARED+SOUND_SLOTS) return -1;
+            SoundSlot *slot=&shared->audio[value-SOUND_SHARED];
+            if (!SDL_GetAtomicInt(&slot->ready) || !replay_audio_append(r,slot->pcm,count)) return -1;
+            SDL_SetAtomicInt(&slot->ready,0);
+            audio_samples+=count;
+            continue;
+        }
+        if (value>100 || (value==100 && audio_samples!=expected)) return -1;
         progress = value;
     }
     if (SDL_WaitProcess(child,false,NULL)) {
@@ -269,6 +331,56 @@ int replay_viewer_progress(void)
         return -1;
     }
     return progress;
+}
+
+static void request_view(const Replay *r, const ReplayCamera *c, int gpu)
+{
+    request.cam = *c;
+    request.gpu=gpu;
+    memcpy(requested_palette,r->frame.pic.palette,sizeof requested_palette);
+    request.eye = r->frame.eye;
+    request.player = r->frame.pic.player;
+    request.count = r->frame.pic.count;
+    request.has_effects = r->head.magic[6]>='4';
+    request.step = r->step;
+    request.frame = r->current;
+    if (request.has_effects) request.effects = r->frame.effects;
+    request.poses = r->frame.poses;
+    memcpy(request.pose,r->frame.pose,request.poses*sizeof *request.pose);
+    memcpy(request.units,r->frame.units,request.count*sizeof *request.units);
+    if (shared) {
+        shared->slot = front == &shared->reply[0];
+        shared->shot = request;
+    }
+    sent = received = 0;
+    pending = 1;
+}
+
+/* While the window presents frame N, let the viewer work on N+1. Use a
+ * separate, non-owning decoder cursor. Scrubbing, changing camera or
+ * changing speed invalidates the prediction in replay_view. */
+void replay_prefetch(const Replay *r, int frame, const ReplayCamera *cam, float dt)
+{
+    if (!shared || !child || progress!=100 || pending || !r->tape.info.steps) return;
+    static Replay next;
+    next.head = r->head;
+    next.file = r->file;
+    next.decoder = r->decoder;
+    next.packets = r->packets;
+    next.index = r->index;
+    next.data_end = r->data_end;
+    next.tape.info.steps = r->tape.info.steps;
+    next.current = r->current;
+    next.step = r->step;
+    memcpy(&next.frame,&r->frame,offsetof(ReplayFrame,pixels));
+    if (!replay_seek(&next,frame)) return;
+    ReplayCamera predict = *cam;
+    replay_camera_move(&predict,&next,dt,0,0,0);
+    int gpu = predict.reference ? 0 : flags;
+    if (have_frame && request.frame==(uint32_t)frame && request.step==next.step &&
+        request.gpu==gpu && !memcmp(&predict,&request.cam,sizeof predict)) return;
+    request_view(&next,&predict,gpu);
+    sent = SDL_WriteIO(SDL_GetProcessInput(child),(uint8_t *)&request,1);
 }
 
 const ReplayImage *replay_view(const Replay *r, const ReplayCamera *c, int wait)
@@ -284,53 +396,45 @@ const ReplayImage *replay_view(const Replay *r, const ReplayCamera *c, int wait)
             SDL_Delay(1);
         }
         if (SDL_GetAtomicInt(&photo_pending)!=3) return NULL;
-        result.serial=++frame_serial;
-        if (result.gpu) submit_scene(replay_gl_capture);
-        return &result;
+        result->serial=++frame_serial;
+        if (result->gpu) submit_scene(replay_gl_capture);
+        return result;
     }
     if (!child || progress!=100) return NULL;
     int gpu = shared && !c->reference ? flags : 0;
     int same=request.gpu==gpu && request.step==r->step && request.frame==(uint32_t)r->current &&
              !memcmp(&request.cam,c,sizeof *c);
-    if (!pending && have_frame && same) return &result;
+    if (!pending && have_frame && same) return result;
     /* Allow at most one outstanding request. The UI stays responsive
      * during a drag. Export and screenshots always wait for the exact shot. */
     int earlier = pending && !same, queued=0;
     for (;;) {
         if (!pending) {
-            request.cam = *c;
-            request.gpu=gpu;
-            memcpy(requested_palette,r->frame.pic.palette,sizeof requested_palette);
-            request.eye = r->frame.eye;
-            request.player = r->frame.pic.player;
-            request.count = r->frame.pic.count;
-            request.has_effects = r->head.magic[6]>='4';
-            request.step = r->step;
-            request.frame = r->current;
-            if (request.has_effects) request.effects = r->frame.effects;
-            request.poses = r->frame.poses;
-            memcpy(request.pose,r->frame.pose,request.poses*sizeof *request.pose);
-            memcpy(request.units,r->frame.units,request.count*sizeof *request.units);
-            if (shared) shared->shot = request;
-            sent = received = 0;
-            pending = 1;
+            request_view(r,c,gpu);
         }
         size_t to_send = shared ? 1 : sizeof request;
         size_t to_read = shared ? 1 : sizeof incoming;
         if (sent < to_send)
             sent += SDL_WriteIO(SDL_GetProcessInput(child),(uint8_t *)&request+sent,to_send-sent);
-        if (queued && !wait) return &result;
+        if (queued && !wait) return result;
         if (sent == to_send) {
             size_t got = SDL_ReadIO(SDL_GetProcessOutput(child),(uint8_t *)&incoming+received,to_read-received);
             received += got;
             if (received == to_read) {
-                result = shared ? shared->image : incoming;
-                result.serial=++frame_serial;
-                memcpy(result.palette,requested_palette,sizeof result.palette);
-                if (result.gpu && shared) submit_scene(port_gl_receive(shared->scene,result.width,result.height));
+                if (earlier && wait) {
+                    /* Release a stale prediction without drawing it. */
+                    earlier = pending = have_frame = 0;
+                    continue;
+                }
+                front = shared ? &shared->reply[shared->slot & 1] : NULL;
+                if (front) result = &front->image;
+                else *result = incoming;
+                result->serial=++frame_serial;
+                memcpy(result->palette,requested_palette,sizeof result->palette);
+                scene_ready = result->gpu && front;
                 have_frame = 1;
                 pending = 0;
-                if (!earlier) return &result;
+                if (!earlier) return result;
                 /* Start the newest camera while the display presents this
                  * frame. Intermediate scrub positions can be discarded. */
                 earlier = 0;
@@ -344,7 +448,7 @@ const ReplayImage *replay_view(const Replay *r, const ReplayCamera *c, int wait)
             replay_viewer_end();
             return NULL;
         }
-        if (SDL_GetTicks()>=deadline) return !wait && have_frame ? &result : NULL;
+        if (SDL_GetTicks()>=deadline) return !wait && have_frame ? result : NULL;
         SDL_Delay(1);
     }
 }
@@ -359,6 +463,8 @@ typedef struct {
     int64_t offset;
     uint32_t size, step, ticks;
     uint16_t width, height, count, key;
+    int map;
+    ReplayEye eye;
     float zoom, center;
 } CachedView;
 
@@ -375,7 +481,7 @@ static union {
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
-static FILE *temporary_cache(void)
+FILE *replay_temporary_cache(void)
 {
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     DWORD n = GetTempPathW(MAX_PATH,dir);
@@ -391,13 +497,44 @@ static FILE *temporary_cache(void)
 }
 #define cache_seek _fseeki64
 #else
-#define temporary_cache tmpfile
+FILE *replay_temporary_cache(void) { return tmpfile(); }
 #define cache_seek fseeko
 #endif
 
 static FILE *overflow;
 static uint64_t stored, spilled;
-static unsigned animations;
+static unsigned animations, map_frames;
+
+/* Optional diagnostics for old files whose pose did not move with the
+ * player while the map replaced the main view. */
+static void map_motion(const ReplayFrame *frame, const ReplayPose *poses, int count, unsigned i)
+{
+    static ReplayPose last_saved, last_sample;
+    static ReplayUnit last_unit;
+    static unsigned last, moved, stale, corrected;
+    const ReplayUnit *unit = NULL;
+    const ReplayPose *saved = NULL, *sample = NULL;
+    for (int j=0; j<frame->pic.count; j++)
+        if (frame->units[j].id==frame->pic.player) unit=frame->units+j;
+    for (int j=0; j<frame->poses; j++)
+        if (frame->pose[j].id==frame->pic.player) saved=frame->pose+j;
+    for (int j=0; j<count; j++)
+        if (poses[j].id==frame->pic.player) sample=poses+j;
+    if (!unit || !saved || !sample) return;
+    int moving = i && last+1==i && last_unit.id==unit->id &&
+        (unit->x!=last_unit.x || unit->y!=last_unit.y || unit->z!=last_unit.z);
+    if (moving) {
+        moved++;
+        stale += !memcmp(saved,&last_saved,sizeof last_saved);
+        corrected += memcmp(sample,&last_sample,sizeof last_sample)!=0;
+    }
+    if (i!=last+1 || (moving && !(moved%20)))
+        port_log("Map frame %u: %u moves, %u repeated stored poses, %u updated poses\n",i,moved,stale,corrected);
+    last=i;
+    last_unit=*unit;
+    last_saved=*saved;
+    last_sample=*sample;
+}
 
 static int cache_view(Replay *r)
 {
@@ -417,8 +554,15 @@ static int cache_view(Replay *r)
     for (int y=0; y<h; y++)
         memcpy(pixels+y*w,port_video.vram+base+y*pitch,w);
     v->zoom=replay_helmet(pixels,w,h,&v->center);
-    v->count = replay_gather_gaits(&r->frame,scratch.poses);
-    animations += v->count;
+    v->count = replay_map_sample(&v->eye,scratch.poses);
+    if (v->count) {
+        v->map = 1;
+        map_frames++;
+        if (SDL_getenv("FREEFALL_RP_TIME")) map_motion(&r->frame,scratch.poses,v->count,i);
+    } else {
+        v->count = replay_gather_gaits(&r->frame,scratch.poses);
+        animations += v->count;
+    }
     unsigned prefix = v->count*sizeof(ReplayPose);
     v->size = prefix+replay_pack(scratch.data+prefix,last_pixels,pixels,bytes);
     if (stored+v->size<=384u*1024*1024) v->bytes = SDL_malloc(v->size);
@@ -428,7 +572,7 @@ static int cache_view(Replay *r)
     } else {
         /* Limit the 32-bit process's address space even on hour-long
          * recordings. The OS discards this file on close or cancellation. */
-        if (!overflow) overflow = temporary_cache();
+        if (!overflow) overflow = replay_temporary_cache();
         if (!overflow || fwrite(scratch.data,1,v->size,overflow)!=v->size) return 0;
         v->offset = spilled;
         spilled += v->size;
@@ -442,12 +586,62 @@ static void finish_gaits(unsigned frames)
 {
     for (unsigned i=0; i<frames; i++) {
         CachedView *v=views+i;
-        if (!v->count) continue;
+        if (!v->count || v->map) continue;
         uint8_t *data=read_view(v);
         if (!data) exit(1);
         replay_animate((ReplayPose *)data,v->count);
         size_t n=v->count*sizeof(ReplayPose);
         if (!v->bytes && (cache_seek(overflow,v->offset,SEEK_SET) || fwrite(data,1,n,overflow)!=n)) exit(1);
+    }
+}
+
+/* Advance the real mixer through the mission prefix even for recordings
+ * started halfway through a mission. After that, the exact index defines
+ * each interval, independent of the speed of preparation or playback. */
+static void prepare_sound(Replay *r)
+{
+    extern unsigned long game_time;
+    static uint32_t last;
+    static uint64_t made;
+    static unsigned used;
+    if (r->head.magic[6]<'7') return;
+    if (!r->current) {
+        if (demo_position() && game_time>=last) {
+            unsigned n=(uint64_t)game_time*441/10-(uint64_t)last*441/10;
+            n=SDL_min(n,44100u);
+            while (n) {
+                int block=SDL_min(n,RP_SOUND_BLOCK);
+                replay_engine_mix(audio_packet,block);
+                n-=block;
+            }
+        }
+        last=game_time;
+    }
+    if (demo_position()!=r->step) return;
+    unsigned next=r->current+1;
+    if (next>=r->head.frames) {
+        port_log("Replay sound: %llu samples from engine, %u ms\n",
+                 (unsigned long long)made,r->head.duration);
+        return;
+    }
+    uint64_t end=(uint64_t)r->index[next].ms*441/10;
+    while (made<end) {
+        unsigned n=SDL_min(RP_SOUND_BLOCK-used,end-made);
+        replay_engine_mix(audio_packet+used*2,n);
+        used+=n;
+        made+=n;
+        if (used==RP_SOUND_BLOCK || (made==end && next+1==r->head.frames)) {
+            unsigned i=((made-1)/RP_SOUND_BLOCK)%SOUND_SLOTS;
+            uint8_t marker=SOUND_PIPE;
+            if (shared && !SDL_GetAtomicInt(&shared->audio[i].ready)) {
+                memcpy(shared->audio[i].pcm,audio_packet,used*4);
+                SDL_SetAtomicInt(&shared->audio[i].ready,1);
+                marker=SOUND_SHARED+i;
+            }
+            if (!transfer(1,&marker,1) ||
+                (marker==SOUND_PIPE && !transfer(1,audio_packet,used*4))) exit(0);
+            used=0;
+        }
     }
 }
 
@@ -459,6 +653,7 @@ unsigned demo_prepare(void)
         views = SDL_calloc(r->head.frames,sizeof *views);
         if (!views) exit(1);
     }
+    prepare_sound(r);
     if (demo_position()==r->step) {
         if (!cache_view(r)) {
             port_log("Replay cache: could not store frame %d\n",r->current);
@@ -466,6 +661,7 @@ unsigned demo_prepare(void)
         }
         if (r->current+1==(int)r->head.frames) {
             finish_gaits(r->head.frames);
+            if (map_frames) port_log("Replay map: %u frames sampled during simulation\n",map_frames);
             port_log("Replay cache: %u frames, %u offscreen poses, %.1f MB RAM, %.1f MB temporary\n",
                      r->head.frames,animations,stored/1e6,spilled/1e6);
             return 100;
@@ -509,6 +705,12 @@ int replay_restore_frame(ReplayImage *image, ReplayShot *shot)
     if (v->count) {
         const ReplayPose *pose=(const ReplayPose *)read_view(v);
         if (!pose) return 0;
+        if (v->map) {
+            shot->eye = v->eye;
+            shot->poses = v->count;
+            memcpy(shot->pose,pose,v->count*sizeof *pose);
+            return 1;
+        }
         for (int j=0; j<v->count; j++)
             for (int i=0; i<shot->poses; i++)
                 if (pose[j].id==shot->pose[i].id) {

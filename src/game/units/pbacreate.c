@@ -16,6 +16,10 @@
  * scaled by the skill level table 0x396388.
  */
 #include "g3_b.h"
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+#include <string.h>
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 short game_396386[8];
@@ -30,6 +34,22 @@ uchar game_441369[0x40];
 
 uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uchar *tmpl)
 {
+#ifndef TN_WATCOM_ABI
+    /* MissionSetup sets game_36F490 only during the initial creation of
+     * each ally. Scripted units and later reinforcements keep their kits. */
+    int member = ent == &game_player_entity ? 0 :
+        game_36F490 > 0 && game_36F490 < PBA_MEMBERS ? (int)game_36F490 : -1;
+    const PbaSpec *spec = member >= 0 ? &port_pba_active.member[member] : NULL;
+    uchar kit[14];
+    if (spec && spec->name[0]) {
+        /* Only player types 14..17 use the shared player damage systems. */
+        kind = (member ? 0 : 14) + spec->base;
+        memcpy(kit, tmpl, sizeof kit);
+        memcpy(kit + 8, spec->weapon, 4);
+        kit[13] = spec->equipment;
+        tmpl = kit;
+    }
+#endif
     if (!grid_295588(1, ent, slot))
         return 0;
     if (!damage_27D818((uchar *)&game_pba[*slot] + 6, kind, b2, tmpl, *ent))
@@ -38,7 +58,16 @@ uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uc
     G3B_ENT(*ent).active = 1;
     G3B_ENT(*ent).f23 = tmpl[0];
     G3B_ENT(*ent).f24 = tmpl[0xC];
-    biped_27F150(*ent, PBAT_B(kind, 0x1D));
+#ifndef TN_WATCOM_ABI
+    if (spec && spec->name[0]) {
+        port_pba_entity[member] = *ent;
+        if (!PBAT_B(kind, 0x1B))
+            damage_27E200((UnitTabRec *)((uchar *)&game_pba[*slot] + 9), tmpl[0xD]);
+        biped_27F150(*ent, pba_model(spec));
+        if (member) port_pba_scale((uchar *)&game_pba[*slot], member);
+    } else
+#endif
+        biped_27F150(*ent, PBAT_B(kind, 0x1D));
     G3B_ENT(*ent).f21 = f21;
     return 1;
 }

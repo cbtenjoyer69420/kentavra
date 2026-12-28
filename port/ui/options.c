@@ -44,6 +44,14 @@
 
 int port_options_open;
 int port_smooth_fps;
+int port_game_fps = 25;
+static const int frame_rates[] = {25,60,120,144};
+static int fps_index(void)
+{
+    for (int i=0; i<(int)SDL_arraysize(frame_rates); i++)
+        if (frame_rates[i]==port_game_fps) return i;
+    return 0;
+}
 int port_auto_targcam;                  /* left screen: target camera for a new target (control.c) */
 int port_game_options_up;               /* the game's own options screen (O) is up */
 static SDL_FRect ffbutton;              /* where the Freefall options button was drawn */
@@ -58,11 +66,12 @@ extern unsigned char hud_38FC80;        /* the squad's orders menu is up (src/ga
 extern int port_missions_open, port_ms_all, port_ms_fading;    /* the Mission Selector (missions.c) */
 void port_missions_changed(void);
 
-void port_set_smooth_fps(int on)
+void port_set_game_fps(int rate)
 {
-    port_smooth_fps = on;
-    port_frame_us = on ? 1000000 / 60 : 40000;   /* 16667 us: exactly 60 a second */
-    port_highfps_fix = on;
+    if (rate <= 0) return;
+    port_game_fps = rate;
+    port_frame_us = 1000000 / rate;
+    port_highfps_fix = port_smooth_fps = rate > 25;
 }
 
 /* the options: Preset and the settings options.c keeps (screen.c keeps the rest) */
@@ -72,7 +81,7 @@ enum { O_PRESET, O_FPS, O_CTRL, O_SENS, O_INV, O_TCAM, O_TLABEL, O_MAPCONE, O_SH
 enum { PG_GAMEPLAY, PG_DISPLAY, PG_DETAIL, PG_COCKPIT, PG_SOUND, PG_MODS, PG_KEYS, PG_WELCOME };
 static int page;                        /* the page shown */
 /* the Keys page */
-static int ksel, kcol, ktop, capturing;
+static int ksel, kcol, ktop, capturing, replay_keys, from_replay;
 static char kstatus[96];
 
 static const char *style_names[2] = { "Classic", "Advanced (recommended)" };   /* (Vanilla before) */
@@ -226,7 +235,7 @@ static int preset_now(void)             /* 0 Classic, 1 Vanilla+, 2 Freefall, -1
     int p, on;
     for (p = 0; p < 3; p++) {
         on = p > 0;
-        if (!port_smooth_fps == !on && !port_mouselook == !on && !port_auto_targcam == !on &&
+        if (port_game_fps == (on ? 60 : 25) && !port_mouselook == !on && !port_auto_targcam == !on &&
             !port_target_label == !on && !port_map_cone == !on && !port_map_enemies == !(p == 2) &&
             port_aim_box == (p > 0 ? AIM_SMALL : AIM_CLASSIC) && !port_aim_sign == !(p == 2) &&
             port_screen_is_preset(p) &&
@@ -252,7 +261,7 @@ static int starting(void)
 static void apply_preset(int p)
 {
     char music[64];
-    port_set_smooth_fps(p > 0);
+    port_set_game_fps(p > 0 ? 60 : 25);
     port_mouselook = p > 0;
     port_auto_targcam = p > 0;
     port_target_label = p > 0;
@@ -347,7 +356,7 @@ static void opt_value(int i, char *buf, size_t n)
         break;
     }
     case O_FPS:
-        snprintf(buf, n, "%s", port_smooth_fps ? "60 fps" : "25 fps (classic)");
+        snprintf(buf, n, "%d fps%s", port_game_fps, port_game_fps==25 ? " (classic)" : "");
         break;
     case O_CTRL:
         snprintf(buf, n, "%s", style_names[port_mouselook ? 1 : 0]);
@@ -415,7 +424,7 @@ static const char *opt_help_v(int i, int v)
     if (now) {
         switch (i) {                    /* (the buttons' order, as g_get) */
         case O_PRESET: { int p = preset_now(); v = p < 0 ? 3 : 2 - p; break; }
-        case O_FPS: v = port_smooth_fps != 0; break;
+        case O_FPS: v = fps_index(); break;
         case O_AIM: v = port_aim_box == AIM_CLASSIC ? 2 : port_aim_box ? 1 : 0; break;
         case O_MSEL: v = port_ms_all != 0; break;
         case O_FULLSCREEN: v = port_fullscreen != 0; break;
@@ -432,8 +441,11 @@ static const char *opt_help_v(int i, int v)
         case 2: return "Every improvement on";
         }
         return "Your own mix; Left/Right picks a preset";
-    case O_FPS: return v ? "Smooth gameplay at 60 frames a second" : "The game's own 25 frames a second";
-    case O_CTRL: return "Classic: original controls; Advanced: mouselook";   /* (owner) */
+    case O_FPS:
+        if (!v) return "The game's own 25 frames a second";
+        snprintf(info,sizeof info,"Target %d game frames per second",frame_rates[v]);
+        return info;
+    case O_CTRL: return "Advanced enables running and Plus mouselook";
     case O_SENS: return "How far the view moves for the mouse";
     case O_INV: return "Mouse forward looks down";
     case O_AIM:
@@ -508,7 +520,7 @@ static void opt_change(int i, int dir)
         break;
     }
     case O_FPS:
-        port_set_smooth_fps(!port_smooth_fps);
+        port_set_game_fps(frame_rates[(fps_index()+(dir<0 ? 3 : 1))%4]);
         break;
     case O_CTRL:
         port_mouselook = !port_mouselook;
@@ -815,7 +827,7 @@ static const Page pages[PG_KEYS] = {
           { G_BUTTONS, SRC_OPT, O_MSEL, 0, "Mission select", "Reached|All (cheat)" },
           { G_BUTTONS, SRC_GAME, GAME_TIPS, 0, "Tool tips", ONOFF }, { G_END } } },
     [PG_DISPLAY] = {
-        { { G_BUTTONS, SRC_OPT, O_FPS, 0, "Frame rate", "25 fps|60 fps" },
+        { { G_BUTTONS, SRC_OPT, O_FPS, 0, "Frame rate", "25 fps|60 fps|120 fps|144 fps" },
           { G_BUTTONS, SRC_SCR, S_SHARP3D, 0, "3D resolution", "Classic|2x|4x|6x" },
           { G_BUTTONS, SRC_SCR, S_WIDE, 0, "Widescreen", ONOFF },
           { G_BUTTONS, SRC_SCR, S_SCALE, 0, "Scaling", "Fit|Sharp" },
@@ -962,7 +974,7 @@ static int g_get(const Group *g)        /* the chosen button; -1 none */
         case O_FULLSCREEN: return port_fullscreen != 0;
         case O_SHOWFPS: return port_show_fps != 0;
         case O_PRESET: { int p = preset_now(); return p < 0 ? 3 : 2 - p; }
-        case O_FPS: return port_smooth_fps != 0;
+        case O_FPS: return fps_index();
         case O_CTRL: return port_mouselook != 0;
         case O_INV: return port_mouselook_invert != 0;
         case O_AIM: return port_aim_box == AIM_CLASSIC ? 2 : port_aim_box ? 1 : 0;
@@ -1022,6 +1034,8 @@ static void g_set(const Group *g, int v)
     case SRC_OPT:
         if (g->id == O_PRESET)
             apply_preset(2 - v);
+        else if (g->id == O_FPS && v<(int)SDL_arraysize(frame_rates))
+            port_set_game_fps(frame_rates[v]);
         else if (g->id == O_MUSIC && v < NMUSIC) {
             /* straight to it: stepping there opened each music between (P132: the SoundFont's
              * synth loaded on the way from General MIDI to OPL3, the window stood still) */
@@ -1249,7 +1263,7 @@ static void g_title(const Group *g, char *t, size_t n)
 
 /* ------------------------------------------------------------------ drawing a page
  * Drawing also notes what is where (hits) and the groups that can be chosen */
-enum { H_VAL, H_SLIDER, H_PICK, H_ACT };
+enum { H_VAL, H_SLIDER, H_PICK, H_ACT, H_KEY_TAB };
 typedef struct { short x0, y0, x1, y1; const Group *g; short v; unsigned char what; } Hit;
 static Hit hits[200];
 static int nhits;
@@ -1482,6 +1496,12 @@ static void bottom(const char *help, const char *b1, const char *b2)
     }
     version_box();
     panel(536, 412, 636, 465);
+    if (from_replay) {
+        ctext(536,636,423,"REPLAY",WHITE);
+        ctext(536,636,438,"(F2)",DIM);
+        hit(536,412,637,466,&boxes[BX_CLOSE],0,H_ACT);
+        return;
+    }
     {
         int c = !game ? DIM : under(536, 412, 637, 466) ? ORANGE : WHITE;
         ctext(536, 636, 423, "GAME", c);
@@ -1559,15 +1579,41 @@ static void draw_page(void)
 
 /* ------------------------------------------------------------------ the Keys page */
 #define KV 16                           /* lines shown at once */
-static int knum(void) { return port_keys_count(); }
+static int knum(void) { return replay_keys ? replay_keys_count() : port_keys_count(); }
+static int kslot(int i,int c) { return replay_keys || port_keys_slot_used(i,c); }
+static const char *klabel(int i) { return replay_keys ? replay_keys_label(i) : port_keys_label(i); }
+
+static void key_tab(int replay)
+{
+    replay_keys = replay;
+    go_page(PG_KEYS);
+}
+
+void port_open_replay_keys(void)
+{
+    port_options_open = from_replay = 1;
+    drag = NULL;
+    key_tab(1);
+}
+
+static void keys_back(void)
+{
+    if (from_replay) port_options_open = 0;
+    from_replay = replay_keys = 0;
+    go_page(last_page);
+}
 
 static void kbind(int k)
 {
     int a = ksel, got;
     capturing = 0;
-    got = port_keys_set(a, kcol, k);
+    got = replay_keys ? replay_keys_set(a,kcol,k) : port_keys_set(a,kcol,k);
+    if (got == -2) {
+        snprintf(kstatus,sizeof kstatus,"Reserved input. Choose a key or mouse 3-5.");
+        return;
+    }
     if (got >= 0 && got != a)
-        snprintf(kstatus, sizeof kstatus, "Swapped with %s", port_keys_label(got));
+        snprintf(kstatus, sizeof kstatus, "Swapped with %s", klabel(got));
     else
         kstatus[0] = 0;
     port_save_settings();
@@ -1575,7 +1621,7 @@ static void kbind(int k)
 
 static void kactivate(void)
 {
-    if (ksel < knum() && port_keys_slot_used(ksel, kcol)) {
+    if (ksel < knum() && kslot(ksel,kcol)) {
         capturing = 1;
         kstatus[0] = 0;
     }
@@ -1592,9 +1638,10 @@ static void kscroll(int d)              /* the list d lines on */
 
 static void kdefaults(void)
 {
-    port_keys_reset();
+    if (replay_keys) replay_keys_reset();
+    else port_keys_reset();
     port_save_settings();
-    snprintf(kstatus, sizeof kstatus, "Default keys for %s controls", port_mouselook ? "Advanced" : "Classic");
+    snprintf(kstatus, sizeof kstatus, "Default keys for %s controls", replay_keys ? "replay" : port_mouselook ? "Advanced" : "Classic");
 }
 
 static void draw_keys(void)
@@ -1604,20 +1651,26 @@ static void draw_keys(void)
     const char *h;
     header();
     panel(1, 40, 639, 64);
-    box(14, 43, 626, 59, BLACK);
-    ctext(14, 626, 45, port_mouselook ? "KEY BINDINGS: ADVANCED CONTROLS" : "KEY BINDINGS: CLASSIC CONTROLS", WHITE);
+    for (i=0; i<2; i++) {
+        int x = 14+i*309;
+        int active = replay_keys==i;
+        const char *name = i ? "REPLAY / PHOTO" : port_mouselook ? "GAMEPLAY (ADVANCED)" : "GAMEPLAY (CLASSIC)";
+        box(x,43,x+303,59,active ? ORANGE : BROWN);
+        ctext(x,x+303,45,name,active ? LIGHT : under(x,43,x+304,60) ? ORANGE : WHITE);
+        hit(x,43,x+304,60,NULL,i,H_KEY_TAB);
+    }
     panel(1, 70, 639, Y1);
     if (ktop > n - KV)
         ktop = n - KV > 0 ? n - KV : 0;
     for (i = 0; i < KV && ktop + i < n; i++) {
         int a = ktop + i, y = 74 + i * (BH + 3);
         box(14, y, 318, y + BH, BLACK);
-        text_at(20, y + 3, port_keys_label(a), a == ksel ? ORANGE : WHITE);
+        text_at(20, y + 3, klabel(a), a == ksel ? ORANGE : WHITE);
         for (c = 0; c < 2; c++) {
             int x0 = c ? 469 : 326, x1 = c ? 603 : 461, on = a == ksel && c == kcol;
-            if (!port_keys_slot_used(a, c))
+            if (!kslot(a,c))
                 continue;
-            snprintf(t, sizeof t, "%s", capturing && on ? "..." : port_keys_name(port_keys_get(a, c)));
+            snprintf(t, sizeof t, "%s", capturing && on ? "..." : port_keys_name(replay_keys ? replay_keys_get(a,c) : port_keys_get(a,c)));
             {
                 int hov = !capturing && under(x0, y, x1 + 1, y + BH + 1);
                 box(x0, y, x1, y + BH, on ? ORANGE : BROWN);
@@ -1639,7 +1692,7 @@ static void draw_keys(void)
         fill(ax + aw / 2 - 2, y0, ax + aw / 2 + 2, y1, ORANGE);
     }
     h = capturing ? "Press a key (Esc: cancel, Backspace: clear)" : kstatus[0] ? kstatus :
-        hover_g ? g_help(hover_g) : "Click a key to change it";
+        hover_g ? g_help(hover_g) : "Select a slot to rebind. Tab switches lists.";
     bottom(h, "DEFAULT KEYS", "BACK");
 }
 
@@ -1756,11 +1809,11 @@ static void box_act(int id)
         if (page == PG_KEYS)
             kdefaults();
         else
-            go_page(PG_KEYS);
+            key_tab(0);
         break;
     case BX_CLOSE:
         if (page == PG_KEYS)
-            go_page(last_page);
+            keys_back();
         else
             port_options_open = 0;
         break;
@@ -1794,6 +1847,10 @@ static void click(int x, int y, int button)
         }
         return;
     }
+    if (page==PG_KEYS && h->what==H_KEY_TAB) {
+        key_tab(h->v);
+        return;
+    }
     if (page == PG_KEYS && !h->g && h->what == H_PICK) {   /* the list's arrows */
         port_game_sound(SND_CLICK);
         kscroll(h->v);
@@ -1801,7 +1858,7 @@ static void click(int x, int y, int button)
     }
     if (page == PG_KEYS && !h->g) {
         ksel = h->v / 2;
-        if (port_keys_slot_used(ksel, h->v & 1))
+        if (kslot(ksel,h->v & 1))
             kcol = h->v & 1;
         if (x >= 326)
             kactivate();
@@ -1879,12 +1936,29 @@ static int screen_event(const SDL_Event *e)
             }
             return 1;
         }
-        /* no keyboard control on the pages: the mouse only, Esc closes (owner) */
+        if (page==PG_KEYS) {
+            SDL_Scancode sc=e->key.scancode;
+            if (sc==SDL_SCANCODE_ESCAPE || (from_replay && sc==SDL_SCANCODE_F2)) {
+                if (!e->key.repeat) keys_back();
+            } else if (sc==SDL_SCANCODE_TAB) {
+                if (!e->key.repeat) key_tab(!replay_keys);
+            } else if (sc==SDL_SCANCODE_RETURN || sc==SDL_SCANCODE_KP_ENTER) {
+                if (!e->key.repeat) kactivate();
+            } else if (sc==SDL_SCANCODE_DELETE || sc==SDL_SCANCODE_BACKSPACE) {
+                if (!e->key.repeat) kbind(0);
+            } else {
+                int d = sc==SDL_SCANCODE_DOWN ? 1 : sc==SDL_SCANCODE_UP ? -1 :
+                        sc==SDL_SCANCODE_PAGEDOWN ? KV : sc==SDL_SCANCODE_PAGEUP ? -KV : 0;
+                if (sc==SDL_SCANCODE_LEFT || sc==SDL_SCANCODE_RIGHT) kcol=1-kcol;
+                ksel=SDL_clamp(ksel+d,0,knum()-1);
+                if (!kslot(ksel,kcol)) kcol=0;
+                if (ksel<ktop) ktop=ksel;
+                if (ksel>=ktop+KV) ktop=ksel-KV+1;
+            }
+            return 1;
+        }
         if (e->key.scancode == SDL_SCANCODE_ESCAPE && !e->key.repeat) {
-            if (page == PG_KEYS)
-                go_page(last_page);
-            else
-                port_options_open = 0;
+            port_options_open = 0;
         }
         return 1;
     case SDL_EVENT_MOUSE_MOTION:
@@ -1946,6 +2020,7 @@ static int esc_opens(const SDL_Event *e)
 
 static void open_screen(void)
 {
+    from_replay = replay_keys = 0;
     mods.at = 0;                        /* the Mods folder as it is now */
     port_options_open = 1;
     capturing = 0;
@@ -1958,6 +2033,7 @@ static void open_screen(void)
 /* key, mouse: 1 when the event was the options screen's (the game must not see it) */
 int port_options_event(const SDL_Event *e)
 {
+    if (port_options_open && from_replay) return screen_event(e);
     static int o_held;                  /* an O this screen took: its release is this screen's too */
     if (page != PG_WELCOME && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_O) {
         int mod = e->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI);
@@ -2493,6 +2569,7 @@ void port_options_render(SDL_Renderer *r, const SDL_FRect *view)
         return;
     }
     if (!load_art()) {                  /* (the game's data could not be read: no screen) */
+        from_replay = replay_keys = 0;
         port_options_open = 0;
         return;
     }

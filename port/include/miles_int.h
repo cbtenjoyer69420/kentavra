@@ -28,7 +28,6 @@ void sf_render(int32_t *mix, int frames);        /* adds frames (stereo) to mix 
 
 /* ---- the XMIDI sequencer (xmidi.c) */
 enum { MUSIC_NONE, MUSIC_FM, MUSIC_GM, MUSIC_SF };
-extern int xmi_capture;                          /* private renderer for system MIDI */
 extern int xmi_output;                           /* MUSIC_* */
 void xmi_tick(void);                             /* one 1/120 s step of every sequence */
 void xmi_all_off(void);
