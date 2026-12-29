@@ -6,8 +6,19 @@ extern unsigned fread(void *, unsigned, unsigned, void *);
 
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 
+static fix grade(fix x, fix y) { return x/8 + y/8; }
+
 int main(int argc, char **argv)
 {
+    PbaJets jets;
+    unsigned char nozzles[] = {'K','J','T','1',2, 52,0,221,255,0,0, 176,255,190,255,12,0};
+    CHECK(port_pba_decode_jets(&jets,nozzles,sizeof nozzles));
+    CHECK(jets.count==2 && jets.offset[0][1]==-35 && jets.offset[1][0]==-80 && jets.offset[1][2]==12);
+    CHECK(!port_pba_decode_jets(&jets,nozzles,sizeof nozzles-1) && !jets.count);
+    nozzles[6]=2;
+    CHECK(!port_pba_decode_jets(&jets,nozzles,sizeof nozzles));
+    nozzles[4]=0;
+    CHECK(port_pba_decode_jets(&jets,nozzles,5) && !jets.count);
     unsigned char bp[0x300]={0};
     CHECK(pba_motion_state(bp)==PBA_IDLE);
     bp[0x2E6]=1; CHECK(pba_motion_state(bp)==PBA_WALK);
@@ -96,6 +107,31 @@ int main(int argc, char **argv)
         CHECK(!memcmp(a.joint,b.joint,a.sk.njoint*sizeof *joints));
         CHECK(!memcmp(before,joints,sizeof joints));
     }
+    /* The articulated rig inherits native stance and swing. Lifting the
+     * left ankle must affect only the left front and right rear feet. */
+    PbaLeg stance[4], raised[4], slope[4];
+    for (int i=0;i<16;i++) {
+        joints[i].x+=128;
+        joints[i].z+=128;
+    }
+    port_pba_crab_legs(stance,joints,3,NULL);
+    port_pba_crab_legs(slope,joints,3,grade);
+    joints[2].y-=5;
+    joints[2].x+=2;
+    port_pba_crab_legs(raised,joints,3,NULL);
+    joints[2].y+=5;
+    joints[2].x-=2;
+    for (int i=0;i<4;i++) {
+        int driver=(i>>1)^(i&1);
+        g3s_vector ankle=joints[2+driver], foot=stance[i].foot;
+        CHECK(foot.y==ankle.y+3);
+        CHECK(slope[i].foot.y==foot.y-grade(foot.z,foot.x)+grade(ankle.z,ankle.x));
+        CHECK(!memcmp(&stance[i].hip,&raised[i].hip,sizeof(g3s_vector)));
+        CHECK(raised[i].foot.y==foot.y-(driver ? 0 : 5));
+        CHECK(raised[i].foot.x==foot.x+(driver ? 0 : 2));
+        if (driver) CHECK(!memcmp(stance+i,raised+i,sizeof(PbaLeg)));
+    }
+    memcpy(joints,before,sizeof joints);
     /* A hidden socket and a visible limb, two 100 ms keys. */
     unsigned char bytes[6+2*26+2*14] = {'K','R','G','1',2,2};
     bytes[32]=1; bytes[33]=10;

@@ -582,7 +582,12 @@ void wsnd_fire(long ent, uchar *w, long hit)
     if (ENT(ent)->f21 && game_brains[ENT(ent)->f21].f005 != 2)
         snd += 0xD;
     o = ENT(ent);
+#ifdef TN_WATCOM_ABI
     p = ENT(game_player_entity);
+#else
+    extern GameEntity *snd_listener(void);
+    p = snd_listener();
+#endif
     d = fix_safe_pyth_dist(o->x - p->x, o->y - p->y, weapons_c, 0x55E);
     d = fix_safe_pyth_dist(d, o->z, weapons_c, 0x55E);
     for (i = 0; i < 2; i++) {

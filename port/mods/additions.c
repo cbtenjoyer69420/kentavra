@@ -10,8 +10,8 @@
 #include "port.h"
 #include "sharp3d.h"
 
-MenuButton mod_buttons[3] = {
-    {4,454,"Freefall Options"}, {172,440,"Mission Selector"}, {324,440,"Replays"}
+MenuButton mod_buttons[4] = {
+    {4,454,"Freefall Options"}, {172,440,"Mission Selector"}, {324,440,"Replays"}, {492,4,"Mods"}
 };
 ExtraPilot extra_pilots[ADD_LIMIT];
 ModRound mod_rounds[ROUND_LIMIT];
@@ -171,9 +171,10 @@ static int weapon(const unsigned char *d, size_t n)
 
 static int menu(const unsigned char *d, size_t n)
 {
-    if (n != 112 || memcmp(d,"KMN1",4)) return 0;
-    MenuButton b[3];
-    for (int i = 0; i < 3; i++) {
+    int count = n==112 && !memcmp(d,"KMN1",4) ? 3 : n==148 && !memcmp(d,"KMN2",4) ? 4 : 0;
+    if (!count) return 0;
+    MenuButton b[4];
+    for (int i = 0; i < count; i++) {
         const unsigned char *p = d+4+36*i;
         b[i].x = word(p);
         b[i].y = word(p+2);
@@ -185,12 +186,52 @@ static int menu(const unsigned char *d, size_t n)
             if (abs(b[i].x-b[j].x)<144 && abs(b[i].y-b[j].y)<24) return 0;
         memcpy(b[i].label,p+4,32);
     }
+    if (count==3) {
+        b[3]=(MenuButton){492,4,"Mods"};
+        for (int j=0;j<3;j++)
+            if (abs(b[3].x-b[j].x)<144 && abs(b[3].y-b[j].y)<24) {
+                b[3].y+=24;
+                j=-1;
+            }
+    }
     memcpy(mod_buttons,b,sizeof b);
+    return 1;
+}
+
+/* KWD1 binds each socket of the resource mod's own suit to a numbered
+ * launcher. Resolve file numbers before any missing slots get compacted. */
+static ExtraWeapon *defaults[4];
+
+ExtraWeapon *mod_suit_weapon(const char *name, int slot, int type)
+{
+    if ((unsigned)slot >= 4 || !defaults[slot] || defaults[slot]->type != type || !name[0]) return NULL;
+    char dir[1200];
+    snprintf(dir, sizeof dir, "%s/%s/Resources", port_mods_dir, name);
+    return SDL_strcasecmp(dir, port_resource_dir) ? NULL : defaults[slot];
+}
+
+static int load_defaults(const unsigned char *data, size_t size, ExtraWeapon **files)
+{
+    if (!data || size != 16 || memcmp(data, "KWD1", 4)) return 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned id = data[4+i], delay = word(data+8+2*i);
+        if (id > ADD_LIMIT || (!id && delay)) return 0;
+        if (!id) continue;
+        ExtraWeapon *w = files[id];
+        if (!w || !w->round || (delay && (delay < 20 || delay > w->delay))) return 0;
+        for (int j = 0; j < i; j++)
+            if (data[4+j] == id && word(data+8+2*j) != delay) return 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        defaults[i] = files[data[4+i]];
+        if (defaults[i]) defaults[i]->min_delay = word(data+8+2*i);
+    }
     return 1;
 }
 
 int mod_additions_load(void)
 {
+    ExtraWeapon *files[ADD_LIMIT+1] = {0};
     if (!port_resource_dir[0]) return 1;
     char path[1400];
     int errors = 0, custom_menu = 0;
@@ -221,7 +262,18 @@ int mod_additions_load(void)
         }
         if (!i) custom_menu = valid;
         else if (valid && i <= ADD_LIMIT) extra_pilots[extra_pilot_count-1].number = i;
+        else if (valid) files[i-ADD_LIMIT] = &extra_weapons[extra_weapon_count-1];
         if (!valid || !i || i > ADD_LIMIT) SDL_free(data);
+    }
+    snprintf(path, sizeof path, "%s/Weapons/defaults.kwd", port_resource_dir);
+    if (port_mod_type(path) == 1) {
+        size_t size;
+        unsigned char *bytes = port_mod_load(path, &size);
+        if (!load_defaults(bytes, size, files)) {
+            port_log("Invalid suit weapon defaults: %s\n", path);
+            errors++;
+        }
+        SDL_free(bytes);
     }
     port_log("Mod profiles: %d pilots, %d weapons, %d menu layouts\n",extra_pilot_count,extra_weapon_count,custom_menu);
     return !errors;

@@ -50,6 +50,7 @@ class Workspace
 
     public void Activate(bool on)
     {
+        if (on) ModDetails.Ensure(mod);
         Write(ActiveFile, Encoding.ASCII.GetBytes((on ? Path.GetFileName(mod) : "off") + "\r\n"));
     }
 
@@ -136,6 +137,7 @@ class Workspace
     {
         if (changes.Count == 0)
             return;
+        ModDetails.Ensure(mod);
         var dir = history + "/" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff");
         CheckPath(dir);
         Directory.CreateDirectory(dir);

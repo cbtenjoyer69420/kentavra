@@ -528,6 +528,8 @@ void main_2451D0(void)
 {
     game_in_mission = 0;
 #ifndef TN_WATCOM_ABI
+    extern void replay_capture_finish(void);
+    replay_capture_finish();
     port_burn_reset();
 #endif
     interact_297380();

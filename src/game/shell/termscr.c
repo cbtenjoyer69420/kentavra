@@ -822,22 +822,32 @@ char *port_pba_popup_label(int i)
     return i >= 0 && i < suit_rows && suit_menu[i].name[0] ? suit_label(&suit_menu[i]) : NULL;
 }
 
+static void sel_cell(long sel, long y, long size, char *s);
+
 static void kit_cells(const PbaSpec *p, long x, long button, int member)
 {
     static const short row[] = {0xD3, 0xE1, 0xFB, 0x109};
-    cell(button, button >= 0 ? 0xBF : 0x8F, x, 0xBB, shell_size[0], suit_label(p));
+    int pilot = !pba_fixed_loadout(p);
+    int wearer = member < 0 ? shell_35CF20 : member;
+    const uchar *b = (const uchar *)&game_391E50[wearer];
+    int preview = member < 0;
+    if (preview) sel_cell(1,0xBB,shell_size[0],suit_label(p));
+    else cell(button, button >= 0 ? 0xBF : 0x8F, x, 0xBB, shell_size[0], suit_label(p));
     for (int j = 0; j < 4; j++) {
-        unsigned w = p->weapon[j];
+        unsigned w = pilot ? b[9+j] : p->weapon[j];
         int both = w && ((uchar *)ord_table)[w * 0x24 + 1];
-        /* Preview rows belong to suit_menu, not the live squad. */
-        int live = (unsigned)member < PBA_MEMBERS;
-        ExtraWeapon *custom = live ? chosen_weapon[member][j] : NULL;
-        int allow = live && button>=0 && w && !both && extra_weapon_count;
-        cell(allow ? 19+4*j+member : -1,allow ? 0xBF : 0x8F,x,row[j],shell_size[both],
-             custom ? equipped_label(member,j,custom->type) : w ? RefGet(0x16E0000 + w) : "-");
-        if (both) j++;
+        ExtraWeapon *custom = pilot ? NULL : preview ? mod_suit_weapon(p->name,j,w) : chosen_weapon[member][j];
+        char *label = pilot ? (w ? equipped_label(wearer,j,w) : "-") :
+            custom ? (preview ? custom->name : equipped_label(member,j,custom->type)) : w ? RefGet(0x16E0000 + w) : "-";
+        int allow = button>=0 && w && !both && extra_weapon_count;
+        if (preview) sel_cell(0,row[j],shell_size[both],label);
+        else cell(allow ? 19+4*j+member : -1,allow ? 0xBF : 0x8F,x,row[j],shell_size[both],label);
+        if (both || (pilot && !p->base)) j++;
     }
-    cell(-1, 0x8F, x, 0x121, shell_size[0], RefGet(0x16E0030 + p->equipment));
+    int eq = pilot ? b[13] : p->equipment;
+    char *asf = RefGet(pilot && game_359708 == 0x1F && wearer == 1 ? 0x16E003B : 0x16E0030 + eq);
+    if (preview && eq >= 2) sel_cell(0,0x121,shell_size[0],asf);
+    else cell(-1, 0x8F, x, 0x121, shell_size[0], asf);
 }
 
 /* The popup is centred vertically on the current row. Leave room above
@@ -861,12 +871,15 @@ static int choose_kit(LGRect *r, PbaSpec *selected, int initial)
     int choice = shell_2C2438(r, 0x5AB0110, rows, current, 0, items);
     suit_rows = 0;
     if (choice < 0 || choice >= rows) return -1;
-    if (strcmp(selected->name,suit_menu[choice].name)) {
+    if (strcmp(selected->name,suit_menu[choice].name) &&
+        (pba_fixed_loadout(selected) || pba_fixed_loadout(&suit_menu[choice]))) {
         int m = (int)(selected-port_pba_next.member);
-        memset(chosen_weapon[m],0,sizeof chosen_weapon[m]);
+        for (int j = 0; j < 4; j++)
+            chosen_weapon[m][j] = mod_suit_weapon(suit_menu[choice].name,j,suit_menu[choice].weapon[j]);
     }
     *selected = suit_menu[choice];
-    return choice < stock ? items[choice] : -1;
+    if (choice < stock) return items[choice];
+    return pba_fixed_loadout(selected) ? -1 : selected->base;
 }
 #endif
 
@@ -1015,7 +1028,7 @@ static int choose_extra(LGRect *r, int member, int slot, ulong blocked)
     int weapons = slot >= 0;
     int count = weapons ? extra_weapon_count : extra_pilot_count;
     if (!count) return 1;
-    int kit = weapons && port_pba_next.member[member].name[0];
+    int kit = weapons && pba_fixed_loadout(&port_pba_next.member[member]);
     schar items[ADD_LIMIT+2] = {0};
     ulong mask = 0;
     extra_rows = count+2;
@@ -1045,6 +1058,10 @@ static int choose_extra(LGRect *r, int member, int slot, ulong blocked)
     if (k <= 0 || k >= count+2 || (mask & (1u<<k))) return 0;
     if (weapons) {
         ExtraWeapon *w = k == 1 ? NULL : &extra_weapons[k-2];
+        if (kit && k == 1) {
+            PbaSpec *p = &port_pba_next.member[member];
+            w = mod_suit_weapon(p->name,slot,p->weapon[slot]);
+        }
         chosen_weapon[member][slot] = w;
         if (kit) return 0;
         if (w) {
@@ -1315,6 +1332,21 @@ static void sel_cell(long sel, long y, long size, char *s)
     uiwidget_2B61D8(-1, sel ? 0 : 0x48, sel ? 0xBF : 0, uiw_font, pt(0x1E, y), size, s);
 }
 
+static void suit_ratings(char *buf, long id, char *speed)
+{
+    lg_sprintf(buf, RefGet(0x5AB018A), speed);
+    font_string(uiw_font, buf, 0x22, 0x5E);
+    lg_sprintf(buf, RefGet(0x5AB018B), (long)*(short *)(game_pba_types[id] + 0x13),
+               (long)*(short *)(game_pba_types[id] + 0xF));
+    font_string(uiw_font, buf, 0x22, 0x6A);
+    lg_sprintf(buf, RefGet(0x5AB018C), RefGet(0x5AB0174 + id));
+    font_string(uiw_font, buf, 0x22, 0x76);
+    lg_sprintf(buf, RefGet(0x5AB018D), RefGet(0x5AB0178 + id));
+    font_string(uiw_font, buf, 0x22, 0x82);
+    lg_sprintf(buf, RefGet(0x5AB018E), RefGet(0x5AB017C + id));
+    font_string(uiw_font, buf, 0x22, 0x8E);
+}
+
 /* The info panel of the list popups of screen 11 for entry idx of the list of slot
  * shell_35CF21, and the column of squad member shell_35CF20 with that entry. */
 void shell_2BA5B8(long idx)
@@ -1352,19 +1384,13 @@ void shell_2BA5B8(long idx)
     }
     if (shell_35CF21 == 1 && i < suit_rows && suit_menu[i].name[0]) {
         PbaSpec *p = &suit_menu[i];
-        if (p->rig & (PBA_REAR_LEGS | PBA_LOWER_ARMS)) {
-            lg_sprintf(buf, "%u arms  %u legs", pba_arms(p), pba_legs(p));
-            font_string(uiw_font, buf, 0x22, 0x52);
-        } else
-            centred(buf, 0x5AB0110 + p->base, 0x1E, 0x52);
-        gen_hline(0x23, 0x60, 0x8C);
-        lg_sprintf(buf, "Speed   %u%%", p->speed);
-        font_string(uiw_font, buf, 0x22, 0x65);
-        lg_sprintf(buf, "Armor   %u%%", p->armor);
-        font_string(uiw_font, buf, 0x22, 0x76);
-        lg_sprintf(buf, "Energy  %u%%", p->energy);
-        font_string(uiw_font, buf, 0x22, 0x87);
-        cell(-1, 0x8F, 0x1E, 0xA4, shell_size[0], RefGet(0x16C0000 + game_391E50[shell_35CF20].voice));
+        char speed[16];
+        unsigned tenths = pba_kph10(p);
+        if (tenths%10) lg_sprintf(speed,"%u.%u",tenths/10,tenths%10);
+        else lg_sprintf(speed,"%u",tenths/10);
+        font_string(uiw_font, suit_label(p), 0x22, 0x52);
+        suit_ratings(buf,p->base,speed);
+        sel_cell(0, 0xA4, shell_size[0], RefGet(0x16C0000 + game_391E50[shell_35CF20].voice));
         kit_cells(p, 0x1E, -1, -1);
         return;
     }
@@ -1397,17 +1423,7 @@ void shell_2BA5B8(long idx)
     case 1:
         id = camp_sel_c[i];
         centred(buf, 0x5AB0110 + id, 0x22, 0x52);
-        lg_sprintf(buf, RefGet(0x5AB018A), RefGet(0x5AB0170 + id));
-        font_string(uiw_font, buf, 0x22, 0x5E);
-        lg_sprintf(buf, RefGet(0x5AB018B), (long)*(short *)(game_pba_types[id] + 0x13),
-                   (long)*(short *)(game_pba_types[id] + 0xF));
-        font_string(uiw_font, buf, 0x22, 0x6A);
-        lg_sprintf(buf, RefGet(0x5AB018C), RefGet(0x5AB0174 + id));
-        font_string(uiw_font, buf, 0x22, 0x76);
-        lg_sprintf(buf, RefGet(0x5AB018D), RefGet(0x5AB0178 + id));
-        font_string(uiw_font, buf, 0x22, 0x82);
-        lg_sprintf(buf, RefGet(0x5AB018E), RefGet(0x5AB017C + id));
-        font_string(uiw_font, buf, 0x22, 0x8E);
+        suit_ratings(buf,id,RefGet(0x5AB0170 + id));
         break;
     case 2: case 3: case 4: case 5: {
         uchar *o;
@@ -1531,11 +1547,15 @@ void shell_2BB45C(void)
              RefGet(0x16C0000 + (schar)b[6]));
 #ifndef TN_WATCOM_ABI
         if (i < PBA_MEMBERS && port_pba_next.member[i].name[0]) {
-            kit_cells(&port_pba_next.member[i], x, 15 + i, i);
-            continue;
-        }
+            PbaSpec *p = &port_pba_next.member[i];
+            if (pba_fixed_loadout(p)) {
+                kit_cells(p, x, 15 + i, i);
+                continue;
+            }
+            cell(i + 0xF, 0xBF, x, 0xBB, shell_size[0], suit_label(p));
+        } else
 #endif
-        cell(i + 0xF, 0xBF, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
+            cell(i + 0xF, 0xBF, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
         if (ord_b1((schar)b[9]))
             cell(i + 0x13, 0xBF, x, 0xD3, shell_size[1], equipped_label(i,0,(schar)b[9]));
         else {

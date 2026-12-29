@@ -1,6 +1,14 @@
 MODS
 ====
 
+CrabTank example suits
+----------------------
+
+Choose CrabTank or CrabTank Low in Mission Outfitting. Both use the
+pilot's weapon choices. See Docs\CRABTANK.md for setup and editing.
+Credit to Nintendo for the original Splatoon 3 Crab Tank design,
+model, textures and animations. This is an unofficial fan mod.
+
 Kentavra Mod Studio
 -------------------
 

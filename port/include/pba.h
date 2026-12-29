@@ -3,8 +3,8 @@
 #define PORT_PBA_H
 #include <stdint.h>
 
-/* Byte fields only. V8 recordings keep this resolved kit even when its mod
- * is edited or removed. The pack name selects optional external pictures. */
+/* The first 74 bytes are the V8 replay record. V9 appends exact ratings.
+ * Zero in an exact field selects the original percentage for that field. */
 /* The original model number occupies the low nibble. Carry both optional
  * pairs in the spare bits of the V8 byte so old kits remain two by two. */
 enum { PBA_MODEL_MASK = 15, PBA_REAR_LEGS = 16, PBA_LOWER_ARMS = 32 };
@@ -12,7 +12,20 @@ typedef struct {
     char name[64];
     uint8_t base, rig, weapon[4], equipment;
     uint8_t speed, armor, energy;
+    uint16_t kph10, armor_points, energy10;
 } PbaSpec;
+
+/* Nominal outfitting speeds (RESPTERM 1451, entries 0x170..0x173).
+ * Movement internals use a different scale for pilots and squadmates. */
+static inline unsigned pba_base_kph(unsigned base)
+{
+    static const unsigned ratings[] = {60,50,40,40};
+    return ratings[base];
+}
+static inline unsigned pba_kph10(const PbaSpec *p)
+{
+    return p->kph10 ? p->kph10 : pba_base_kph(p->base)*p->speed/10;
+}
 
 static inline unsigned pba_model(const PbaSpec *p) { return p->rig & PBA_MODEL_MASK; }
 static inline unsigned pba_arms(const PbaSpec *p) { return p->rig & PBA_LOWER_ARMS ? 4 : 2; }
@@ -31,13 +44,25 @@ static inline int pba_name_valid(const char *s)
     return 0;
 }
 
+/* A pilot loadout uses the squad record already saved with the mission.
+ * Keep the replay layout and reserve a value outside the ASF table. */
+enum { PBA_PILOT_LOADOUT = 255 };
+static inline int pba_fixed_loadout(const PbaSpec *p)
+{
+    return p->name[0] && p->equipment != PBA_PILOT_LOADOUT;
+}
+
 static inline int pba_valid(const PbaSpec *p)
 {
-    if (!pba_name_valid(p->name) || p->base > 3 || pba_model(p) > 10 || p->equipment > 11 ||
+    if (!pba_name_valid(p->name) || p->base > 3 || pba_model(p) > 10 ||
         (p->rig & ~(PBA_MODEL_MASK | PBA_REAR_LEGS | PBA_LOWER_ARMS)) ||
         p->speed < 25 || p->speed > 200 || p->armor < 25 || p->armor > 250 ||
-        p->energy < 25 || p->energy > 250 || !p->weapon[0])
+        p->energy < 25 || p->energy > 250 ||
+        (p->kph10 && (p->kph10 < 10 || p->kph10 > 2000)) || p->armor_points > 32767)
         return 0;
+    if (p->equipment == PBA_PILOT_LOADOUT)
+        return !(p->weapon[0] | p->weapon[1] | p->weapon[2] | p->weapon[3]);
+    if (p->equipment > 11 || !p->weapon[0]) return 0;
     for (int i = 0; i < 4; i++) {
         unsigned w = p->weapon[i];
         if (w > 17) return 0;
@@ -65,6 +90,14 @@ static inline int pba_loadout_valid(const PbaLoadout *kit)
 }
 
 extern PbaLoadout port_pba_next, port_pba_active;
+/* KJT1 uses the same pelvis origin and hundredths of a shoulder span as KRG1. */
+enum { PBA_JETS = 16 };
+typedef struct {
+    int count;
+    int16_t offset[PBA_JETS][3];
+} PbaJets;
+int port_pba_decode_jets(PbaJets *out, const unsigned char *data, unsigned length);
+const PbaJets *port_pba_jets(int entity);
 /* Optional visual rig in PBA/pose.krg. Node zero is the native pelvis. */
 enum { PBA_NODES = 63, PBA_KEYS = 64 };
 typedef struct {
@@ -151,11 +184,12 @@ static inline int pba_motion_state(const unsigned char *bp)
 }
 /* Studio requests a single deterministic series of world-space poses.
  * Each row contains the motion state, left step timestamp and 16 xyz joints. */
-enum { PBA_SAMPLE_COUNT = 160, PBA_SAMPLE_FIELDS = 50 };
+enum { PBA_SAMPLE_COUNT = 160, PBA_SAMPLE_FIELDS = 50, PBA_CRAB_FIELDS = 4*3*3 };
 typedef struct {
     int model, size, action, height, width, length[6];
 } PbaSampleRequest;
-int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS]);
+int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS],
+                      int crab[][PBA_CRAB_FIELDS]);
 extern int port_pba_entity[PBA_MEMBERS];
 void port_pba_scale(unsigned char *record, int member);
 int port_pba_read(const char *name, PbaSpec *out);

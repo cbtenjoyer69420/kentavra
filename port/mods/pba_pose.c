@@ -38,30 +38,72 @@ static Vec bend(Vec root, Vec end, Vec pole, Vec upper, Vec lower)
     return p2 > 1 && h2 > 0 ? shift(m, across, sqrt(h2 / p2)) : m;
 }
 
-/* Pairs of toe, ankle, knee and hip. The hind foot on a given side
- * follows the opposite forefoot, giving a diagonal gait without a clock.
- * Offset the feet more than the hips so the torso stays connected. */
+/* Both visual rigs use the same native footfall, including turns, crouches,
+ * flight and the ankle positions stored in a replay. The crab ends in a
+ * point instead of a separate boot. Move the ankle out to the wider track
+ * and carry its clearance across the terrain to the point of contact. */
+static PbaLeg walker_leg(const Vec *src, int side, int rear, Vec forward, Vec across,
+                         int crab, fix boot, fix (*ground)(fix,fix))
+{
+    int driver=side^rear;
+    double sign=side ? 1 : -1;
+    Vec hip=src[6+side], root, end;
+    Vec pole=rear ? delta((Vec){0},forward) : forward;
+    Vec upper=delta(src[4+driver],src[6+driver]);
+    Vec lower=delta(src[2+driver],src[4+driver]);
+    if (!rear) {
+        root=shift(hip,forward,.20);
+        end=shift(src[2+side],forward,.50);
+    } else {
+        root=shift(shift(hip,forward,-.22),across,.08*sign);
+        Vec step=delta(src[2+driver],src[6+driver]);
+        end=shift(shift(shift(root,step,1),forward,-.40),across,.36*sign);
+    }
+    if (crab) {
+        /* Fixed socket and link dimensions in shoulder spans. Only the
+         * leg geometry changes. Never move the pelvis or steer the hull. */
+        double span=sqrt(dot(across,across));
+        root=shift(shift(root,across,sign*(rear ? .50 : .68)),forward,rear ? -.22 : -.18);
+        root.y-=(fix)(span*(rear ? .08 : .16));
+        end=shift(end,across,sign*(rear ? .95 : 1.38));
+        end.y+=boot;
+        Vec ankle=src[2+driver];
+        if (ground && (unsigned)end.z<0x2000000 && (unsigned)end.x<0x2000000 &&
+            (unsigned)ankle.z<0x2000000 && (unsigned)ankle.x<0x2000000) {
+            double dz=(double)ground(end.z,end.x)-ground(ankle.z,ankle.x);
+            if (fabs(dz)<span*.65) end.y-=(fix)dz;
+        }
+        pole=shift(pole,across,sign*1.65);
+        /* Leave knee travel at the native runner's longest lateral step. */
+        upper=shift((Vec){0},across,1.13);
+        lower=shift((Vec){0},across,1.34);
+    }
+    return (PbaLeg){root,bend(root,end,pole,upper,lower),end};
+}
+
+void port_pba_crab_legs(PbaLeg out[4], const Vec *src, fix boot, fix (*ground)(fix,fix))
+{
+    Vec across=delta(src[11],src[10]);
+    across.y=0;
+    Vec forward={-across.z,0,across.x};
+    for (int i=0;i<4;i++)
+        out[i]=walker_leg(src,i/2,i%2,forward,across,1,boot,ground);
+}
+
 static void legs(Vec *j, Vec *rear, const Vec *src, Vec forward, Vec across)
 {
-    for (int side = 0; side < 2; side++) {
-        int other = side ^ 1;
-        double sign = side ? 1 : -1;
-        Vec hip = src[6+side], front = shift(hip, forward, 0.20);
-        Vec foot = shift(src[2+side], forward, 0.50);
-        j[6+side] = front;
-        j[4+side] = bend(front, foot, forward, delta(src[4+side], hip), delta(src[2+side], src[4+side]));
-        j[2+side] = foot;
-        j[side] = shift(src[side], forward, 0.50);
-
-        Vec root = shift(shift(hip, forward, -0.22), across, 0.08*sign);
-        Vec step = delta(src[2+other], src[6+other]);
-        Vec hind = shift(shift(shift(root, step, 1), forward, -0.40), across, 0.36*sign);
-        Vec back = delta((Vec){0}, forward);
-        rear[6+side] = root;
-        rear[4+side] = bend(root, hind, back, delta(src[4+other], src[6+other]),
-                            delta(src[2+other], src[4+other]));
-        rear[2+side] = hind;
-        rear[side] = shift(hind, delta(src[other], src[2+other]), 1);
+    for (int side=0;side<2;side++) {
+        PbaLeg front=walker_leg(src,side,0,forward,across,0,0,NULL);
+        PbaLeg hind=walker_leg(src,side,1,forward,across,0,0,NULL);
+        j[6+side]=front.hip;
+        j[4+side]=front.knee;
+        j[2+side]=front.foot;
+        j[side]=shift(src[side],forward,.50);
+        rear[6+side]=hind.hip;
+        rear[4+side]=hind.knee;
+        rear[2+side]=hind.foot;
+        int other=side^1;
+        rear[side]=shift(hind.foot,delta(src[other],src[2+other]),1);
     }
 }
 
@@ -129,6 +171,20 @@ int port_pba_pose(PbaPose *out, const Skel *src, const PbaSpec *kit)
 static unsigned little16(const unsigned char *p)
 {
     return p[0] | (unsigned)p[1] << 8;
+}
+
+int port_pba_decode_jets(PbaJets *out, const unsigned char *p, unsigned size)
+{
+    out->count = 0;
+    if (!p || size < 5 || memcmp(p, "KJT1", 4) || p[4] > PBA_JETS || size != 5u + 6u*p[4]) return 0;
+    for (int i = 0; i < p[4]; i++)
+        for (int d = 0; d < 3; d++) {
+            int v = (int16_t)little16(p + 5 + i*6 + d*2);
+            if (v < -400 || v > 400) return 0;
+            out->offset[i][d] = v;
+        }
+    out->count = p[4];
+    return 1;
 }
 
 /* KRG1 is a counted, parent-before-child tree, followed by a loop of

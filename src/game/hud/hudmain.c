@@ -1230,6 +1230,12 @@ void port_hud_aim_sign(void)
     uchar *p;
     int on, i, n;
 
+    if (extra_weapon_count && game_camera_38FB20 == 0 && EYE_ENT == game_player_entity &&
+        w && tnm_state_ptr && mod_player_weapon(NULL)) {
+        hud_aim_point(&pt);
+        arsenal_track(&hud_ffview, game_camera, pt.x, pt.y);
+    }
+
     if (cur != 0)                       /* the game has set a pointer since: no sign shows */
         sign_from = 0;
     on = port_aim_sign && game_camera_38FB20 == 0 && EYE_ENT == game_player_entity &&

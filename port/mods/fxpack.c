@@ -29,7 +29,9 @@
 #include "port.h"
 #include "fxpack.h"
 #include "pba.h"
+#include "parts.h"
 #include "sharp3d.h"
+#include "mod_catalog.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -68,7 +70,27 @@ typedef struct {
 typedef struct { PbaAnim part[PBA_PARTS][PBA_SIDES][PBA_DIRS]; } PbaArt;
 static PbaArt pba[PBA_SUITS + 1], squad_art[PBA_MEMBERS];
 static PbaArt *wearer[PBA_MEMBERS];
+static PbaJets jets[PBA_MEMBERS];
+
+const PbaJets *port_pba_jets(int entity)
+{
+    for (int i = 0; i < PBA_MEMBERS; i++)
+        if (port_pba_entity[i] == entity && wearer[i]) {
+            const PbaJets *j = &jets[wearer[i] - squad_art];
+            return j->count ? j : NULL;
+        }
+    return NULL;
+}
 static PbaRig custom_rigs[PBA_MEMBERS][PBA_CLIPS];
+static PartSet part_sets[PBA_MEMBERS];
+static unsigned char *part_data[PBA_MEMBERS];
+
+const PartSet *port_pba_parts(int member)
+{
+    if ((unsigned)member >= PBA_MEMBERS || !wearer[member]) return NULL;
+    PartSet *set = &part_sets[wearer[member] - squad_art];
+    return set->nodes ? set : NULL;
+}
 static const char *clip_files[PBA_CLIPS] = {
     "pose.krg", "Animations/idle.krg", "Animations/walk.krg", "Animations/run.krg",
     "Animations/crouch.krg", "Animations/low.krg", "Animations/rise.krg",
@@ -835,8 +857,12 @@ static int SDLCALL load_thread(void *unused)
     if (strcmp(obj_loaded, want_obj))
         load_pack(1, want_obj);
     if (memcmp(&kit_loaded, &want_kit, sizeof kit_loaded)) {
-        for (int i = 0; i < PBA_MEMBERS; i++)
+        for (int i = 0; i < PBA_MEMBERS; i++) {
             if (wearer[i] == &squad_art[i]) clear_pba(&squad_art[i]);
+            SDL_free(part_data[i]);
+            part_data[i] = NULL;
+            part_sets[i].nodes = 0;
+        }
         memset(wearer, 0, sizeof wearer);
         gesture = NULL;
         memset(playback,0,sizeof playback);
@@ -850,6 +876,7 @@ static int SDLCALL load_thread(void *unused)
                     extra[i][state][k] = NULL;
                 }
         memset(custom_rigs, 0, sizeof custom_rigs);
+        memset(jets, 0, sizeof jets);
         invalid_clips = 0;
         player_count = 0;
         kit_loaded = want_kit;
@@ -878,6 +905,27 @@ static int SDLCALL load_thread(void *unused)
             }
             for (int state = 0; state < EXTRA_GROUPS; state++)
                 load_extras(i,state,dir,name);
+            snprintf(path, sizeof path, "%s/jets.kjt", dir);
+            if (port_mod_type(path) == 1) {
+                unsigned char *bytes = port_mod_load(path, &size);
+                int ok = bytes && size <= 5 + 6*PBA_JETS && port_pba_decode_jets(&jets[i], bytes, (unsigned)size);
+                if (!ok) invalid_clips++;
+                port_log("PBA: %s %s jets.kjt\n", name, ok ? "loaded" : "ignored invalid");
+                SDL_free(bytes);
+            }
+            snprintf(path, sizeof path, "%s/parts.ksp", dir);
+            if (port_mod_type(path) == 1) {
+                part_data[i] = port_mod_load(path, &size);
+                if (parts_decode(&part_sets[i], part_data[i], size, &custom_rigs[i][PBA_BASE])) {
+                    port_log("PBA: %s loaded %d depth sprites at %d pixels per span\n",
+                             name, part_sets[i].nodes * PART_VIEWS * PART_LEVELS, part_sets[i].scale);
+                } else {
+                    SDL_free(part_data[i]);
+                    part_data[i] = NULL;
+                    invalid_clips++;
+                    port_log("PBA: %s invalid parts.ksp or missing base rig\n", name);
+                }
+            }
             int count = load_pba_art(dir, wearer[i], &pixels);
             player_count += count;
             port_log("PBA: %s loaded %d external sprites\n", name, count);
@@ -1009,9 +1057,15 @@ static int list_mods(char out[][64], int max, int player)
                 ;
             if (j < m)
                 continue;                           /* a folder of that name came first */
+            if (player==2) {
+                snprintf(p,sizeof p,"%s/%s%s",port_mods_dir,all[i],zip ? ".zip" : "");
+                if (!is_dir(p)) continue;
+                snprintf(out[m++],64,"%s",all[i]);
+                continue;
+            }
             if (player) {
                 snprintf(p, sizeof p, "%s/%s%s/PBA", port_mods_dir, all[i], zip ? ".zip" : "");
-                if (pba_name_valid(all[i]) && is_dir(p))
+                if (pba_name_valid(all[i]) && is_dir(p) && !mod_suit_hidden(all[i]))
                     snprintf(out[m++], 64, "%s", all[i]);
                 continue;
             }
@@ -1025,6 +1079,13 @@ static int list_mods(char out[][64], int max, int player)
         }
     }
     return m;
+}
+
+int mod_catalog(char out[][64], int max)
+{
+    int n = list_mods(out,max,2);
+    qsort(out,n,64,by_row);
+    return n;
 }
 
 int port_mod_sets(char out[][64], int max)
@@ -1049,6 +1110,12 @@ void port_mod_set_info(const char *set, char *out, size_t n)
     out[0] = 0;
     if (!port_mods_dir[0])
         return;
+    ModInfo m;
+    if (mod_manifest(set,&m)>0) {
+        snprintf(out,n,"%s%s%s%s%s",m.name,*m.version ? " " : "",m.version,
+                 *m.author ? " by " : "",m.author);
+        return;
+    }
     snprintf(path, sizeof path, "%s/%s", port_mods_dir, set);
     if (!is_dir(path))
         snprintf(path, sizeof path, "%s/%s.zip", port_mods_dir, set);

@@ -238,8 +238,17 @@ partial class PoseEditor
         // Local offsets interpolate linearly in KRG1, so the world path is
         // also piecewise linear. Walk only the selected node's ancestors.
         var points = new PointF[rig.Keys.Count + 1];
+        int ms = 0;
         for (int k = 0; k < rig.Keys.Count; k++)
         {
+            if (NativeLegs && sprites.Parts.Leg(joint))
+            {
+                var nodes = rig.Sample(ms);
+                sprites.Parts.ApplyLegs(nodes, legMotion, ms, rig.Period);
+                points[k] = project(nodes[joint+1]);
+                ms += rig.Keys[k].Ms;
+                continue;
+            }
             var pos = new double[3];
             for (int i = joint; i >= 0; i = rig.Nodes[i].Parent - 1)
                 for (int d = 0; d < 3; d++)
@@ -313,7 +322,7 @@ partial class PoseEditor
             if (e.Button == MouseButtons.Left)
             {
                 pan = PointF.Empty;
-                zoom = rig.FitScale(view.ClientSize, 1.2f) / 1.2f;
+                zoom = rig.FitScale(view.ClientSize, 1.2f, sprites) / 1.2f;
                 yaw = -.74;
                 view.Invalidate();
             }

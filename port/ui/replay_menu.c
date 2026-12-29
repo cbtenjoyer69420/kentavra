@@ -15,6 +15,8 @@
 #include "avi.h"
 #include "replay_encoder.h"
 #include "gpuland.h"
+#include "mod_catalog.h"
+#include "sharp3d.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -37,14 +39,17 @@ extern volatile int port_audio_mute;
 #define PANEL 0x101111
 #define BASE 0x050606
 
-static SDL_AtomicInt opened;
+static SDL_AtomicInt opened, live;
 static SDL_Renderer *renderer;
 static SDL_Texture *atlas, *picture, *helmet;
 static stbtt_bakedchar glyph[96];
 static int pic_w, pic_h, uploaded = -1, uploaded_mode;
 static float k, left, top, mx, my;
 static int screen_w, screen_h;
-static SDL_FRect entry;
+static SDL_FRect entry, mods_entry;
+static int browsing_mods, warning, missing_count;
+static char missing[9][96];
+static const char *const replay_pack_kind[] = {"Resources","Cockpits","Arms","Effects","Objects"};
 static Replay movie;
 static ReplayCamera camera;
 static float pending_dx, pending_dy, pending_wheel;
@@ -462,6 +467,8 @@ static void toggle_video(void)
 }
 
 int replay_menu_open(void) { return SDL_GetAtomicInt(&opened); }
+int replay_live(void) { return SDL_GetAtomicInt(&live); }
+int replay_hold(void) { return replay_menu_open() && !replay_live(); }
 int replay_look(void) { return !port_options_open && (photo || (playing && camera.mode >= RP_ORBIT)) && hidden; }
 
 void replay_renderer_gone(void)
@@ -554,6 +561,31 @@ static void filename(int i, char path[1400])
     snprintf(path, 1400, "%s/%s", dir, names[i]);
 }
 
+static void check_mods(void)
+{
+    missing_count = 0;
+    if (!movie.file) return;
+    for (int i=0;i<PBA_MEMBERS;i++) {
+        const char *name=movie.tape.pba.member[i].name;
+        if (!*name) continue;
+        int j=0;
+        while (j<i && SDL_strcasecmp(movie.tape.pba.member[j].name,name)) j++;
+        PbaSpec spec;
+        if (j==i && !port_pba_read(name,&spec))
+            snprintf(missing[missing_count++],96,"%s    /    Suit",name);
+    }
+    for (int i=0;i<5;i++) {
+        const char *name=movie.tape.packs[i];
+        if (!*name) continue;
+        char dir[1300];
+        if (i) port_pack_dir(replay_pack_kind[i],name,dir,sizeof dir);
+        if (i ? port_mod_type(dir)!=2 : !mod_has_resources(name))
+            snprintf(missing[missing_count++],96,"%s    /    %s",name,replay_pack_kind[i]);
+        else if (!i && SDL_strcasecmp(name,port_resource_name))
+            snprintf(missing[missing_count++],96,"%s    /    Resources inactive",name);
+    }
+}
+
 static void select_row(int i)
 {
     char path[1400];
@@ -565,6 +597,8 @@ static void select_row(int i)
         filename(selected, path);
         bad = !replay_load(&movie,path);
     }
+    warning = 0;
+    check_mods();
 }
 
 static void refresh(void)
@@ -592,6 +626,8 @@ static void show_library(void)
 
 static void back(void)
 {
+    browsing_mods = warning = 0;
+    SDL_SetAtomicInt(&live,0);
     stop_video(1);
     drag = hidden = photo = snapshot = preparing = loading = 0;
     native = NULL;
@@ -614,6 +650,14 @@ static void back(void)
 static void start(void)
 {
     if (!movie.file) return;
+    if (!warning) {
+        check_mods();
+        if (missing_count) {
+            warning=1;
+            return;
+        }
+    }
+    warning=0;
     preparing = 1;
     packet_percent = 0;
     prepare_start = port_now_us();
@@ -678,6 +722,11 @@ static void prepare(void)
 
 static void toggle_record(void)
 {
+    if (!game_in_mission) {
+        replay_set_auto(!replay_auto());
+        snprintf(message,sizeof message,"Automatic mission recording %s for this session.",replay_auto() ? "on" : "off");
+        return;
+    }
     int on = !replay_wanted();
     replay_arm(on);
     if (on) {
@@ -742,7 +791,15 @@ static void photo_reset(void)
     camera.pitch = native->eye.pitch/10430.378f;
 }
 
-static void enter_photo(void)
+static void camera_live(int on)
+{
+    port_audio_mute = on ? old_mute : 1;
+    port_music_pause(!on);
+    SDL_SetAtomicInt(&live,on);
+    last_us = port_now_us();
+}
+
+static void enter_photo(int moving)
 {
     if (!replay_menu_open()) {
         old_mute = port_audio_mute;
@@ -754,6 +811,7 @@ static void enter_photo(void)
     SDL_CreateDirectory(dir);
     photo = hidden = paused = 1;
     photo_reset();
+    if (photo && moving) camera_live(1);
     last_us = port_now_us();
 }
 
@@ -850,7 +908,8 @@ static void click(void)
             if (selected == i) start();
             else select_row(i);
         } else if (hit(432,58,203,38)) open_keys();
-        else if (game_in_mission && hit(44,93,290,38)) enter_photo();
+        else if (game_in_mission && hit(44,93,290,38)) enter_photo(0);
+        else if (game_in_mission && hit(344,93,286,38)) enter_photo(1);
         else if (hit(654,58,262,38)) toggle_record();
         else if (hit(550,454,366,38)) start();
         else if (hit(44,520,64,38)) action(SDL_SCANCODE_PAGEUP);
@@ -895,20 +954,29 @@ static void camera_input(float dx, float dy, float wheel)
     } else replay_camera_move(&camera,photo ? NULL : &movie,0,dx,dy,wheel);
 }
 
+#include "mod_browser.inc"
+
 int replay_event(const SDL_Event *e)
 {
     int down = e->type == SDL_EVENT_KEY_DOWN;
     int button_event = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP;
     int hotkey = down && e->key.scancode == SDL_SCANCODE_R && (e->key.mod & SDL_KMOD_ALT);
+    int alt_f = down && e->key.scancode == SDL_SCANCODE_F && (e->key.mod & SDL_KMOD_ALT);
+    int alt_p = down && e->key.scancode == SDL_SCANCODE_P && (e->key.mod & SDL_KMOD_ALT);
     if (!replay_menu_open()) {
         if (port_options_open || port_game_options_up || port_game_typing || port_game_dialog_up ||
             port_missions_open || port_ms_fading || port_movies_open || !renderer) return 0;
-        if (game_in_mission && down && e->key.scancode == SDL_SCANCODE_P && (e->key.mod & SDL_KMOD_ALT)) {
-            if (!e->key.repeat) enter_photo();
+        if (game_in_mission && (alt_p || alt_f)) {
+            if (!e->key.repeat) enter_photo(alt_f);
             return 1;
         }
         int debrief = !game_in_mission && port_video.w==640 && port_video.h==480 &&
                       shell_screen>=21 && shell_screen<=24;
+        if (down && port_menu_replays && !game_in_mission && (e->key.mod & SDL_KMOD_ALT) &&
+            e->key.scancode==SDL_SCANCODE_M) {
+            if (!e->key.repeat) open_mods();
+            return 1;
+        }
         if (hotkey && (game_in_mission || port_menu_replays || debrief)) {
             if (!e->key.repeat) show_library();
             return 1;
@@ -916,6 +984,10 @@ int replay_event(const SDL_Event *e)
         if (button_event && port_menu_replays && e->button.button == SDL_BUTTON_LEFT) {
             float x, y;
             SDL_RenderCoordinatesFromWindow(renderer,e->button.x,e->button.y,&x,&y);
+            if (port_video.w == 640 && port_video.h == 480 && SDL_PointInRectFloat(&(SDL_FPoint){x,y},&mods_entry)) {
+                if (e->type==SDL_EVENT_MOUSE_BUTTON_UP) open_mods();
+                return 1;
+            }
             if (port_video.w == 640 && port_video.h == 480 && SDL_PointInRectFloat(&(SDL_FPoint){x,y},&entry)) {
                 if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) show_library();
                 return 1;
@@ -924,6 +996,7 @@ int replay_event(const SDL_Event *e)
         return 0;
     }
     if (port_options_open) return 0; /* the shared key editor handles the event */
+    if (browsing_mods || warning) return mod_event(e);
     if (preparing) {
         if (down && (e->key.scancode==SDL_SCANCODE_ESCAPE || hotkey)) {
             replay_viewer_end();
@@ -935,13 +1008,15 @@ int replay_event(const SDL_Event *e)
     }
     if (down) {
         SDL_Scancode raw = e->key.scancode;
-        int alt_p = raw==SDL_SCANCODE_P && (e->key.mod & SDL_KMOD_ALT);
         if (raw==SDL_SCANCODE_F2) {
             if (!e->key.repeat) open_keys();
-        } else if (hotkey || raw==SDL_SCANCODE_ESCAPE || (photo && alt_p)) {
+        } else if (hotkey || raw==SDL_SCANCODE_ESCAPE || (photo && (alt_f || alt_p) && replay_live()==!!alt_f)) {
             if (!e->key.repeat) back();
-        } else if (alt_p && !photo && !playing && game_in_mission) {
-            if (!e->key.repeat) enter_photo();
+        } else if ((alt_f || alt_p) && !playing && game_in_mission) {
+            if (!e->key.repeat) {
+                if (photo) camera_live(alt_f);
+                else enter_photo(alt_f);
+            }
         } else {
             SDL_Scancode sc = playing || photo ? replay_keys_translate(raw) : raw;
             if (!e->key.repeat || sc==SDL_SCANCODE_COMMA || sc==SDL_SCANCODE_PERIOD ||
@@ -1141,10 +1216,14 @@ static void library(void)
     }
     label(44,83,34,ACCENT,"MISSION REPLAYS");
     button(432,58,203,"F2    Key bindings",0);
-    if (game_in_mission) button(44,93,290,"Alt + P    Photo mode",0);
-    else label(44,117,18,MUTED,"Alt + P    Photo mode in a mission");
-    button(654,58,262,replay_wanted() ? (replay_status() == RP_RECORDING ? "R    Stop and save" : "R    Cancel recording") :
-           (game_in_mission ? "R    Record from here" : "R    Record next mission"),!replay_wanted());
+    if (game_in_mission) {
+        button(44,93,290,"Alt + P    Photo mode",0);
+        button(344,93,286,"Alt + F    Live freecam",0);
+    } else label(44,117,18,MUTED,"In mission    Alt + P  Photo     Alt + F  Live freecam");
+    if (!game_in_mission)
+        button(654,58,262,replay_auto() ? "R    Auto-save on" : "R    Auto-save off",replay_auto());
+    else button(654,58,262,replay_wanted() ? (replay_status() == RP_RECORDING ? "R    Stop and save" : "R    Cancel recording") :
+           "R    Record from here",!replay_wanted());
     label(654,118,17,MUTED,"Alt + R    Open in a mission");
     box(44,135,872,1,0x474737);
     label(60,161,16,MUTED,"RECORDED");
@@ -1169,8 +1248,9 @@ static void library(void)
     box(550,172,366,268,PANEL);
     if (!count) {
         label(60,225,27,WHITE,"No recordings yet");
-        label(60,265,19,MUTED,"Press R to start recording, then close this menu.");
-        label(60,295,19,MUTED,"The mission saves automatically when it ends.");
+        label(60,265,19,MUTED,game_in_mission ? (replay_wanted() ? "This mission is being recorded." : "Press R to record from here.") :
+              replay_auto() ? "Auto-save is on for future missions." : "Press R to enable automatic recording.");
+        label(60,295,19,MUTED,"Recordings save when the mission ends.");
         label(60,325,19,MUTED,"To save early, open Alt + R and stop recording.");
         label(590,300,18,MUTED,"NO VIDEO");
     } else {
@@ -1180,13 +1260,14 @@ static void library(void)
         label(198,545,19,MUTED,text);
         if (!bad && movie.file) {
             feed((SDL_FRect){left+550*k,top+172*k,366*k,268*k},RP_CLEAN,1);
-            button(550,454,366,"Enter    Play replay",1);
+            button(550,454,366,missing_count ? "Enter    Review missing mods" : "Enter    Play replay",1);
             char version=movie.head.magic[6];
-            const char *kind=version=='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
+            const char *kind=version=='A' ? "Modded" : version>='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
                              version=='4' ? "HD + FX" : version=='3' ? "Legacy / stereo" : "Legacy / silent";
             size_t bytes=movie.head.index+movie.head.frames*sizeof(ReplayIndex);
             snprintf(text,sizeof text,"%u frames    %.1f MB    %s",movie.head.frames,bytes/1e6,kind);
             label(550,523,18,MUTED,text);
+            if (missing_count) label(550,548,17,GOLD,"Missing or inactive mod content");
         } else {
             label(575,298,22,GOLD,"This replay cannot be opened.");
             label(575,328,18,MUTED,"Damaged or incompatible recording.");
@@ -1386,7 +1467,10 @@ static void playback(void)
         replay_prefetch(&movie,frame_at(advance(step)),&next_camera,(float)step);
     }
     if (native) replay_submit_scene();
-    if (!photo) play_audio();
+    if (!photo) {
+        replay_listen(&movie,native && camera.mode>=RP_CHASE ? &native->eye : NULL);
+        play_audio();
+    }
     if (camera.mode >= RP_ORBIT && !native && !photo && !replay_viewer_available())
         choose_camera(RP_ORBIT);
     if (capture && hd && !native) stop_video(0);
@@ -1448,7 +1532,8 @@ static void playback(void)
     if (!hidden && photo) {
         box(28,540,904,84,BASE);
         char line[180];
-        snprintf(line,sizeof line,"PHOTO MODE     %.8s %.8s %.8s %.8s  Fly     %.8s / %.8s  Height     %.8s / %.8s  Roll     %.8s / %.8s  Lens",
+        snprintf(line,sizeof line,"%s     %.8s %.8s %.8s %.8s  Fly     %.8s / %.8s  Height     %.8s / %.8s  Roll     %.8s / %.8s  Lens",
+                 replay_live() ? "LIVE CAM" : "PHOTO MODE",
                  KEY_NAME(W),KEY_NAME(A),KEY_NAME(S),KEY_NAME(D),KEY_NAME(X),KEY_NAME(LCTRL),KEY_NAME(Q),KEY_NAME(E),KEY_NAME(Z),KEY_NAME(C));
         label(44,570,17,ACCENT,line);
         snprintf(line,sizeof line,"%.10s  Save PNG     %.10s  Video     %.10s  Reset     %.10s  Hide     F2  Keys     Esc  Return",
@@ -1464,6 +1549,7 @@ static void playback(void)
 void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
 {
     if (w < 1 || h < 1) return;
+    if (photo && !game_in_mission) back();
     renderer = s;
     screen_w = w;
     screen_h = h;
@@ -1471,6 +1557,7 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
     left = (w-960*k)/2;
     top = (h-640*k)/2;
     entry = (SDL_FRect){view->x+mod_buttons[2].x*view->w/640,view->y+mod_buttons[2].y*view->h/480,144*view->w/640,24*view->h/480};
+    mods_entry = (SDL_FRect){view->x+mod_buttons[3].x*view->w/640,view->y+mod_buttons[3].y*view->h/480,entry.w,entry.h};
     int state = replay_status();
     if (state != last_status) {
         last_status = state;
@@ -1479,7 +1566,7 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
                           state == RP_SAVED ? "Replay saved." : "";
         snprintf(message,sizeof message,"%s",msg);
         notice_until = port_now_us()+4000000;
-        if (replay_menu_open() && !photo && !playing && (state == RP_SAVED || state == RP_FULL))
+        if (replay_menu_open() && !browsing_mods && !photo && !playing && (state == RP_SAVED || state == RP_FULL))
             refresh();
     }
     if (!replay_menu_open()) {
@@ -1496,9 +1583,10 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
         port_options_render(s,&(SDL_FRect){0,0,w,h});
         return;
     }
-    if (!recording()) probe_encoder(1);
+    if (!browsing_mods && !recording()) probe_encoder(1);
     if (playing || photo) replay_gpu_target(s);
-    if (preparing) prepare();
+    if (browsing_mods || warning) draw_mods();
+    else if (preparing) prepare();
     else if (playing || photo) playback();
     else library();
     if (!hidden) {

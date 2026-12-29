@@ -39,6 +39,9 @@
  */
 #include "g6_c.h"
 #include "g6_b.h"     /* added at the G5-G8 merge */
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+#endif
 
 #define MAP_ROW(y) (((uchar **)(game_map_35BFB4 + 0x84E))[y])
 
@@ -333,8 +336,9 @@ static void fx_death(short slot, GameEntity *E)
 }
 #endif
 
-void sfx_28C714(SfxDesc *D, long ent, fix *pos)
+static long spawn_effect(SfxDesc *D, long ent, fix *pos)
 {
+    long particles = -1;
     GridObjDesc d;
     short e1 = 0, s1 = 0, e3 = 0, s3 = 0, e4 = 0, s4 = 0, e5 = 0, s5 = 0;
     GameEntity *E;
@@ -342,7 +346,7 @@ void sfx_28C714(SfxDesc *D, long ent, fix *pos)
     SfxObj *r;
     uchar *cell;
     long cx, cy, kind;
-    if (!D) return;
+    if (!D) return -1;
 #ifndef TN_WATCOM_ABI
     port_sfx_kill = D == &sfx_dyn;      /* G19: something destroyed (sfx_28C300) */
 #endif
@@ -392,14 +396,22 @@ void sfx_28C714(SfxDesc *D, long ent, fix *pos)
     if (D->ptype) {
         if (D->type == 0x1D) {
             if (e1 && !sfx_28D368(s1, D->ptype, &d, (short)ent)) grid_295730(e1);
+            else if (e1) particles = SFX_OBJ(s1)->fx.handle;
         } else if (sfx_28D0F4(&e5, &s5, 0x1D, 0, &d)) {
             if (!sfx_28D368(s5, D->ptype, &d, 0)) grid_295730(e5);
+            else particles = SFX_OBJ(s5)->fx.handle;
         }
     }
     if (D->debris) sfx_28BEFC(D->debris, &d, (short)ent);
 #ifndef TN_WATCOM_ABI
     port_sfx_kill = 0;
 #endif
+    return particles;
+}
+
+void sfx_28C714(SfxDesc *D, long ent, fix *pos)
+{
+    spawn_effect(D, ent, pos);
 }
 
 void sfx_28CB24(long h, long ent)
@@ -417,9 +429,55 @@ void sfx_28CB58(long ent, fix t)
         sfx_28C714(&sfx_burn_fx, (short)ent, &E->x);
 }
 
+#ifndef TN_WATCOM_ABI
+/* Share the existing burst across the nozzles. Keep its particle budget,
+ * velocity spread and RNG sequence, including at reduced detail. */
+static void jump_exhaust(short ent, const PbaJets *jets)
+{
+    static unsigned next[GAME_MAX_PBA];
+    int slot = ENT(ent)->slot;
+    const uchar *bp = (const uchar *)&game_pba[slot] + 0xDE;
+    const fix *pelvis = (const fix *)(bp + 0xD1 + 8*12);
+    fix span = *(const fix *)(bp + 0x1D5);
+    ushort heading = *(const ushort *)(bp + 0x227);
+    fix c = fix_cos(heading), s = fix_sin(heading), pos[PBA_JETS][3];
+    int first = next[slot] % jets->count;
+    for (int i = 0; i < jets->count; i++) {
+        const int16_t *p = jets->offset[(first+i) % jets->count];
+        fix x = span*p[0]/100, y = span*p[1]/100;
+        pos[i][0] = pelvis[0] + fix_mul(c,y) - fix_mul(s,x);
+        pos[i][1] = pelvis[1] + fix_mul(s,y) + fix_mul(c,x);
+        pos[i][2] = pelvis[2] + span*p[2]/100;
+    }
+    long h = spawn_effect(&sfx_heat_fx, ent, pos[0]);
+    if (h < 0 || jets->count == 1) return;
+    long g = ptc_handles[h];
+    if (g < 0 || !ptc_groups[g].scale) return;
+    int scale = ptc_groups[g].scale, step = ptc_groups[g].mode ? 2 : 1;
+    long start = ptc_start[g], count = ptc_start[g+1] - start;
+    for (long k = 0; k < count; k++) {
+        Particle *p = &ptc_parts[start+k];
+        fix *q = pos[(k/step) % jets->count];
+        p->x += (q[0] - pos[0][0])/scale;
+        p->y += (q[1] - pos[0][1])/scale;
+        p->z += (q[2] - pos[0][2])/scale;
+    }
+    next[slot] = (first + (count+step-1)/step) % jets->count;
+}
+#endif
+
 void sfx_28CBD0(long ent, fix dt, long n)
 {
     sfx_ptc_scale = dt;
+#ifndef TN_WATCOM_ABI
+    if (n == 15 && ENT(ent)->cls == 1 && (unsigned)ENT(ent)->slot < GAME_MAX_PBA) {
+        const PbaJets *jets = port_pba_jets((short)ent);
+        if (jets) {
+            jump_exhaust((short)ent, jets);
+            return;
+        }
+    }
+#endif
     sfx_28C714(&sfx_heat_fx, (short)ent, &ENT(ent)->x);
 }
 

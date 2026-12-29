@@ -45,6 +45,8 @@ uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uc
     if (spec && spec->name[0]) {
         /* Only player types 14..17 use the shared player damage systems. */
         kind = (member ? 0 : 14) + spec->base;
+    }
+    if (spec && pba_fixed_loadout(spec)) {
         memcpy(kit, tmpl, sizeof kit);
         memcpy(kit + 8, spec->weapon, 4);
         for (int i=0;i<4;i++) {

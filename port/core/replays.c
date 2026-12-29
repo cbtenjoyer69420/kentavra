@@ -16,6 +16,9 @@ extern long game_359708;
 extern char mission_file_name[];
 extern uchar game_in_mission, game_paused;
 static SDL_AtomicInt armed, status;
+static SDL_AtomicInt auto_disabled;
+int replay_auto(void) { return !SDL_GetAtomicInt(&auto_disabled); }
+void replay_set_auto(int enabled) { SDL_SetAtomicInt(&auto_disabled,!enabled); }
 static Replay writer;
 #define STATE_SIZE offsetof(ReplayFrame,pixels)
 #define DATA_START (sizeof(ReplayHeader) + sizeof(writer.terrain))
@@ -49,12 +52,22 @@ int demo_valid_tick(const DemoTape *t, unsigned i)
     return p == end;
 }
 
-static uint32_t tape_crc(const DemoTape *t)
+/* V8 has the same four members, each ending before the exact ratings.
+ * Use the on-disk stride for both IO and checksum. */
+static size_t member_size(char version)
+{
+    return version=='8' ? offsetof(PbaSpec,kph10) : sizeof(PbaSpec);
+}
+
+static uint32_t tape_crc(const DemoTape *t, char version)
 {
     DemoInfo info = t->info;
     info.crc = 0;
     uint32_t crc = SDL_crc32(0,&info,sizeof info);
-    if (pba_any(&t->pba)) crc = SDL_crc32(crc,&t->pba,sizeof t->pba);
+    if (version=='A') crc=SDL_crc32(crc,t->packs,sizeof t->packs);
+    if (pba_any(&t->pba))
+        for (int i=0;i<PBA_MEMBERS;i++)
+            crc=SDL_crc32(crc,&t->pba.member[i],member_size(version));
     crc = SDL_crc32(crc,t->events,info.bytes);
     return SDL_crc32(crc,t->ticks,info.steps*sizeof(DemoTick));
 }
@@ -109,12 +122,25 @@ static int load_tape(Replay *r)
     size_t bytes = d->steps*sizeof(DemoTick);
     uint32_t sizes[2]={d->bytes,bytes};
     r->data_end -= sizeof *d;
-    if (r->head.magic[6] == '8') {
-        if (r->data_end < sizeof t->pba) return 0;
-        r->data_end -= sizeof t->pba;
+    if (r->head.magic[6]=='A') {
+        if (r->data_end < sizeof t->packs) return 0;
+        r->data_end -= sizeof t->packs;
         if (SDL_SeekIO(r->file,r->data_end,SDL_IO_SEEK_SET)<0 ||
-            SDL_ReadIO(r->file,&t->pba,sizeof t->pba)!=sizeof t->pba || !pba_loadout_valid(&t->pba))
-            return 0;
+            SDL_ReadIO(r->file,t->packs,sizeof t->packs)!=sizeof t->packs) return 0;
+        for (int i=0;i<5;i++) {
+            const char *s=t->packs[i];
+            if (!memchr(s,0,64) || strpbrk(s,"/\\:") || !strcmp(s,".") || !strcmp(s,"..")) return 0;
+        }
+    }
+    if (r->head.magic[6] >= '8') {
+        size_t stride=member_size(r->head.magic[6]);
+        if (r->data_end < stride*PBA_MEMBERS) return 0;
+        r->data_end -= stride*PBA_MEMBERS;
+        if (SDL_SeekIO(r->file,r->data_end,SDL_IO_SEEK_SET)<0) return 0;
+        memset(&t->pba,0,sizeof t->pba);
+        for (int i=0;i<PBA_MEMBERS;i++)
+            if (SDL_ReadIO(r->file,&t->pba.member[i],stride)!=stride) return 0;
+        if ((r->head.magic[6]!='A' || pba_any(&t->pba)) && !pba_loadout_valid(&t->pba)) return 0;
     }
     if (r->decoder) {
         if (r->data_end < sizeof sizes) return 0;
@@ -132,7 +158,7 @@ static int load_tape(Replay *r)
         if (!read_blob(r,t->events,d->bytes,sizes[0]) || !read_blob(r,t->ticks,bytes,sizes[1])) return 0;
     } else if (SDL_ReadIO(r->file,t->events,d->bytes)!=d->bytes ||
                SDL_ReadIO(r->file,t->ticks,bytes)!=bytes) return 0;
-    if (memcmp(t->events,"\xf8\x04\xf9",3) || tape_crc(t)!=d->crc ||
+    if (memcmp(t->events,"\xf8\x04\xf9",3) || tape_crc(t,r->head.magic[6])!=d->crc ||
         t->ticks[d->steps-1].end!=d->bytes) return 0;
     for (unsigned i=0; i<d->steps; i++)
         if (!demo_valid_tick(t,i)) return 0;
@@ -144,6 +170,50 @@ void replay_capture_eye(ReplayEye eye)
     writer.frame.eye = eye;
     writer.frame.poses = 0;
 }
+
+/* New recordings already contain world-space joints during the tactical
+ * map. BipedIdleTurn puts joint 8 directly at the entity's X/Y. Keep those
+ * poses even if the simulation used to fill gaps has drifted away. */
+int replay_map_repairs(const ReplayFrame *frame, ReplayEye *eye, ReplayPose *samples, int count)
+{
+    ReplayEye sampled_eye = *eye;
+    *eye = frame->eye;
+    int repairs = 0;
+    for (int j=0; j<count; j++) {
+        ReplayPose *p = &samples[j];
+        if (!p->id || p->id>=GAME_MAX_ENTITIES || p->count<16 || p->count>RP_JOINTS) continue;
+        const GameEntity *e = &game_entities[p->id];
+        const ReplayUnit *u = NULL;
+        for (unsigned i=0; i<frame->pic.count; i++)
+            if (frame->units[i].id==p->id) { u=&frame->units[i]; break; }
+        if (!u || u->cls!=1 || !e->active || e->cls!=1 || e->type!=u->type) continue;
+        const ReplayPose *saved = NULL;
+        for (unsigned i=0; i<frame->poses; i++)
+            if (frame->pose[i].id==p->id) { saved=&frame->pose[i]; break; }
+        if (saved && saved->count==p->count && saved->joints[24]==u->x &&
+            saved->joints[25]==u->y) continue;
+
+        /* Older files may have frozen joints or none at all. Rebase only
+         * the 16 position vectors. The remaining entries are directions. */
+        if ((uint32_t)u->x>=0x2000000 || (uint32_t)u->y>=0x2000000 ||
+            u->z < -0x800000 || u->z > 0x1000000) continue;
+        int32_t dx=u->x-e->x, dy=u->y-e->y, dz=u->z-e->z;
+        for (int k=0; k<16*3; k+=3) {
+            p->joints[k]+=dx;
+            p->joints[k+1]+=dy;
+            p->joints[k+2]+=dz;
+        }
+        if (p->id==frame->pic.player && p->id==game_player_entity) {
+            *eye = sampled_eye;
+            eye->x+=dx;
+            eye->y+=dy;
+            eye->z+=dz;
+        }
+        samples[repairs++]=*p;
+    }
+    return repairs;
+}
+
 void replay_capture_pose(int id, const void *points, int count)
 {
     if (count < 1 || count > RP_JOINTS || writer.frame.poses >= RP_POSES) return;
@@ -193,25 +263,39 @@ static int write_blob(const void *src, size_t size, uint32_t *length)
     return ok;
 }
 
+static int write_kit(const PbaLoadout *kit, char version)
+{
+    if (version<'8') return 1;
+    for (int i=0;i<PBA_MEMBERS;i++)
+        if (!write_bytes(&kit->member[i],member_size(version))) return 0;
+    return 1;
+}
+
 static void finish(int result)
 {
     ReplayHeader *h = &writer.head;
     replay_arm(0);
     if (writer.file) {
         if (result != RP_ERROR && h->frames) {
-            DemoTape *t = &demo_record;
+            /* A mission may end inside a simulation hook. Publish only
+             * complete ticks and leave the recording buffer untouched. */
+            DemoTape completed=demo_record;
+            DemoTape *t=&completed;
+            if (t->info.steps) t->info.bytes=t->ticks[t->info.steps-1].end;
             size_t bytes = t->info.steps*sizeof(DemoTick);
-            t->info.crc = tape_crc(t);
+            t->info.crc = tape_crc(t,h->magic[6]);
             uint32_t sizes[2];
             if (!write_blob(t->events,t->info.bytes,&sizes[0]) ||
                 !write_blob(t->ticks,bytes,&sizes[1]) ||
                 !write_bytes(sizes,sizeof sizes) ||
-                (h->magic[6]=='8' && !write_bytes(&t->pba,sizeof t->pba)) ||
+                !write_kit(&t->pba,h->magic[6]) ||
+                (h->magic[6]=='A' && !write_bytes(t->packs,sizeof t->packs)) ||
                 !write_bytes(&t->info,sizeof t->info))
                 result = RP_ERROR;
             else {
                 h->index += sizes[0] + sizes[1] + sizeof sizes + sizeof t->info;
-                if (h->magic[6]=='8') h->index += sizeof t->pba;
+                if (h->magic[6]>='8') h->index += PBA_MEMBERS*member_size(h->magic[6]);
+                if (h->magic[6]=='A') h->index += sizeof t->packs;
                 if (h->index + h->frames*sizeof *offsets > RP_LIMIT) result=RP_ERROR;
             }
         }
@@ -268,6 +352,12 @@ static int begin(void)
     if (!writer.file) return 0;
     *h = (ReplayHeader){ .magic="TNFRPL7", .mission=game_359708, .index=sizeof *h + sizeof writer.map };
     if (pba_any(&demo_record.pba)) h->magic[6]='8';
+    for (int i=0;i<PBA_MEMBERS;i++) {
+        const PbaSpec *p=&demo_record.pba.member[i];
+        if (p->name[0] && (p->kph10 || p->armor_points || p->energy10)) h->magic[6]='9';
+    }
+    for (int i=0;i<5;i++)
+        if (demo_record.packs[i][0]) h->magic[6]='A';
     compressor=ZSTD_createCCtx();
     if (!compressor) return 0;
     memset(writer.map,0,sizeof writer.map);
@@ -577,6 +667,7 @@ void replay_capture_frame(void)
     h->index += bytes;
     size_t reserve = ZSTD_compressBound(demo_record.info.bytes) +
         ZSTD_compressBound(demo_record.info.steps*sizeof(DemoTick)) + 8 + sizeof(DemoInfo) + sizeof(PbaLoadout);
+    if (h->magic[6]=='A') reserve += sizeof demo_record.packs;
     if (h->frames == RP_MAX_FRAMES || h->index + reserve + PACKET_MAX + sizeof offsets > RP_LIMIT)
         finish(RP_FULL);
 }
@@ -585,7 +676,7 @@ void replay_capture_frame(void)
 static int read_header(SDL_IOStream *file, ReplayHeader *h)
 {
     return SDL_ReadIO(file, h, sizeof *h) == sizeof *h && !memcmp(h->magic,"TNFRPL",6) &&
-           h->magic[6]>='2' && h->magic[6]<='8' && !h->magic[7] &&
+           ((h->magic[6]>='2' && h->magic[6]<='9') || h->magic[6]=='A') && !h->magic[7] &&
            h->frames && h->frames <= RP_MAX_FRAMES && h->duration <= h->frames * 1000 &&
            h->index > sizeof *h && h->index <= RP_LIMIT &&
            SDL_GetIOSize(file) == h->index + h->frames * sizeof(ReplayIndex);
@@ -600,72 +691,174 @@ int replay_header(const char *path, ReplayHeader *h)
     return ok;
 }
 
-/* V7 contains no mixed samples. The viewer's deterministic simulation
- * runs the game's own mixer. Keep its output only while the replay is
- * open, with the same delete-on-close overflow policy as the HUD. */
-#define RAM_BLOCKS 1024u
+/* Temporary per-block audio. The pilot mix and the external camera mix
+ * share sample timing, including seeks, slow motion and video export. */
+#define SOUND_BUDGET (64u*1024*1024)
 extern FILE *replay_temporary_cache(void);
+typedef struct {
+    uint8_t *ram;
+    int64_t offset;
+    unsigned size;
+} AudioBlock;
 typedef struct ReplayAudio {
-    int16_t *blocks[RAM_BLOCKS];
+    AudioBlock *blocks;
+    unsigned resident;
+    int64_t written;
+    uint8_t *scratch;
     FILE *overflow;
     uint64_t frames;
+    int external;
+    ReplayEye eye;
 } ReplayAudio;
+
+void replay_listen(Replay *r, const ReplayEye *eye)
+{
+    if (!r->synth) return;
+    r->synth->external=eye!=NULL;
+    if (eye) r->synth->eye=*eye;
+}
 
 static void close_audio_cache(Replay *r)
 {
     ReplayAudio *a=r->synth;
     if (!a) return;
-    for (unsigned i=0; i<RAM_BLOCKS; i++) SDL_free(a->blocks[i]);
+    for (unsigned i=0; (uint64_t)i*RP_SOUND_BLOCK<a->frames; i++) SDL_free(a->blocks[i].ram);
+    SDL_free(a->blocks);
+    SDL_free(a->scratch);
     if (a->overflow) fclose(a->overflow);
     SDL_free(a);
     r->synth=NULL;
 }
 
-int replay_audio_append(Replay *r, const int16_t *pcm, unsigned frames)
+static int store_audio(Replay *r,const int16_t *pcm,unsigned frames,const uint8_t *voices,unsigned bytes)
 {
-    if (r->head.magic[6]<'7' || !frames || frames>RP_SOUND_BLOCK) return 0;
+    uint64_t total=sample_at(r->head.duration);
+    if (r->head.magic[6]<'7' || !frames || frames>RP_SOUND_BLOCK || !total) return 0;
     if (!r->synth) r->synth=SDL_calloc(1,sizeof(ReplayAudio));
     ReplayAudio *a=r->synth;
-    if (!a || a->frames>=sample_at(r->head.duration) || a->frames%RP_SOUND_BLOCK ||
-        frames!=SDL_min(RP_SOUND_BLOCK,sample_at(r->head.duration)-a->frames)) return 0;
-    unsigned b=a->frames/RP_SOUND_BLOCK;
-    if (b<RAM_BLOCKS) {
-        a->blocks[b]=SDL_malloc(4*frames);
-        if (!a->blocks[b]) return 0;
-        memcpy(a->blocks[b],pcm,4*frames);
+    if (!a || a->frames>=total || a->frames%RP_SOUND_BLOCK ||
+        frames!=SDL_min(RP_SOUND_BLOCK,total-a->frames)) return 0;
+    if (!a->blocks) a->blocks=SDL_calloc((total+RP_SOUND_BLOCK-1)/RP_SOUND_BLOCK,sizeof(AudioBlock));
+    if (!a->blocks) return 0;
+    AudioBlock *b=&a->blocks[a->frames/RP_SOUND_BLOCK];
+    b->size=4*frames+bytes;
+    if (a->resident+b->size<=SOUND_BUDGET) {
+        b->ram=SDL_malloc(b->size);
+        if (!b->ram) return 0;
+        memcpy(b->ram,pcm,4*frames);
+        if (bytes) memcpy(b->ram+4*frames,voices,bytes);
+        a->resident+=b->size;
     } else {
         if (!a->overflow) a->overflow=replay_temporary_cache();
-        if (!a->overflow || fwrite(pcm,4,frames,a->overflow)!=frames) return 0;
+        if (!a->overflow || fwrite(pcm,4,frames,a->overflow)!=frames ||
+            (bytes && fwrite(voices,1,bytes,a->overflow)!=bytes)) return 0;
+        b->offset=a->written;
+        a->written+=b->size;
     }
     a->frames+=frames;
     return 1;
+}
+
+int replay_audio_append(Replay *r,const int16_t *pcm,unsigned frames)
+{
+    return store_audio(r,pcm,frames,NULL,0);
+}
+
+int replay_mix_append(Replay *r,const ReplayMix *mix,unsigned frames)
+{
+    if (mix->bytes>sizeof mix->voices) return 0;
+    for (unsigned at=0;at<mix->bytes;) {
+        ReplayVoice v;
+        if (mix->bytes-at<sizeof v) return 0;
+        memcpy(&v,mix->voices+at,sizeof v);
+        at+=sizeof v+2*v.count;
+        if (!v.count || at>mix->bytes || v.first+v.count>frames ||
+            v.gain>16384 || v.left>16384 || v.right>16384) return 0;
+    }
+    return store_audio(r,mix->stereo,frames,mix->voices,mix->bytes);
+}
+
+static const uint8_t *read_audio(Replay *r,unsigned index)
+{
+    ReplayAudio *a=r->synth;
+    AudioBlock *b=a->blocks+index;
+    if (b->ram) return b->ram;
+    if (r->sound_frame!=(int)index) {
+        r->sound_frame=-1;
+        if (!a->scratch) a->scratch=SDL_malloc(sizeof(ReplayMix));
+        if (!a->scratch) return NULL;
+#ifdef _WIN32
+        if (_fseeki64(a->overflow,b->offset,SEEK_SET)) return NULL;
+#else
+        if (fseeko(a->overflow,b->offset,SEEK_SET)) return NULL;
+#endif
+        if (fread(a->scratch,1,b->size,a->overflow)!=b->size) return NULL;
+        r->sound_frame=index;
+    }
+    return a->scratch;
+}
+
+/* World coordinates use 16.16 map units. Positive camera-right is +Y
+ * at yaw zero, as in replay_camera_move. Keep the normal 31-unit range. */
+static void place_voice(ReplayVoice *v,const ReplayEye *eye,float cs,float sn)
+{
+    float x=((float)v->x-eye->x)/65536.f, y=((float)v->y-eye->y)/65536.f;
+    float z=((float)v->z-eye->z)/65536.f;
+    float xy=x*x+y*y, d=SDL_sqrtf(xy+z*z);
+    float side=(cs*y-sn*x)/SDL_sqrtf(xy+.01f);
+    if (v->flip) side=-side;
+    float level=v->gain*SDL_max(0.f,1.f-d/32.f)/(1.f+.21f*d);
+    if (cs*x+sn*y<-.0001f) level*=.75f;
+    v->left=(uint16_t)(level*(1.f-SDL_max(0.f,side)));
+    v->right=(uint16_t)(level*(1.f+SDL_min(0.f,side)));
 }
 
 static void engine_audio(Replay *r, double pos, double rate, int16_t *out, int frames)
 {
     ReplayAudio *a=r->synth;
     if (!a) return;
-    for (int i=0; i<frames && pos<a->frames; i++,pos+=rate) {
-        uint64_t sample=(uint64_t)pos;
-        unsigned b=sample/RP_SOUND_BLOCK;
-        const int16_t *src;
-        if (b<RAM_BLOCKS) src=a->blocks[b];
-        else {
-            if (r->sound_frame!=(int)b) {
-                int64_t offset=(int64_t)(b-RAM_BLOCKS)*RP_SOUND_BLOCK*4;
-                unsigned n=SDL_min(RP_SOUND_BLOCK,a->frames-(uint64_t)b*RP_SOUND_BLOCK);
-                r->sound_frame=-1;
-#ifdef _WIN32
-                if (_fseeki64(a->overflow,offset,SEEK_SET)) return;
-#else
-                if (fseeko(a->overflow,offset,SEEK_SET)) return;
-#endif
-                if (fread(r->sound,4,n,a->overflow)!=n) return;
-                r->sound_frame=b;
-            }
-            src=r->sound;
+    float yaw=a->eye.yaw/10430.378f, cs=SDL_cosf(yaw), sn=SDL_sinf(yaw);
+    while (frames>0 && pos<a->frames) {
+        unsigned index=(uint64_t)pos/RP_SOUND_BLOCK;
+        uint64_t base=(uint64_t)index*RP_SOUND_BLOCK;
+        unsigned count=SDL_min(RP_SOUND_BLOCK,a->frames-base);
+        const uint8_t *data=read_audio(r,index);
+        if (!data) return;
+        const int16_t *stereo=(const int16_t *)data;
+        int32_t mix[2*4096];
+        unsigned sample[4096];
+        int n=0;
+        while (n<frames && n<4096 && pos<base+count) {
+            unsigned j=(uint64_t)pos-base;
+            sample[n]=j;
+            mix[2*n]=stereo[2*j];
+            mix[2*n+1]=stereo[2*j+1];
+            n++;
+            pos+=rate;
         }
-        memcpy(out+i*2,src+2*(sample%RP_SOUND_BLOCK),4);
+        for (unsigned at=4*count;at<a->blocks[index].size;) {
+            ReplayVoice v;
+            memcpy(&v,data+at,sizeof v);
+            const int16_t *dry=(const int16_t *)(data+at+sizeof v);
+            at+=sizeof v+2*v.count;
+            unsigned end=v.first+v.count;
+            if (v.first>sample[n-1] || end<=sample[0]) continue;
+            if (a->external) place_voice(&v,&a->eye,cs,sn);
+            if (!(v.left|v.right)) continue;
+            int lo=0,hi=n;
+            while (lo<hi) {
+                int m=(lo+hi)/2;
+                if (sample[m]<v.first) lo=m+1; else hi=m;
+            }
+            for (int i=lo;i<n && sample[i]<end;i++) {
+                int s=dry[sample[i]-v.first];
+                mix[2*i]+=(s*v.left)>>14;
+                mix[2*i+1]+=(s*v.right)>>14;
+            }
+        }
+        for (int i=0;i<2*n;i++) out[i]=(int16_t)SDL_clamp(mix[i],-32768,32767);
+        out+=n*2;
+        frames-=n;
     }
 }
 

@@ -37,11 +37,13 @@
 #include "platform.h"
 #include "port.h"
 #include "pba.h"
+#include "mod_catalog.h"
 
 char port_game_dir[1024] = ".";
 char port_cd_dir[1024] = "";
 char port_user_dir[1024] = "";
 char port_resource_dir[1200];
+char port_resource_name[64];
 
 /* One loose resource mod, selected before the game opens its first archive.
  * The same name grammar as PBA folders prevents paths outside Mods. */
@@ -58,12 +60,15 @@ int port_resource_mod(const char *mods, const char *choice)
         choice = name;
     }
     port_resource_dir[0] = 0;
+    port_resource_name[0] = 0;
     if (!*choice || !SDL_strcasecmp(choice,"off")) return 1;
     if (!pba_name_valid(choice)) {
         port_log("Invalid resource mod name. Use a folder name from Mods.\n");
         return 0;
     }
     snprintf(port_resource_dir,sizeof port_resource_dir,"%s/%s/Resources",mods,choice);
+    if (mod_has_resources(choice))
+        SDL_strlcpy(port_resource_name,choice,sizeof port_resource_name);
     port_log("Resource mod: %s\n",port_resource_dir);
     return 1;
 }

@@ -246,7 +246,13 @@ partial class MainWindow : StudioForm
             Guard(() =>
             {
                 if (args.Length >= 2)
+                {
                     LoadWorkspace(new Workspace(args[0], args[1]));
+                    if (args.Length == 3 && args[2] == "--suit")
+                        using (var editor = new SuitEditor(ws)) editor.ShowDialog(this);
+                    if (args.Length == 3 && args[2] == "--pose")
+                        using (var editor = new PoseEditor(ws, archive)) editor.ShowDialog(this);
+                }
                 else if (args.Length == 1 && File.Exists(args[0]))
                     LoadArchive(new Archive(args[0], null));
                 else
@@ -475,6 +481,11 @@ partial class MainWindow : StudioForm
             return item;
         };
         add(file, "Connect game...", Keys.Control | Keys.G, Connect);
+        add(file, "Mod details...", Keys.None, () =>
+        {
+            if (ws == null) Connect();
+            if (ws != null) using (var editor = new ModDetails(ws)) editor.ShowDialog(this);
+        });
         add(file, "Open RES...", Keys.Control | Keys.O, Loose);
         add(file, "Export to mod...", Keys.Control | Keys.S, () => apply.PerformClick());
         add(file, "Save copy...", Keys.Control | Keys.Shift | Keys.S, SaveCopy);
@@ -877,6 +888,7 @@ partial class MainWindow : StudioForm
             if (!Yes("Create " + target + " from this loose archive?"))
                 return;
             Directory.CreateDirectory(Path.GetDirectoryName(target));
+            ModDetails.Ensure(ws.mod);
             Archive.NewFile(target, loose.FileData.Build());
             LoadWorkspace(ws, relative);
             return;
@@ -884,6 +896,7 @@ partial class MainWindow : StudioForm
 
         if (!Yes("Close Kentavra first. Save " + archive.Dirty.Count + " edited resources to\n" + archive.Target + "?\n\nThe current archive will be backed up."))
             return;
+        ModDetails.Ensure(ws.mod);
         var backup = archive.Apply(ws.BackupRoot);
         var rel = selected.Substring(2);
         int previous = id, item = index;

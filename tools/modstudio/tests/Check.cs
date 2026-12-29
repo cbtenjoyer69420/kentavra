@@ -309,6 +309,11 @@ class Check
         Reject(() => Tracks.Inspect(System.Text.Encoding.ASCII.GetBytes("fLaC"), ".flac"));
         var menu = MenuEditor.EncodeLayout(new[] { new Rectangle(4, 454, 144, 24), new Rectangle(170, 440, 144, 24), new Rectangle(324, 440, 144, 24) }, new[] { "Options", "Missions", "Replays" });
         ToolPanel.SaveAsset(w, Path.Combine(w.dest, "Menu.kmn"), menu);
+        Assert(menu.Length == 112, "legacy menu format");
+        var four = MenuEditor.EncodeLayout(new[] { new Rectangle(4,454,144,24), new Rectangle(172,440,144,24),
+            new Rectangle(324,440,144,24), new Rectangle(492,4,144,24) }, new[] { "Options","Missions","Replays","Mods" });
+        Assert(four.Length == 148 && four[3] == '2', "four-button menu format");
+        Assert(File.Exists(Path.Combine(w.mod,"mod.json")), "export includes mod metadata");
         // One note and its release, for the parser and playback smoke test.
         byte[] mid =
         {
@@ -445,6 +450,12 @@ class Check
         var profileInput = System.Text.Encoding.UTF8.GetBytes("# loadout\r\nBase = heavy # body\r\nWeapons=4,0,5,0\r\nequipment = 0\r\n");
         var setup = SuitSpec.Read(profileInput);
         Assert(setup.Base == 2 && setup.Model == 2 && setup.Speed == 100, "suit defaults");
+        var pilotInput = System.Text.Encoding.ASCII.GetBytes("base=heavy\nloadout=pilot\nlegs=4\n");
+        var pilotSuit = SuitSpec.Read(pilotInput);
+        Assert(pilotSuit.PilotLoadout && SuitSpec.Read(pilotSuit.Encode(pilotInput)).PilotLoadout &&
+            SuitSpec.Read(pilotSuit.Encode(null)).PilotLoadout, "preserve pilot loadout");
+        Reject(() => SuitSpec.Read(pilotInput.Concat(System.Text.Encoding.ASCII.GetBytes("equipment=0\n")).ToArray()));
+        Reject(() => SuitSpec.Read(pilotInput.Concat(System.Text.Encoding.ASCII.GetBytes("weapons=4,0,4,0\n")).ToArray()));
         setup.Arms = setup.Legs = 4;
         setup.Speed = 135;
         setup.Energy = 220;
@@ -675,9 +686,12 @@ class Check
             var controls = editor.Controls.OfType<ComboBox>().OrderBy(c => c.Top).ToArray();
             Assert(controls.Length == 5 && !controls.Any(c => c.Items.Count == 18), "only anatomy and animation selectors");
             var nums = editor.Controls.OfType<NumericUpDown>().OrderBy(c => c.Top).ToArray();
-            nums[0].Value = 137;
+            nums[0].Value = 45.3m;
+            nums[1].Value = 5601;
+            nums[2].Value = 1687.5m;
             editor.Controls.OfType<Button>().Single(b => b.Text == "Save to mod").PerformClick();
-            Assert(SuitSpec.Read(File.ReadAllBytes(suit)).Speed == 137, "suit UI save");
+            var actual = SuitSpec.Read(File.ReadAllBytes(suit));
+            Assert(actual.Kph == 45.3m && actual.ArmorPoints == 5601 && actual.EnergyUnits == 1687.5m, "exact suit UI save");
             Assert(File.ReadAllText(suit).Contains(preserved), "untouched game settings");
             Reject(() => new SuitSpec().Save(w, profileInput));
         }

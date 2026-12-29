@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Globalization;
 
 // Keep the file format aligned with port/mods/pba.c and port/include/pba.h.
 class SuitSpec
@@ -41,7 +42,10 @@ class SuitSpec
         "arms",
         "legs"
     };
+    static readonly string[] Units = { "speed_kph", "armor_points", "energy_units" };
     public int Base = 1, Model = 1, Equipment, Speed = 100, Armor = 100, Energy = 100, Arms = 2, Legs = 2;
+    public decimal Kph, ArmorPoints, EnergyUnits;
+    public bool PilotLoadout;
     public int[] Weapons =
     {
         4,
@@ -71,6 +75,8 @@ class SuitSpec
         Res.Check(Base >= 0 && Base < Bases.Length && Model >= 0 && Model < Models.Length, "Invalid suit or model.");
         Res.Check(Equipment >= 0 && Equipment <= 11, "Equipment must be 0 to 11.");
         Res.Check(Speed >= 25 && Speed <= 200 && Armor >= 25 && Armor <= 250 && Energy >= 25 && Energy <= 250, "Check the speed, armor and energy percentages.");
+        Res.Check((Kph == 0 || Kph >= 1 && Kph <= 200) && ArmorPoints >= 0 && ArmorPoints <= 32767 &&
+            EnergyUnits >= 0 && EnergyUnits <= 6553.5m, "Invalid suit ratings.");
         Res.Check((Arms == 2 || Arms == 4) && (Legs == 2 || Legs == 4), "Native limb counts must be two or four. Use the pose editor for custom rigs.");
         Res.Check(Weapons.Length == 4 && Weapons[0] != 0, "Choose a primary weapon for the left arm.");
         for (int i = 0; i < 4; i++)
@@ -88,6 +94,14 @@ class SuitSpec
         return n;
     }
 
+    static decimal Rating(string text)
+    {
+        decimal n;
+        Res.Check(Regex.IsMatch(text, @"^[0-9]+(\.[0-9])?$"), "Expected a rating with at most one decimal place.");
+        Res.Check(decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) && n > 0, "Expected a positive rating.");
+        return n;
+    }
+
     public static SuitSpec Read(byte[] bytes)
     {
         Res.Check(bytes.Length > 0 && bytes.Length <= 8192 && !bytes.Contains((byte)0), "suit.txt must be 1 to 8192 bytes without nulls.");
@@ -102,9 +116,14 @@ class SuitSpec
             Res.Check(cut > 0, "Expected key=value in suit.txt.");
             string key = item.Substring(0, cut).Trim().ToLowerInvariant();
             string value = item.Substring(cut + 1).Trim();
-            Res.Check(Fields.Contains(key) && seen.Add(key), "Unknown or duplicate suit.txt field " + key + ".");
+            int unit = Array.IndexOf(Units, key);
+            Res.Check((Fields.Contains(key) || unit >= 0 || key == "loadout") && seen.Add(unit >= 0 ? Fields[4+unit] : key), "Unknown or duplicate suit.txt field " + key + ".");
             switch (key)
             {
+                case "loadout":
+                    Res.Check(value.Equals("pilot", StringComparison.OrdinalIgnoreCase), "Expected loadout=pilot.");
+                    p.PilotLoadout = true;
+                    break;
                 case "base":
                     p.Base = Array.IndexOf(Bases, value.ToLowerInvariant());
                     break;
@@ -126,6 +145,16 @@ class SuitSpec
                 case "energy":
                     p.Energy = Number(value);
                     break;
+                case "speed_kph":
+                    p.Kph = Rating(value);
+                    break;
+                case "armor_points":
+                    p.ArmorPoints = Number(value);
+                    Res.Check(p.ArmorPoints > 0, "Armor must be positive.");
+                    break;
+                case "energy_units":
+                    p.EnergyUnits = Rating(value);
+                    break;
                 case "arms":
                     p.Arms = Number(value);
                     break;
@@ -135,7 +164,9 @@ class SuitSpec
             }
         }
 
-        Res.Check(Fields.Take(3).All(seen.Contains) && p.Base >= 0, "A suit needs a recognized base, weapons and equipment.");
+        Res.Check(seen.Contains("base") && p.Base >= 0, "A suit needs a recognized base.");
+        Res.Check(seen.Contains("weapons") == !p.PilotLoadout && seen.Contains("equipment") == !p.PilotLoadout,
+            "Use either loadout=pilot or fixed weapons and equipment.");
         if (!seen.Contains("model"))
             p.Model = new[]
             {
@@ -163,21 +194,32 @@ class SuitSpec
             Arms.ToString(),
             Legs.ToString()
         };
-        string text = prior == null ? "" : Encoding.UTF8.GetString(prior);
+        decimal[] exact = { Kph, ArmorPoints, EnergyUnits };
+        string text = prior == null ? (PilotLoadout ? "loadout=pilot\r\n" : "") : Encoding.UTF8.GetString(prior);
         if (prior != null)
             Read(prior);
         for (int i = 0; i < Fields.Length; i++)
         {
-            if (prior != null && (Fields[i] == "weapons" || Fields[i] == "equipment"))
+            if ((prior != null || PilotLoadout) && (Fields[i] == "weapons" || Fields[i] == "equipment"))
                 continue;
-            var pattern = new Regex(@"^([ \t]*" + Fields[i] + @"[ \t]*=[ \t]*)([^#\r\n]*?)([ \t]*)(?=#|\r?$)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            string key = Fields[i], match = key;
+            if (i >= 4 && i <= 6)
+            {
+                match = "(?:" + key + "|" + Units[i-4] + ")";
+                if (exact[i-4] > 0)
+                {
+                    key = Units[i-4];
+                    values[i] = exact[i-4].ToString("0.#", CultureInfo.InvariantCulture);
+                }
+            }
+            var pattern = new Regex(@"^([ \t]*)" + match + @"([ \t]*=[ \t]*)([^#\r\n]*?)([ \t]*)(?=#|\r?$)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             if (pattern.IsMatch(text))
-                text = pattern.Replace(text, m => m.Groups[1].Value + values[i] + m.Groups[3].Value);
+                text = pattern.Replace(text, m => m.Groups[1].Value + key + m.Groups[2].Value + values[i] + m.Groups[4].Value);
             else
             {
                 if (text.Length > 0 && !text.EndsWith("\n"))
                     text += "\r\n";
-                text += Fields[i] + "=" + values[i] + "\r\n";
+                text += key + "=" + values[i] + "\r\n";
             }
         }
 

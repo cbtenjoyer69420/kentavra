@@ -1,5 +1,26 @@
 # Kentavra Mod Studio
 
+## Manage mods
+
+Choose **Mods** at the upper right of the main menu or press **Alt+M**. Use the mouse or arrow keys to select a folder or ZIP. Press **F5** to rescan after adding files.
+
+- **1** shows or hides a suit in Mission Outfitting. The preference lives in `hidden-suits.txt` in the save folder. Hidden suits remain available to replays.
+- **2** applies a visual set or turns it off. The individual cockpit, arms, effects and object packs can still be mixed in Options.
+- **3** selects one loose Resources folder for the next launch, or disables it. This uses the same `Mods/active.txt` as Studio. An explicit `--mod` on a launcher takes precedence.
+
+Studio creates `Mods/<folder>/mod.json` on export. Use **File → Mod details** to edit it. A ZIP can include it beside PBA or the visual folders. The folder or ZIP stem remains the identifier used by replays. Legacy mods still work with `mod.txt` or just the folder name. Use a UTF-8 object up to 16 KB with string values. The in-game font displays printable ASCII. Keep the description to 135 characters.
+
+```json
+{
+  "name": "CrabTank Low",
+  "version": "1.0.0",
+  "author": "",
+  "description": "Low-resolution four-legged suit with pilot-selected weapons."
+}
+```
+
+**Replay compatibility.** The library checks recorded suits against local profiles and warns before playback if content is missing. New recordings using resource or visual packs include those folder names in the TNFRPLA format. Use an updated player to open them. Earlier recordings only identify custom suits if they have a V8 or V9 loadout. The checks use names and content types, without verifying identical versions or every individual asset. **Play anyway** keeps the current installation unchanged.
+
 ## Make a first edit
 
 1. Close the game. Open **ModStudio.exe** beside the Kentavra build that supports `--mod`. In a source checkout, run `tools\modstudio\Build.cmd` to create `build\ModStudio.exe`. In a Windows package, run `Build-Mod-Studio.cmd`. The editor uses the 64-bit Windows .NET Framework 4 compiler.
@@ -25,7 +46,7 @@ Connect to a mod before using these tools. **Activate mod** selects its resource
 | Create a projectile | **Projectiles** → choose a free slot → **Save to mod** | Pick it under **Linked projectile** in Weapons. Several weapons can share a projectile. |
 | Add animated art | **Suit art** → choose a part, side and angle → **Add PNG frames** | Select the suit in Mission Outfitting. Its external art takes priority over the native sprites in sharp view. |
 | Add music | **Music tracks** → select a cue → **+ Add alternate** | Each cue can cycle through 16 alternates and the primary version. |
-| Edit the main menu | **Menus** | Preview and rename the seven original buttons. Drag or rename the three Kentavra buttons. Export labels and layout separately. |
+| Edit the main menu | **Menus** | Preview and rename the seven original buttons. Drag or rename the four Kentavra buttons. Export labels and layout separately. |
 
 **Resource IDs.** New IDs use 10000–15999. The editor checks existing game and mod archives for conflicts. Compound items append at the end to preserve other indices. A new resource needs a consumer such as an asset reference. The original game's fixed tables can ignore extra records. Use the dedicated profile tools to create selectable pilots and weapons.
 
@@ -67,7 +88,7 @@ The preview simulates a level, unlocked shot over the weapon’s range. Standalo
 
 ## Menus and sprites
 
-**Menus.** The seven original text fields use `RESBABL2.RES` resource 1002, entries 27–33. The native button frames are painted into `RESBASE.RES` resource 205 and their click regions stay fixed. **Open resource** jumps to backgrounds, original button sheets, options text and terminal labels. The three additional actions keep their original functions. `Resources/Menu.kmn` stores their captions and 640 × 480 positions. Hit areas follow those positions. Kentavra shortens captions to fit the game font.
+**Menus.** The seven original text fields use `RESBABL2.RES` resource 1002, entries 27–33. The native button frames are painted into `RESBASE.RES` resource 205 and their click regions stay fixed. **Open resource** jumps to backgrounds, original button sheets, options text and terminal labels. The four additional buttons open Options, Mission Selector, Replays and Mods. Studio reads older three-button KMN1 layouts and saves four-button KMN2 layouts. `Resources/Menu.kmn` stores their captions and 640 × 480 positions. Hit areas follow those positions. Kentavra shortens captions to fit the game font.
 
 **Sprites.** Export the suit to the same mod from the pose editor. Import transparent PNG files up to 1024 × 1024 in **Suit art**. Frames append in filename order, up to eight frames for each of eight views. The first frame is unnumbered, followed by `-02` through `-08`. Kentavra uses ten frames per second and an eight-megapixel budget per suit. Reopen the pose editor to preview changes. Animation and angle previews approximate the in-game projection.
 

@@ -1,11 +1,17 @@
 # Kentavra
 
+> [!WARNING]
+> **Kentavra is EXTREMELY WIP.** Expect crashes, visual glitches and replay desyncs. Back up your saves before trying a new build.
+
 Kentavra is a development fork of [Replica-/terranova-freefall](https://github.com/Replica-/terranova-freefall/tree/414ddcdbf80d4f277293453817c16dfee2f9b239), built on [Cyber1on's Terra Nova Freefall](https://github.com/Cyber1on/terranova-freefall). It runs **Terra Nova: Strike Force Centauri** on Windows. You need your own English v1.09 Steam or GOG installation.
 
 - [Build the source](#building) or use the packaged Windows artifact from this fork's GitHub Actions. The executable is still named `tnfree.exe`.
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 - [Add pilots, weapons, projectiles, MIDI, FLAC and animated suits or edit menus and RES archives](docs/modding/MOD-STUDIO.md) with [Kentavra Mod Studio](tools/modstudio). Use `--mod NAME` or `--mod off` to select a resource folder for one run.
+- [Try the CrabTank example mod](examples/README.md). The Windows package includes **CrabTank** and **CrabTank Low**. Pick either suit in **Mission Outfitting** for yourself or a squadmate.
+
+**CrabTank credits.** Nintendo created *Splatoon 3* and the original Crab Tank design, model, textures and animations. This is an unofficial fan adaptation for Kentavra.
 
 **Development status.** Replay physics can diverge on some missions. The viewer logs mismatches and uses recorded scene corrections. The performance comparisons and original-game verification described below are from upstream.
 
@@ -19,7 +25,7 @@ Terra Nova draws its world on the processor, into a 256-colour picture that the 
 2. **Drawing it on the card** (SDL_gpu on Direct3D 12): perspective-correct texturing with a depth buffer and floating-point positions, so nothing swims or wobbles; the game's square texels close up with smoothed edges, full-colour mipmaps with 8x anisotropic filtering further away; light blended smoothly between the game's light levels; fog per pixel by real distance; the far land built from the map's heights; rain and snow as thousands of particles in the world; effects-pack explosions and smoke in their own colours and alpha.
 3. **Putting it together.** A mask from the game's picture says, pixel by pixel, whether the ground, an object, an effect or nothing of the card's shows there, so the game's own drawing order, the cockpit, the HUD, target brackets and everything drawn over the 3D stay exactly where they were. Where the card has nothing (water, units drawn as sprites), the game's own pixel shows.
 
-Turn it on with **O** (the Freefall options), **Display**, **GPU rendering: On** (saved as `screen_renderer=gpu` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour.
+GPU rendering defaults to **On** when no renderer is saved, including in older settings files. It needs Direct3D 12 and always uses full colour. Use **O → Display → GPU rendering** to switch. Kentavra saves either `screen_renderer=gpu` or `screen_renderer=software` in `tnfree.ini`.
 
 To check performance, run `tnfree --bench` with `FREEFALL_PRESENT_TIMES=1` in the environment. Check `tnfree.log` for the active renderer and the `game shown` rate during each mission scene. The benchmark counts frames the game can produce. The display log counts distinct game frames presented each second, so repeated refreshes of one frame only count once. The `gpu` and `unlock` times measure CPU time spent submitting GPU work and uploading pixels.
 
@@ -190,11 +196,13 @@ The run factor, direct steering and pitch limits follow skw-1337's Terra Nova Pl
 
 ## Replays and filming
 
-Open **Replays** on the main menu and press **R** to record the next mission. You can also press **Alt+R** during a mission and choose **Record from here**. Open **Alt+R** again and press **R** to stop and save, or play to the end of the mission. Select a recording and press **Enter** to watch. The library holds the current mission still until you return.
+Missions record automatically and save to the **Replays** library when they end. Press **R** in the main menu's replay library to switch automatic recording off or on for this session. During a mission, **Alt+R** opens the library and pauses the action. Press **R** there to stop and save early or start recording from that point. Select a recording and press **Enter** to watch.
 
 Press **F2** in the library, replay or photo mode to open **Key bindings**. Stop video capture first. You can also use **O → Key bindings → Replay / Photo** in a mission. **Tab** switches between gameplay and camera controls. Click a slot or select it with the arrows and press **Enter**, then press a key or mouse button 3, 4 or 5. **Esc** cancels and **Backspace** clears the slot. Assigning a key already in use swaps the two bindings. Changes save immediately. **Default keys** resets just the selected tab and control style.
 
-The controls below are the defaults. **Alt+P** opens photo mode during a mission. The game freezes and the screen starts clear. Move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a move through the frozen scene. **Esc** resumes the mission.
+During a mission, **Alt+F** opens live freecam. The battle continues and your pilot can still take damage. **Alt+P** freezes the action for photo mode. Switch between these modes with the same shortcuts, or press **Esc** to return to the controls.
+
+By default, move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a camera move.
 
 Replays start with a clean widescreen view. **H** shows the timeline, pointer and controls. Drag the timeline to scrub. All replay cameras work during playback and while paused.
 
@@ -222,19 +230,19 @@ Press **Play** to load the timeline and audio. A separate viewer runs the missio
 
 Cameras **1 to 5** render the world at 1920 x 1080 on input replays. Camera **1** overlays the original indexed helmet art, instruments and reticle. The Windows viewer uses Freefall's GPU terrain, object, weather and effect passes where available, with a software fallback. The classic cameras stay available on **6** and **7**. These choices leave the live game's controls and display preferences intact.
 
-The replay stores one library thumbnail and lossless corrections for camera position, poses, shots and effects. Versions 7 and 8 compress the input history and each indexed frame with Zstandard. Neither stores audio samples. The viewer draws physical rounds using the same artwork as the live game. Beam weapons keep their beam and particle effects without an extra grenade sprite. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
+The replay stores one library thumbnail and lossless corrections for camera position, poses, shots and effects. Versions 7 through 9 compress the input history and each indexed frame with Zstandard. These versions store no audio samples. The viewer draws physical rounds using the same artwork as the live game. Beam weapons keep their beam and particle effects without an extra grenade sprite. During preparation the viewer also computes missing strides for distant suits with the game's biped animation code, after all physics checks have finished. Use the same game data and mods for playback. Different assets, display filters and visibility can affect the result.
 
 The tactical map keeps recording the pilot's position and suit animation. When opening older version 5 or 6 recordings, the viewer also rebuilds map frames from mission inputs so the suit can keep moving. It leaves the original file untouched.
 
 Versions 2 through 6 still play. Versions 5 and 6 get HD cockpit playback and the timeline cache. Version 4 uses saved views, poses and effects. Version 3 supports free flight and orbit with limited effects. Version 2 has only the original views and no audio.
 
-During preparation, the engine plays the mission's sounds and music into a temporary cache. Playback and video export use that cache, so you can seek without restarting the soundtrack. Closing the replay releases the cache. Versions 3 through 6 still play their saved audio.
+Live freecam and external cameras in version 7 through 9 replays place the listener at the camera. Turning and flying changes the direction and volume of positional sounds. Radio and music stay in stereo. During preparation the engine caches the sounds for playback, seeking and video export. Closing the replay releases the cache. Versions 3 through 6 use their original fixed audio mix.
 
-Choose your music setting before opening a version 7 or 8 replay. Sound depends on the local game data, music packs and synthesizer. Select **OPL3** for Terra Nova's FM arrangements and `SOUND/FF.OPL` instruments. Recording leaves the live controls, graphics and music settings in place.
+Choose your music setting before opening a version 7, 8 or 9 replay. Sound depends on the local game data, music packs and synthesizer. Select **OPL3** for Terra Nova's FM arrangements and `SOUND/FF.OPL` instruments. Recording leaves the live controls, graphics and music settings in place.
 
 OPL3 follows the Steam release's Sound Blaster Pro 2 driver channel order, including its unusual hard panning. The emulator runs at 49,716 Hz with buffered register writes, 1.5x gain and a 20 Hz high-pass filter. Freefall mixes at 44.1 kHz and uses its own peak limiter. The bundled DOSBox Staging setup mixes at 48 kHz and compresses the master output, so a busy scene can sound slightly different.
 
-System MIDI plays on the selected Windows device in missions. The replay viewer uses FluidSynth with Windows' `gm.dls` bank and falls back to OPL3 if unavailable. It can sound different from an external device. Pause, scrubbing and live photo mode are silent.
+System MIDI plays on the selected Windows device in missions. The replay viewer uses FluidSynth with Windows' `gm.dls` bank and falls back to OPL3 if unavailable. It can sound different from an external device. Paused playback, scrubbing and frozen photo mode are silent. Direct video capture in live freecam also produces a silent clip. To include camera audio, film from the saved replay.
 
 Files go in `Saves/Replays` or the `Replays` folder under `--user`. Each `.tnr` stops and saves at roughly 1 GiB or 216,000 frames. **V** starts and stops 1080p MP4 capture with H.264 video and 44.1 kHz stereo AAC. The Windows package includes [FFmpeg 9.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) for 64-bit Windows. Keep the `FFmpeg` folder next to `tnfree.exe`. If the bundled executable is missing, Freefall looks for `ffmpeg` on the search path. If FFmpeg cannot start, capture falls back to Motion JPEG AVI with stereo PCM, limited to about 1.89 GB or 108,000 frames. Clips run at 30 fps for the classic 25 FPS setting and 60 fps for all higher settings. Export steps through every output frame, so the preview can run slower than real time.
 

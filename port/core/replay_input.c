@@ -7,6 +7,9 @@
 #include "platform.h"
 #include "port.h"
 #include "replays.h"
+#include "sharp3d.h"
+#include "arms.h"
+#include "cockpitpack.h"
 #include "player_controls.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
@@ -22,6 +25,8 @@ static uint32_t capacity, allocated, cursor, position;
 static int tracking, failed;
 static unsigned mismatches;
 int demo_writing, demo_reading;
+int port_ai_best_weapon;
+int port_ct_nav;
 
 unsigned demo_position(void) { return position; }
 
@@ -70,6 +75,10 @@ short demo_spawn_seed(short seed)
 #include "additions.h"
 void demo_setup(void)
 {
+    /* Original DOS recordings and reference runs retain their AI decisions.
+     * Input replays carry the rule in a spare settings bit. */
+    port_ai_best_weapon = 0;
+    port_ct_nav = 0;
     arsenal_reset();
     port_pba_reset_motion();
     memset(port_pba_entity, 0, sizeof port_pba_entity);
@@ -77,10 +86,27 @@ void demo_setup(void)
     if (port_lockstep) {
         mod_additions_reset();
         const char *path = SDL_getenv("FREEFALL_DEMO");
-        if (!replay_viewer_map() || !path) return;
+        if (!replay_viewer_map() || !path) {
+            /* A scripted mission skips Mission Outfitting. Give test runs
+             * the same kit and launcher bindings as the suit popup. */
+            const char *kit = SDL_getenv("FREEFALL_LOCKSTEP_PBA");
+            if (kit && SDL_getenv("FREEFALL_LOCKSTEP") && !replay_viewer_map()) {
+                PbaSpec *p = port_pba_active.member;
+                if (!port_pba_read(kit, p)) exit(2);
+                for (int m = 0; m < PBA_MEMBERS; m++) {
+                    p[m] = p[0];
+                    for (int j = 0; j < 4; j++)
+                        chosen_weapon[m][j] = mod_suit_weapon(kit,j,p[m].weapon[j]);
+                }
+                port_log("Lockstep PBA %s\n",kit);
+            }
+            return;
+        }
         if (!replay_load(&demo_movie,path) || !demo_movie.tape.info.steps ||
             SDL_strcasecmp(demo_movie.map,replay_viewer_map())) exit(1);
         port_pba_active = demo_movie.tape.pba;
+        port_ai_best_weapon = !!(demo_movie.tape.ticks[0].settings & DEMO_AI_BEST_WEAPON);
+        port_ct_nav = !!(demo_movie.tape.ticks[0].settings & DEMO_CT_NAV);
         DemoInfo *d = &demo_movie.tape.info;
         port_log("TN.REC playback: %u steps, %u bytes, squad %u\n",d->steps,d->bytes,d->members);
         /* Restore the roster, never pointers, filenames or script handles. */
@@ -106,11 +132,21 @@ void demo_setup(void)
         position = mismatches = replay_desync = 0;
         return;
     }
+    replay_capture_finish();
     DemoTape *t = &demo_record;
     t->info = (DemoInfo){0};
     t->pba = (PbaLoadout){0};
     tracking = !game_replay_flag_c && !game_replay_flag_d && !game_replay_req_rec && !game_replay_req_play;
+    port_ai_best_weapon = tracking;
+    port_ct_nav = tracking;
+    replay_arm(tracking && replay_auto());
     if (!tracking) return;
+    const char *packs[] = {port_resource_name,port_ck_pack,port_arms_pack,port_fx_pack,port_obj_pack};
+    for (int i=0; i<5; i++) {
+        const char *name=packs[i];
+        if (strpbrk(name,"/\\:") || !strcmp(name,".") || !strcmp(name,"..")) name="";
+        SDL_strlcpy(t->packs[i],name,sizeof t->packs[i]);
+    }
     /* Outfitting overrides only the occupied slots on this deployment. */
     for (int i = 0; i < PBA_MEMBERS && i < game_391E4C; i++)
         t->pba.member[i] = port_pba_next.member[i];
@@ -177,7 +213,9 @@ void demo_begin_tick(void)
     }
     t->ticks[t->info.steps] = (DemoTick){.ticks=tn_ticks, .ticks2=tn_ticks2,
         .rng=game_rnd_text->curr, .radio=rnd_stream_35B48C.curr, .look_mode=port_look_mode,
-        .settings=(port_highfps_fix ? DEMO_FAST : 0) | (port_smooth_fps ? DEMO_SMOOTH : 0) |
+        .settings=(port_ai_best_weapon ? DEMO_AI_BEST_WEAPON : 0) |
+                  (port_ct_nav ? DEMO_CT_NAV : 0) |
+                  (port_highfps_fix ? DEMO_FAST : 0) | (port_smooth_fps ? DEMO_SMOOTH : 0) |
                   (port_mouselook ? DEMO_ADVANCED : 0) | (port_auto_targcam ? DEMO_TARGET_CAM : 0),
         .paused=game_paused};
     for (int i=0; i<SDL_arraysize(streams); i++) t->ticks[t->info.steps].seeds[i] = streams[i]->curr;

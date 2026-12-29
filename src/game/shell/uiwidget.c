@@ -378,7 +378,7 @@ static int main_menu_up(void)
 
 /* a button drawn as Exit: its frame copied from Exit's, the label in Exit's font colour (white
  * under the mouse).  The Freefall Options button bottom left, the Mission Selector button
- * and Replays side by side above the credit line. */
+ * and Replays side by side above the credit line, Mods at the top right. */
 typedef struct {
     short x0, y0;
     const char *s;
@@ -393,6 +393,7 @@ static FfButton ff_buttons[] = {
     { FFB_X0, FFB_Y0, "Freefall Options", &port_menu_ffbutton, { { 0 } }, -1 },
     { 172, 440, "Mission Selector", &port_menu_msbutton, { { 0 } }, -1 },
     { 324, 440, "Replays", &port_menu_replays, { { 0 } }, -1 },
+    { 492, 4, "Mods", &port_menu_replays, { { 0 } }, -1 },
 };
 
 static void ff_button(FfButton *t, LGPoint p, int label, int top, int lift_in, int *lift_out, uchar black)

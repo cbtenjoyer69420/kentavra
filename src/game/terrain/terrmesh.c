@@ -98,6 +98,7 @@ static int tm_nroof;
 
 static ShapeItem *tm_shape(MeshNode *nd)
 {
+    if (PORT_BURN_NODE(nd)) return NULL; /* a plant sprite has no roof */
     if (nd->ent) {
         GameEntity *e = &game_entities[nd->ent];
         return interact_2973E8(e->cls, e->type);
@@ -105,6 +106,34 @@ static ShapeItem *tm_shape(MeshNode *nd)
         TileTmpl *t = &tile_tmpls[nd->tmpl];
         return interact_2973E8(t->cls, t->type);
     }
+}
+
+/* A burned plant in a building's strip has a synthetic 0xFFxx template.
+ * Resolve it exactly as viewdist does. Its silhouette is the billboard's
+ * horizontal edge and its height is the actual foot of the plant. */
+static int tm_collect(MeshNode *nd, MeshRec *r)
+{
+    if (PORT_BURN_NODE(nd)) {
+        long ref;
+        fix width;
+        if (!port_burn_set(nd->tmpl & 255) || !port_burn_model(&ref,&width)) return 0;
+        r->x=port_burn_ent.x;
+        r->y=port_burn_ent.y;
+        r->dz=port_burn_ent.z-ff_view.z;
+        r->lx=ff_view.x-r->x;
+        r->ly=ff_view.y-r->y;
+        r->c=0x10000;
+        r->s=0;
+        r->a[0]=fmul(width/2,ff_view.sin_h);
+        r->a[1]=-fmul(width/2,ff_view.cos_h);
+        r->b[0]=-r->a[0];
+        r->b[1]=-r->a[1];
+        return 1;
+    }
+    if ((unsigned)nd->ent>=GAME_MAX_ENTITIES ||
+        (!nd->ent && (nd->tmpl>=255 || nd->place>=(port_s3d_on ? PORT_TILE_PLACES : 512)))) return 0;
+    terrmesh_29F56C(nd,r);
+    return terrmesh_29F6EC(nd,r);
 }
 
 /* the top of a shape at (lx, ly) in object space (above its base); *in: the point is inside
@@ -189,23 +218,40 @@ void terrmesh_29F2B4(void)
         MeshNode *first, *nd;
         if (!g->count)
             continue;
+#ifdef TN_WATCOM_ABI
         s->count += g->count;
+#endif
         nd = first = g->first;
         for (;;) {
+#ifndef TN_WATCOM_ABI
+            /* The sharp view can exceed both the old byte count and the
+             * 0x4B00 sort buffer. Never expose a wrapped list length. */
+            if (!nd || rec-buf>=0x4B00/sizeof *rec) break;
+            if (tm_collect(nd,rec)) {
+                rec->node=nd;
+                rec++;
+            }
+#else
             terrmesh_29F56C(nd, rec);
             rec->node = nd;
             if (terrmesh_29F6EC(nd, rec))
                 rec++;
             else
                 s->count--;
+#endif
             if (nd->next == first)
                 break;
             nd = nd->next;
         }
     }
-    cnt = s->count;
 #ifndef TN_WATCOM_ABI
+    cnt=rec-buf;
+    /* A count of one tells viewdist to draw the already sorted circular
+     * list directly when its length cannot fit the strip header. */
+    s->count=cnt>255 ? 1 : (uchar)cnt;
     tm_roofs(buf, rec);                 /* G45 */
+#else
+    cnt = s->count;
 #endif
     if (cnt > 0) {
         long rowsz = 4 * cnt + 4, i, k;
@@ -315,6 +361,9 @@ uchar terrmesh_29F6EC(MeshNode *node, MeshRec *r)
         TileTmpl *t = &tile_tmpls[node->tmpl];
         sh = interact_2973E8(t->cls, t->type);
     }
+#ifndef TN_WATCOM_ABI
+    if (!sh) return 0;
+#endif
     switch ((ushort)sh->type) {
     case 1:
         return terrmesh_29F770(sh, r);

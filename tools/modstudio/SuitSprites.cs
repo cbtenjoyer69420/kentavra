@@ -32,6 +32,7 @@ class SuitSprites : IDisposable
     }
 
     public bool HasLights { get; private set; }
+    public PartSprites Parts { get; private set; }
 
     Dictionary<int, Sprite[]> slots = new Dictionary<int, Sprite[]>();
     readonly Dictionary<string, Bitmap> custom = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
@@ -81,6 +82,8 @@ class SuitSprites : IDisposable
         {
             long total = 0, lightBytes = 0;
             Color[] palette = Arsenal.Palette(ws);
+            if (File.Exists(Path.Combine(folder, "parts.ksp")))
+                Parts = new PartSprites(folder, palette);
             foreach (string path in Directory.GetFiles(folder, "*.png"))
                 using (var b = new Bitmap(path))
                 {
@@ -226,6 +229,8 @@ class SuitSprites : IDisposable
 
     public void Dispose()
     {
+        if (Parts != null)
+            Parts.Dispose();
         foreach (var layer in glow.Values)
             layer.Dispose();
         foreach (var b in custom.Values)

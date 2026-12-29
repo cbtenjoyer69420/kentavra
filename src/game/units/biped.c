@@ -25,6 +25,7 @@
 
 #ifndef TN_WATCOM_ABI
 #include "pba.h"
+#include "pba_pose.h"
 static int studio_pose;
 static long studio_parts[6][3];
 #else
@@ -1514,7 +1515,8 @@ void biped_28213C(short ent, short *box)
 #ifndef TN_WATCOM_ABI
 /* Only the isolated Studio worker calls this. Supply the entity trajectory,
  * flat floor and sprite metrics, leaving gait, step and IK to the game. */
-int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS])
+int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS],
+                      int crab[][PBA_CRAB_FIELDS])
 {
     enum { STAND, WALK, RUN, LEFT, RIGHT, BACK, CROUCH, LOW, JUMP, SQUAD_CROUCH };
     short ent = 1;
@@ -1569,6 +1571,24 @@ int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS])
         out[i][0] = pba_motion_state(b);
         out[i][1] = BP_L(STEP(b, 0), ST_START);
         for (int j = 0; j < 48; ++j) out[i][2 + j] = bp_joints[j];
+        if (crab) {
+            /* Match drawobj_29C3AC and use exactly the live four-leg solver.
+             * The Studio trajectory faces +X and walks on a flat floor. */
+            g3s_vector joints[16];
+            PbaLeg legs[4];
+            for (int n=0;n<16;n++)
+                joints[n]=(g3s_vector){J(n)[1],-J(n)[2],J(n)[0]};
+            port_pba_crab_legs(legs,joints,BP_L(b,0x1ED),NULL);
+            for (int n=0;n<4;n++) {
+                g3s_vector link[]={legs[n].hip,legs[n].knee,legs[n].foot};
+                for (int k=0;k<3;k++) {
+                    int *xyz=crab[i]+9*n+3*k;
+                    xyz[0]=link[k].x-joints[8].x;
+                    xyz[1]=link[k].z-joints[8].z;
+                    xyz[2]=joints[8].y-link[k].y;
+                }
+            }
+        }
     }
     return 1;
 }

@@ -34,6 +34,10 @@
 #include "pba_pose.h"
 #include "additions.h"
 #include "weapon_mount.h"
+#include "parts.h"
+extern fix map_2949C4(fix x, fix y);
+#include "g2_a.h"
+#include <math.h>
 #include "game.h"
 #endif
 
@@ -264,6 +268,144 @@ static const PbaView *pba_view(const Skel *sk, PbaView *v)
         }
     }
     return v;
+}
+
+/* KRG layers preserve the first sixteen native joints. Read them directly
+ * in live views and recorded poses, independently of the clip clock. */
+static void part_walk(PartWalk *out, const g3s_vector *j, double rx, double rz,
+                      double span, fix boot, const g3s_point *center, int scale)
+{
+    PbaLeg leg[4];
+    port_pba_crab_legs(leg,j,boot,map_2949C4);
+    for (int i=0;i<4;i++) {
+        g3s_vector p[]={leg[i].hip,leg[i].knee,leg[i].foot};
+        for (int k=0;k<3;k++) {
+            double x=(double)p[k].z-j[8].z, y=(double)p[k].x-j[8].x;
+            out->joint[i][k]=(PartVec){(x*rz+y*rx)/(span*span),(x*rx-y*rz)/(span*span),
+                                      (j[8].y-(double)p[k].y)/span};
+        }
+    }
+    /* Project local right, forward and up through the actual camera, including
+     * its roll and off-axis perspective. All offsets are relative to pelvis. */
+    double a=rx/span, b=rz/span;
+    g3s_matrix *m=&view_matrix;
+    PartVec right={a*m->m1+b*m->m7,-b*m->m1+a*m->m7,-m->m4};
+    PartVec down={-a*m->m2-b*m->m8,b*m->m2-a*m->m8,m->m5};
+    PartVec near={-a*m->m3-b*m->m9,b*m->m3-a*m->m9,m->m6};
+    double x=center->x/(double)center->z, y=center->y/(double)center->z;
+    double sx=fabs((double)_matrix_scale.x), sy=fabs((double)_matrix_scale.y);
+    double sz=fabs((double)_matrix_scale.z);
+    out->screen[0]=(PartVec){(right.x+x*near.x)/sx,(right.y+x*near.y)/sx,(right.z+x*near.z)/sx};
+    out->screen[1]=(PartVec){(down.x-y*near.x)/sy,(down.y-y*near.y)/sy,(down.z-y*near.z)/sy};
+    out->screen[2]=(PartVec){near.x/sz,near.y/sz,near.z/sz};
+    out->perspective=span*sz/(65536.*scale*center->z);
+}
+
+/* The shell projects at the pelvis depth. Individual plates keep
+ * their measured widths even when the joint axis points at the camera. */
+static int draw_parts(const Skel *sk, const PbaView *view, const PbaRig *rig,
+                      unsigned ms, const g3s_point *center)
+{
+    const PartSet *set = port_pba_parts(view->member);
+    if (!set) return 0;
+    if (center->z <= 0 || !(center->p3_flags & PF_PROJECTED)) return 1;
+    const g3s_vector *j = sk->joint;
+    double rx = (double)j[11].x-j[10].x, rz = (double)j[11].z-j[10].z;
+    double span = hypot(rx,rz);
+    if (span < 1 || span > 65536) return 0;
+    double x = (double)_view_position.z-j[8].z, y = (double)_view_position.x-j[8].x;
+    double heading = atan2(-rz,rx);
+    PartView v = {atan2(y,x)-heading, atan2((double)j[8].y-_view_position.y,hypot(x,y)), 0,0,0,1,NULL};
+    PartWalk walk;
+    if (set->legs==4 && pba_legs(&port_pba_active.member[view->member])==4 &&
+        _matrix_scale.x && _matrix_scale.y && _matrix_scale.z) {
+        const uchar *bp=(const uchar *)&game_pba[view->slot]+0xDE;
+        part_walk(&walk,j,rx,rz,span,rd32(bp+0x1ED),center,set->scale);
+        v.walk=&walk;
+    } else {
+        int ent = !view->member && port_pba_replay_player >= 0 ?
+                  port_pba_replay_player : port_pba_entity[view->member];
+        fix vx, vy, vz;
+        physics_2D3E74(ent, &vx, &vy, &vz);
+        double speed = hypot(vx,vy);
+        if (speed > 1) {
+            v.stride_x = (vy*rx+vx*rz)/(span*speed);
+            v.stride_y = (vx*rx-vy*rz)/(span*speed);
+        }
+    }
+    double aim;
+    if (arsenal_aim(view->member, &aim, &v.pitch))
+        v.aim = atan2(sin(aim-heading),cos(aim-heading));
+    else {
+        /* NPC arm aim in the native PBA record is relative to the hull. */
+        const uchar *p = (const uchar *)&game_pba[view->slot];
+        int arm = rd32(p+0x3FE) > rd32(p+0x3FA);
+        if (rd32(p+0x3FA+4*arm)) {
+            v.aim = -(short)rd32(p+0x3F2+4*arm)*.00009587379924;
+            v.pitch = (short)rd32(p+0x3F4+4*arm)*.00009587379924;
+        }
+    }
+    v.aim = fmax(-.79,fmin(.79,v.aim));
+    v.pitch = fmax(-.6,fmin(.6,v.pitch));
+    static PartCanvas canvas;
+    if (!parts_compose(&canvas,set,port_pba_rig(view->member),rig,ms,&v)) return 0;
+
+    /* The assembled image exceeds the native limb texture size. Sample only
+     * the visible rectangle in the indexed canvas, including fog/IR remaps. */
+    grs_canvas *cv = grd_canvas;
+    grs_bitmap *bm = &cv->bm;
+    if (bm->type != BMT_FLAT8 || !bm->bits || bm->row < bm->w) return 0;
+    double factor = span / (set->scale * (double)center->z * 4294967296.);
+    double dx = fabs(_scrw * (double)_matrix_scale.x * factor);
+    double dy = fabs(_scrh * (double)_matrix_scale.y * factor);
+    if (dx <= 0 || dy <= 0) return 0;
+    double left = center->sx/65536. - PART_SIZE*.5*dx;
+    double top = center->sy/65536. - PART_SIZE*.5*dy;
+    int x0 = fmax(fmax(0, cv->gc.clip.i.left), floor(left));
+    int y0 = fmax(fmax(0, cv->gc.clip.i.top), floor(top));
+    int x1 = fmin(fmin(bm->w, cv->gc.clip.i.right), ceil(left+PART_SIZE*dx));
+    int y1 = fmin(fmin(bm->h, cv->gc.clip.i.bot), ceil(top+PART_SIZE*dy));
+    const uchar *map = cv->gc.fill_type == FILL_CLUT ? (const uchar *)cv->gc.fill_parm : NULL;
+    static uchar colors[32768];
+    static ulong palette;
+    ulong key = port_fx_pal();
+    if (key != palette) {
+        __builtin_memset(colors,0,sizeof colors);
+        palette = key;
+    }
+    if (x0>=x1 || y0>=y1) return 1;
+    /* At close range a single source texel covers many screen pixels.
+     * Compute the original nearest-neighbour coordinates once per axis
+     * and expand only opaque runs. The canvas is mostly transparent. */
+    struct { int sx, start, end; } cols[PART_SIZE];
+    int ncols=0;
+    for (int i=x0; i<x1; i++) {
+        int sx=(int)floor((i+.5-left)/dx);
+        if ((unsigned)sx>=PART_SIZE) continue;
+        if (!ncols || cols[ncols-1].sx!=sx) {
+            cols[ncols].sx=sx;
+            cols[ncols++].start=i;
+        }
+        cols[ncols-1].end=i+1;
+    }
+    for (int j=y0; j<y1;) {
+        int sy=(int)floor((j+.5-top)/dy), first=j++;
+        while (j<y1 && (int)floor((j+.5-top)/dy)==sy) j++;
+        if ((unsigned)sy>=PART_SIZE) continue;
+        const uint32_t *src=canvas.rgba+sy*PART_SIZE;
+        for (int k=0; k<ncols; k++) {
+            unsigned rgb=src[cols[k].sx];
+            if (!rgb) continue;
+            int r=rgb & 255, g=rgb>>8 & 255, b=rgb>>16 & 255;
+            int index=(r>>3)*1024+(g>>3)*32+(b>>3);
+            if (!colors[index]) colors[index]=port_fx_near(r,g,b);
+            uchar color=map ? map[colors[index]] : colors[index];
+            int start=cols[k].start, width=cols[k].end-start;
+            for (int y=first; y<j; y++)
+                __builtin_memset(bm->bits+y*bm->row+start,color,width);
+        }
+    }
+    return 1;
 }
 
 static void draw_segment(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
@@ -542,6 +684,7 @@ void skel_2F74F0(Skel *sk, long mode)
         g3_alloc_list(sk->njoint, pts);
     g3_transform_list(sk->njoint, pts, sk->joint);
 #ifndef TN_WATCOM_ABI
+    int assembled = rigged && draw_parts(sk,view,rig,pose_clock,pts[8]);
     for (i = 0; i < sk->njoint; i++)
         if (sk->joint[i].y > port_water_low)
             port_water_low = sk->joint[i].y;    /* its feet, for "Water reflection: High" (rndsky.c) */
@@ -607,7 +750,7 @@ void skel_2F74F0(Skel *sk, long mode)
                     weapon_mount_draw(mount,sk);
                     mount=NULL;
                 }
-                draw_segment(s, a, b, up, pa, pb, view, pose.art_joint[k]);
+                if (!assembled) draw_segment(s, a, b, up, pa, pb, view, pose.art_joint[k]);
                 continue;
             }
 #endif

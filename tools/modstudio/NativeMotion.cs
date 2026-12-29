@@ -54,11 +54,11 @@ class NativeMotion
         0,
         2
     };
-    static string Run(Workspace ws, int[] request)
+    static string Run(Workspace ws, int[] request, bool crab = false)
     {
         string exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tnfree.exe");
         Res.Check(File.Exists(exe), "Place the matching Kentavra tnfree.exe next to ModStudio.exe to sample game motion.");
-        string command = request == null ? "--studio-lights" : "--studio-pose";
+        string command = request == null ? "--studio-lights" : crab ? "--studio-crab" : "--studio-pose";
         var info = new ProcessStartInfo(exe, command + " \"" + Path.Combine(ws.root, "__FF.EXE") + "\" --check")
         {
             WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
@@ -81,7 +81,8 @@ class NativeMotion
             }
 
             string result = output.Result;
-            Res.Check(process.ExitCode == 0 && result.StartsWith(request == null ? "Kentavra-Lights-1" : "Kentavra-Pose-1", StringComparison.Ordinal), "Could not sample game motion. Check the game folder and use the matching tnfree.exe.\n" + errors.Result.Trim());
+            string header = request == null ? "Kentavra-Lights-1" : crab ? "Kentavra-Crab-1" : "Kentavra-Pose-1";
+            Res.Check(process.ExitCode == 0 && result.StartsWith(header, StringComparison.Ordinal), "Could not sample game motion. Check the game folder and use the matching tnfree.exe.\n" + errors.Result.Trim());
             return result;
         }
     }
@@ -106,7 +107,7 @@ class NativeMotion
         return lights;
     }
 
-    public NativeMotion(Workspace ws, Archive staged, int model, int action, int size = 11, int basis = -1)
+    public NativeMotion(Workspace ws, Archive staged, int model, int action, int size = 11, int basis = -1, bool crab = false)
     {
         Res.Check(ws != null, "Connect the game to sample its motion.");
         if (basis < 0)
@@ -131,10 +132,10 @@ class NativeMotion
             args[5 + j] = Res.I(header, 8);
         }
 
-        var lines = Run(ws, args).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        Res.Check(lines.Length == Count + 1 && lines[0] == "Kentavra-Pose-1", "Incomplete game motion.");
+        var lines = Run(ws, args, crab).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        Res.Check(lines.Length == Count + 1, "Incomplete game motion.");
         Frames = lines.Skip(1).Select(line => line.Split(' ').Select(v => Int32.Parse(v, CultureInfo.InvariantCulture)).ToArray()).ToArray();
-        Res.Check(Frames.All(row => row.Length == 50 && Span(row) > 0 && row[0] >= 1 && row[0] <= 8), "Invalid game pose.");
+        Res.Check(Frames.All(row => row.Length == (crab ? 86 : 50) && Span(row) > 0 && row[0] >= 1 && row[0] <= 8), "Invalid game pose.");
         First = 0;
         End = action == 0 ? 1 : action == 8 ? 64 : 55;
         if (action >= 1 && action <= 5)
@@ -163,6 +164,38 @@ class NativeMotion
     static int Span(int[] row)
     {
         return row[36] - row[33];
+    }
+
+    public int Duration { get { return (End - First) * 20; } }
+    public double Floor { get { return -100.0 * Frames[First][28] / Span(Frames[First]); } }
+
+    public static NativeMotion CrabState(Workspace ws, Archive staged, int model, int state, int basis = -1)
+    {
+        int action = new[] { 0, 0, 1, 2, 6, 7, 8, 8, 8 }[state];
+        var take = new NativeMotion(ws, staged, model, action, 11, basis, true);
+        if (state >= 4) Res.Check(take.Phase(state), "Missing game state.");
+        return take;
+    }
+
+    // The game supplies the full solved chains, in pelvis-relative coordinates.
+    // Scrubbing an existing KRG maps one native stride to its editable timeline.
+    public double[][] CrabJoints(int ms, int period)
+    {
+        double frame = (double)(ms % period) * (End - First) / period;
+        int k = First + (int)frame;
+        double t = frame - (int)frame;
+        int[] a = Frames[k], b = Frames[k+1 == End ? First : k+1];
+        var result = new double[12][];
+        for (int j = 0; j < 12; j++)
+        {
+            result[j] = new double[3];
+            for (int d = 0; d < 3; d++)
+            {
+                int p = 50 + 3*j + d;
+                result[j][d] = 100*((1-t)*a[p]/Span(a) + t*b[p]/Span(b));
+            }
+        }
+        return result;
     }
 
     // Keep the camera fixed vertically, following only horizontal travel.
@@ -224,6 +257,8 @@ class GameMotionDialog : ToolPanel
     TrackBar scrub;
     Label position;
     NativeMotion take;
+    public NativeMotion LegMotion { get { return Crab ? take : null; } }
+    bool Crab { get { return preview.Art != null && preview.Art.Parts != null && preview.Art.Parts.Walker; } }
     bool updating;
     public Rig Result
     {
@@ -343,7 +378,7 @@ class GameMotionDialog : ToolPanel
         preview.SetClip(null);
         try
         {
-            take = new NativeMotion(ws, staged, model, action.SelectedIndex, (int)size.Value);
+            take = new NativeMotion(ws, staged, model, action.SelectedIndex, (int)size.Value, -1, Crab);
             fullFirst = take.First;
             fullEnd = take.End;
             if (action.SelectedIndex >= 6)
@@ -368,6 +403,12 @@ class GameMotionDialog : ToolPanel
 
     void ShowSource()
     {
+        if (Crab)
+        {
+            preview.LegMotion = original.Checked ? take : null;
+            preview.Invalidate();
+            return;
+        }
         if (preview.Clip != null)
             preview.ShowFrames(original.Checked ? take.Preview() : null);
     }
@@ -383,7 +424,8 @@ class GameMotionDialog : ToolPanel
         {
             take.First = (int)first.Value - 1;
             take.End = (int)last.Value;
-            Rig clip = take.Capture(interval.SelectedIndex + 1);
+            Rig clip = Crab ? preview.Art.Parts.CaptureLegs(take, interval.SelectedIndex + 1)
+                            : take.Capture(interval.SelectedIndex + 1);
             scrub.Minimum = 0;
             scrub.Maximum = take.End - 1;
             scrub.Minimum = take.First;
@@ -421,7 +463,7 @@ partial class PoseEditor
             preset = dialog.Title;
             file = null;
             saved = null;
-            ResetRig();
+            ResetRig(dialog.LegMotion);
             dirty = true;
             UpdateStatus();
         }

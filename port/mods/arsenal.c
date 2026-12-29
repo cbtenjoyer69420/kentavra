@@ -19,6 +19,7 @@ typedef struct {
     Vec pos, dir, from;
     int target, target_body;
     double age;
+    int damaged;
 } Shot;
 enum { CAPACITY=256 };
 static Shot shots[CAPACITY];
@@ -27,6 +28,10 @@ static ulong flash_time;
 static int trace;
 static const ExtraWeapon *last_weapon[4];
 static ulong last_time[4];
+static unsigned last_delay[4];
+static Vec last_aim[4];
+static Vec cursor_aim;
+static ulong cursor_time;
 
 int arsenal_has_poses(void)
 {
@@ -87,8 +92,35 @@ void arsenal_pointer(void *view,void *cam,int sx,int sy,long *x,long *y,long *z)
     *z=v->z+lround(d.z);
 }
 
+/* Keep the cursor ray separate from the body heading. A real shot briefly
+ * overrides it with the direction after target lead and gravity correction. */
+void arsenal_track(void *view, void *cam, int sx, int sy)
+{
+    FfView *v = view;
+    fix x = v->x, y = v->y, z = v->z;
+    arsenal_pointer(view, cam, sx, sy, &x, &y, &z);
+    cursor_aim = sub(world(x,y,z),world(v->x,v->y,v->z));
+    cursor_time = game_time;
+}
+
+int arsenal_aim(int member, double *heading, double *pitch)
+{
+    if ((unsigned)member >= 4) return 0;
+    Vec d;
+    if (last_weapon[member] && game_time-last_time[member] < 300)
+        d = last_aim[member];
+    else if (!member && game_time-cursor_time < 250)
+        d = cursor_aim;
+    else return 0;
+    if (length(d) < .001) return 0;
+    *heading = atan2(d.y,d.x);
+    *pitch = atan2(d.z,hypot(d.x,d.y));
+    return 1;
+}
+
 void arsenal_reset(void)
 {
+    cursor_aim = (Vec){0};
     memset(shots,0,sizeof shots);
     flash=NULL;
     memset(last_weapon,0,sizeof last_weapon);
@@ -142,7 +174,10 @@ static void apply(Shot *s,int e,unsigned power)
     long np,ns,nw;
     if (!static_286794(e,&parts,&sys,&np,&ns,&armor,&wl,&nw) || !sys || !U16(sys,3)) return;
     unsigned before=U16(sys,3);
-    if (!p->effect) objdmg_drain(e,s->owner,power);
+    if (!p->effect) {
+        objdmg_impact(e,s->owner,power);
+        if (U16(sys,3)<before) s->damaged=1;
+    }
     else if (p->effect==1) U16(sys,3)=restore(before,U16(sys,1),power);
     else {
         for (int i=0; i<np; i++,parts+=7)
@@ -152,7 +187,7 @@ static void apply(Shot *s,int e,unsigned power)
             U16(a,3)=restore(U16(a,3),U16(a,1),power);
         }
     }
-    if (trace) port_log("Payload %d target %d power %d HP %u -> %u\n",p->effect,e,power,before,U16(sys,3));
+    if (trace) port_log("Payload %d target %d power %d HP %u -> %u at %lu ms\n",p->effect,e,power,before,U16(sys,3),game_time);
     if (p->impulse && ENT(e)->body) {
         Vec v=mul(unit(p->radius ? sub(center(e),s->pos) : s->dir),p->impulse*65536.);
         EDMS_marble_add_I14(ENT(e)->body,v.x,v.y,v.z);
@@ -162,7 +197,7 @@ static void apply(Shot *s,int e,unsigned power)
 static void impact(Shot *s,int direct)
 {
     const ModRound *p=s->weapon->round;
-    if (trace) port_log("Impact %s entity %d at %.1f %.1f %.1f\n",p->name,direct,s->pos.x,s->pos.y,s->pos.z);
+    if (trace) port_log("Impact %s entity %d at %.1f %.1f %.1f at %lu ms\n",p->name,direct,s->pos.x,s->pos.y,s->pos.z,game_time);
     unsigned power=p->power;
     /* Same distance curve as weapphys_2D9540, applied to damage only. */
     if (p->style && p->style->attenuate && p->effect==0 &&
@@ -329,12 +364,22 @@ int arsenal_fire(const ExtraWeapon *w,uchar *record,void *store,int owner,
     for (int i=0;i<CAPACITY;i++) if (!shots[i].weapon) free_count++;
     if (free_count<(int)w->count) return 5;
     if (w->cost) objacc_28B854(store,w->cost<<16,0,1);
-    U32(record,10)=game_time+w->delay;
     int member=mod_squad_member(owner);
+    unsigned delay=w->delay;
     if (member>=0) {
+        /* Five steps up to full speed. Only successful, closely spaced
+         * shots advance the motor. Release or swap to reset it. */
+        if (w->min_delay && last_weapon[member]==w &&
+            game_time-last_time[member] <= last_delay[member]+150) {
+            unsigned step=(w->delay-w->min_delay+4)/5;
+            delay=last_delay[member]>w->min_delay+step ? last_delay[member]-step : w->min_delay;
+        }
+        last_delay[member]=delay;
+        last_aim[member]=delta;
         last_weapon[member]=w;
         last_time[member]=game_time;
     }
+    U32(record,10)=game_time+delay;
     if (owner==game_player_entity) {
         flash=w;
         flash_time=game_time;
@@ -355,7 +400,7 @@ int arsenal_fire(const ExtraWeapon *w,uchar *record,void *store,int owner,
         double a=w->spread*.00174532925*(w->count==1 ? 0 : sqrt(j/(w->count-1.)));
         Vec radial=add(mul(side,cos(angle)),mul(up,sin(angle)));
         Vec dir=unit(add(mul(axis,cos(a)),mul(radial,sin(a))));
-        *s=(Shot){w,owner,ENT(owner)->body,p->wait,0,w->meters,0,origin,dir,origin,0,0,0};
+        *s=(Shot){w,owner,ENT(owner)->body,p->wait,0,w->meters,0,origin,dir,origin,0,0,0,0};
         if (alive(target)) { s->target=target; s->target_body=ENT(target)->body; }
         if (p->mode==ROUND_BOLT) s->dir=mul(dir,p->speed);
         if (p->mode==ROUND_ORBIT) {
@@ -475,22 +520,29 @@ void arsenal_draw(void *view,uchar *bits,int stride,int width,int height,unsigne
             const RoundStyle *v=p->style;
             int diameter=v->size*scale;
             if (p->mode==ROUND_PULSE) { x=width/2; y=height/2; }
-            if (s->after && v->impact) {
-                unsigned k=(v->duration-s->after)*v->impact/v->duration;
-                round_sprite(&f,x,y,v->art+(v->flight+k)*ROUND_PIXELS,diameter);
-                continue;
-            }
             if (!s->after && v->flight) {
                 unsigned k=((unsigned)(s->age*1000+.5)/v->interval)%v->flight;
                 round_sprite(&f,x,y,v->art+k*ROUND_PIXELS,diameter);
                 continue;
             }
             if (s->after) {
-                double t=1.-(double)s->after/v->duration;
-                int radius=(int)((.25+t)*diameter);
-                for (int j=0; j<32; j++) {
-                    double u=j*.19634954,v2=(j+1)*.19634954;
-                    line(&f,x+cos(u)*radius,y+sin(u)*radius,x+cos(v2)*radius,y+sin(v2)*radius,p->color,scale);
+                if (v->impact) {
+                    unsigned k=(v->duration-s->after)*v->impact/v->duration;
+                    round_sprite(&f,x,y,v->art+(v->flight+k)*ROUND_PIXELS,diameter);
+                } else {
+                    double t=1.-(double)s->after/v->duration;
+                    int radius=(int)((.25+t)*diameter);
+                    for (int j=0; j<32; j++) {
+                        double u=j*.19634954,v2=(j+1)*.19634954;
+                        line(&f,x+cos(u)*radius,y+sin(u)*radius,x+cos(v2)*radius,y+sin(v2)*radius,p->color,scale);
+                    }
+                }
+                /* The target bar has only twelve steps. Confirm even a small
+                 * hit on the first impact frame, before a bar segment moves. */
+                if (s->damaged && s->owner==game_player_entity && v->duration-s->after<80) {
+                    int d=3*scale;
+                    line(&f,x-d,y-d,x+d,y+d,0x44,scale);
+                    line(&f,x-d,y+d,x+d,y-d,0x44,scale);
                 }
                 continue;
             }

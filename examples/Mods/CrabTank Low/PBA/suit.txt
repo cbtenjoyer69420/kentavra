@@ -1,0 +1,7 @@
+base=heavy
+model=1
+legs=4
+loadout=pilot
+speed=110
+armor=140
+energy=135

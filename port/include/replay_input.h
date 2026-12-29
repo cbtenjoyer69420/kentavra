@@ -4,7 +4,8 @@
 #define PORT_REPLAY_INPUT_H
 #include <stdint.h>
 #include "pba.h"
-enum { DEMO_FAST = 1, DEMO_SMOOTH = 2, DEMO_ADVANCED = 4, DEMO_TARGET_CAM = 8, DEMO_RUN = 16 };
+enum { DEMO_FAST = 1, DEMO_SMOOTH = 2, DEMO_ADVANCED = 4, DEMO_TARGET_CAM = 8, DEMO_RUN = 16,
+       DEMO_AI_BEST_WEAPON = 32, DEMO_CT_NAV = 64 };
 #define DEMO_HEADER (3+0xb4)
 #define DEMO_LIMIT (64u*1024*1024)
 typedef struct {
@@ -27,6 +28,8 @@ typedef struct {
     PbaLoadout pba;
     uint8_t *events;
     DemoTick *ticks;
+    /* V10 ('A') uses folder names only. The order matches replay_pack_kind. */
+    char packs[5][64];
 } DemoTape;
 
 extern DemoTape demo_record;

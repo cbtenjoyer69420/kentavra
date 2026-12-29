@@ -272,10 +272,11 @@ static int folder_writable(const char *dir)
 
 /* The sampler runs once in its own process, without launching a mission,
  * touching the active mod or opening the normal session log. */
-static int studio_pose(const char *image, int lights)
+static int studio_pose(const char *image, int lights, int crab)
 {
     extern int port_studio_pipe;
     static int frames[PBA_SAMPLE_COUNT][PBA_SAMPLE_FIELDS];
+    static int legs[PBA_SAMPLE_COUNT][PBA_CRAB_FIELDS];
     PbaSampleRequest req;
     char orig[1100];
     const char *err;
@@ -305,14 +306,18 @@ static int studio_pose(const char *image, int lights)
             printf("%u %u %u\n", hud_pal_cycle[i][0], hud_pal_cycle[i][1], hud_pal_cycle[i][2]);
         return 0;
     }
-    if (!port_sample_biped(&req, frames)) {
+    if (!port_sample_biped(&req, frames, crab ? legs : NULL)) {
         fprintf(stderr, "Unsupported PBA dimensions or motion.\n");
         return 4;
     }
-    puts("Kentavra-Pose-1");
-    for (int i = 0; i < PBA_SAMPLE_COUNT; ++i)
+    puts(crab ? "Kentavra-Crab-1" : "Kentavra-Pose-1");
+    for (int i = 0; i < PBA_SAMPLE_COUNT; ++i) {
         for (int j = 0; j < PBA_SAMPLE_FIELDS; ++j)
-            printf("%d%c", frames[i][j], j + 1 == PBA_SAMPLE_FIELDS ? '\n' : ' ');
+            printf("%s%d", j ? " " : "", frames[i][j]);
+        if (crab)
+            for (int j=0;j<PBA_CRAB_FIELDS;j++) printf(" %d", legs[i][j]);
+        putchar('\n');
+    }
     return 0;
 }
 
@@ -328,9 +333,11 @@ int main(int argc, char **argv)
     static char *gargv[32];
 
     if (argc == 4 && !strcmp(argv[1], "--studio-pose") && !strcmp(argv[3], "--check"))
-        return studio_pose(argv[2], 0);
+        return studio_pose(argv[2], 0, 0);
+    if (argc == 4 && !strcmp(argv[1], "--studio-crab") && !strcmp(argv[3], "--check"))
+        return studio_pose(argv[2], 0, 1);
     if (argc == 4 && !strcmp(argv[1], "--studio-lights") && !strcmp(argv[3], "--check"))
-        return studio_pose(argv[2], 1);
+        return studio_pose(argv[2], 1, 0);
 
     port_log("Terra Nova: Freefall %s (commit %s)\n", FREEFALL_VERSION_FULL, FREEFALL_COMMIT);
 #ifdef _WIN32

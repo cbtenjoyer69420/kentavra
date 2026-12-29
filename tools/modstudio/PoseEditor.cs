@@ -20,6 +20,13 @@ partial class PoseEditor : StudioForm
     Rig rig = Rig.Gait(false);
     Workspace ws;
     SuitSprites sprites;
+    readonly CheckBox pbaLegs = new CheckBox { Text = "PBA legs", Visible = false };
+    NativeMotion legMotion;
+    bool NativeLegs
+    {
+        get { return pbaLegs.Checked && legMotion != null && sprites != null &&
+                     sprites.Parts != null && sprites.Parts.Walker && sprites.Parts.Matches(rig); }
+    }
     ComboBox suit = Choice();
     CheckBox showArt = new CheckBox
     {
@@ -134,6 +141,7 @@ partial class PoseEditor : StudioForm
             sprites = null;
             if (ws != null)
                 Guard(() => sprites = new SuitSprites(ws, suit.SelectedIndex, staged));
+            if (legMotion != null) SetLegs(null);
             view.Invalidate();
         };
         suit.SelectedIndex = SuitSpec.ModelFor(ws);
@@ -179,8 +187,29 @@ partial class PoseEditor : StudioForm
         camera.SelectedIndex = 0;
         Put(camera, 873, 15, 254);
         LabelAt("Attachments", 10, 65, 105);
+        Put(pbaLegs, 1033, 14, 99, 25);
+        tips.SetToolTip(pbaLegs, "Preview the game's four legs. Clear to view and edit the saved joint keys.");
+        pbaLegs.CheckedChanged += delegate
+        {
+            start = head;
+            if (timer.Enabled) clock.Restart();
+            view.Invalidate();
+        };
         Put(tree, 16, 97, 213, 315);
-        Put(ActionButton("Game motion...", OpenNative), 16, 424, 213);
+        bool canEditJets = ws != null && weapon == null;
+        Put(ActionButton("Game motion...", OpenNative), 16, 424, canEditJets ? 112 : 213);
+        if (canEditJets)
+            Put(ActionButton("Jump jets...", () =>
+            {
+                bool resume = timer.Enabled;
+                Stop();
+                try
+                {
+                    using (var editor = new JumpJets(ws, sprites, rig, head, NativeLegs ? legMotion : null))
+                        editor.ShowDialog(this);
+                }
+                finally { if (resume) Toggle(); }
+            }), 132, 424, 97);
         Put(ActionButton("New animation...", NewAnimation), 16, 465, 213);
         Put(ActionButton("Animations and slots...", OpenLibrary), 16, 506, 213);
         Put(ActionButton("Add child", () => AddNode(joint + 1)), 16, 554, 103);
@@ -314,6 +343,8 @@ partial class PoseEditor : StudioForm
         timer.Tick += delegate
         {
             double elapsed = clock.ElapsedMilliseconds * rate;
+            if (NativeLegs && legMotion.End-legMotion.First > 1)
+                elapsed *= (double)rig.Period/legMotion.Duration;
             if (once && elapsed >= rig.Period - start)
             {
                 Stop();
@@ -339,7 +370,15 @@ partial class PoseEditor : StudioForm
         }
         view.Resize += delegate { view.Invalidate(); };
         strip.Resize += delegate { strip.Invalidate(); };
-        if (weapon == null && ws != null)
+        if (weapon == null && sprites != null && sprites.Parts != null)
+        {
+            file = ClipLibrary.Binding(ws, 1);
+            if (!File.Exists(file)) file = Path.Combine(ws.mod, "PBA", "pose.krg");
+            saved = File.ReadAllBytes(file);
+            rig = Rig.Decode(saved);
+            showBones.Checked = false;
+        }
+        else if (weapon == null && ws != null)
         {
             try
             {
@@ -375,6 +414,7 @@ partial class PoseEditor : StudioForm
 
     void Change()
     {
+        if (NativeLegs && sprites.Parts.Leg(joint)) pbaLegs.Checked = false;
         Record();
         dirty = true;
         UpdateStatus();
@@ -397,17 +437,42 @@ partial class PoseEditor : StudioForm
         return !dirty || Yes("Discard unsaved rig changes?");
     }
 
-    void ResetRig()
+    void SetLegs(NativeMotion take)
+    {
+        camera.Width = 254;
+        legMotion = null;
+        pbaLegs.Checked = false;
+        pbaLegs.Visible = false;
+        if (sprites == null || sprites.Parts == null || !sprites.Parts.Walker || !sprites.Parts.Matches(rig)) return;
+        int index = Array.FindIndex(ClipLibrary.Slots, s => String.Equals(s, Path.GetFileNameWithoutExtension(file), StringComparison.OrdinalIgnoreCase));
+        if (take == null && index < 0) return;
+        camera.Width = 147;
+        pbaLegs.Visible = true;
+        try
+        {
+            legMotion = take ?? NativeMotion.CrabState(ws, motionArchive, suit.SelectedIndex, index+1);
+            pbaLegs.Enabled = pbaLegs.Checked = true;
+            tips.SetToolTip(pbaLegs, "Preview the game's four legs. Clear to view and edit the saved joint keys.");
+        }
+        catch (Exception ex)
+        {
+            pbaLegs.Enabled = false;
+            tips.SetToolTip(pbaLegs, ex.Message);
+        }
+    }
+
+    void ResetRig(NativeMotion take = null)
     {
         Stop();
         joint = frame = head = 0;
+        SetLegs(take);
         undo.Clear();
         redo.Clear();
         snapshot = rig.Copy();
         copied = null;
         strip.Invalidate();
         dirty = false;
-        zoom = rig.FitScale(view.ClientSize, 1.2f) / 1.2f;
+        zoom = rig.FitScale(view.ClientSize, 1.2f, sprites) / 1.2f;
         pan = PointF.Empty;
         screen = null;
         RefreshList();
@@ -588,24 +653,28 @@ partial class PoseEditor : StudioForm
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         int at = head;
         var nodes = rig.Sample(at);
+        var ends = NativeLegs ? sprites.Parts.ApplyLegs(nodes, legMotion, at, rig.Period) : null;
         scale = 1.20f * zoom;
         int mode = camera.SelectedIndex;
+        bool parts = showArt.Checked && sprites != null && sprites.Parts != null && sprites.Parts.Matches(rig);
+        double orbit = parts ? Math.Round(yaw * 8 / Math.PI) * Math.PI / 8 : yaw;
         Func<double[], PointF> project = p =>
         {
             double x = p[0], y = p[1], z = p[2];
-            double u = mode == 0 ? x * Math.Cos(yaw) - y * Math.Sin(yaw) : mode == 2 ? y : x;
-            double v = mode == 0 ? .96 * z - .28 * (y * Math.Cos(yaw) + x * Math.Sin(yaw)) : mode == 3 ? y : z;
+            double u = mode == 0 ? x * Math.Cos(orbit) - y * Math.Sin(orbit) : mode == 2 ? y : x;
+            double v = mode == 0 ? (parts ? .92388 : .96) * z - (parts ? .38268 : .28) * (y * Math.Cos(orbit) + x * Math.Sin(orbit)) : mode == 3 ? y : z;
             return new PointF(view.Width / 2 + pan.X + (float)u * scale, view.Height / 2 - 9 + pan.Y - (float)v * scale);
         };
         screen = nodes.Select(project).ToArray();
         using (var grid = new Pen(Color.FromArgb(91, 99, 110)))
         {
+            double floor = NativeLegs ? legMotion.Floor : -126;
             for (int i = -600; i <= 600; i += 50)
             {
                 if (mode == 0)
                 {
-                    g.DrawLine(grid, project(new double[] { i, -600, -126 }), project(new double[] { i, 600, -126 }));
-                    g.DrawLine(grid, project(new double[] { -600, i, -126 }), project(new double[] { 600, i, -126 }));
+                    g.DrawLine(grid, project(new double[] { i, -600, floor }), project(new double[] { i, 600, floor }));
+                    g.DrawLine(grid, project(new double[] { -600, i, floor }), project(new double[] { 600, i, floor }));
                 }
                 else
                 {
@@ -621,7 +690,10 @@ partial class PoseEditor : StudioForm
         if (ghost.Checked && rig.Keys.Count > 1)
         {
             int prior = (frame + rig.Keys.Count - 1) % rig.Keys.Count;
-            var old = rig.Sample(rig.Keys.Take(prior).Sum(k => k.Ms)).Select(project).ToArray();
+            int previous = rig.Keys.Take(prior).Sum(k => k.Ms);
+            var shadow = rig.Sample(previous);
+            if (NativeLegs) sprites.Parts.ApplyLegs(shadow, legMotion, previous, rig.Period);
+            var old = shadow.Select(project).ToArray();
             using (var pen = new Pen(Color.FromArgb(150, 225, 226, 228), 4))
             {
                 pen.DashStyle = System.Drawing.Drawing2D.DashStyle.Dot;
@@ -630,8 +702,10 @@ partial class PoseEditor : StudioForm
             }
         }
 
-        bool textured = showArt.Checked && sprites != null;
-        if (textured)
+        bool textured = showArt.Checked && sprites != null && !(parts && mode == 3);
+        if (textured && parts)
+            sprites.Parts.Draw(g, nodes, facing, mode == 0 ? 1 : 0, scale, screen[0], rig, at, ends);
+        else if (textured)
             foreach (int i in order)
             {
                 var n = rig.Nodes[i];
@@ -651,6 +725,8 @@ partial class PoseEditor : StudioForm
                     if (n.Art == 0)
                         pen.DashStyle = System.Drawing.Drawing2D.DashStyle.Dash;
                     g.DrawLine(pen, a, b);
+                    if (ends != null && ends[i] != null)
+                        g.DrawLine(pen, b, project(ends[i]));
                 }
             }
 
@@ -663,7 +739,8 @@ partial class PoseEditor : StudioForm
 
         if (motionPath.Checked && rig.Keys.Count > 1)
             DrawPath(g, project);
-        g.DrawString(Title(joint) + "     " + at + " / " + rig.Period + " ms", Font, Brushes.White, 12, 11);
+        string native = NativeLegs ? "     PBA " + legMotion.Duration + " ms" : "";
+        g.DrawString(Title(joint) + "     " + at + " / " + rig.Period + " ms" + native, Font, Brushes.White, 12, 11);
         using (var pen = new Pen(SystemColors.Highlight, 4))
             g.DrawLine(pen, 0, view.Height - 3, (float)view.Width * at / rig.Period, view.Height - 3);
     }
@@ -764,6 +841,7 @@ partial class PoseEditor : StudioForm
             Archive.NewFile(suit + "." + DateTime.Now.ToString("yyyyMMddHHmmssfffffff") + ".bak", File.ReadAllBytes(suit));
         }
 
+        ModDetails.Ensure(folder);
         Workspace.Write(suit, profile);
         Workspace.Write(path, bytes);
         file = path;

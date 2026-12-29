@@ -24,6 +24,9 @@
  */
 #include "g4_a.h"
 #include "g5_a.h"     /* added at the G5-G8 merge */
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 /* code-segment table at 0x25AB88 ([0] is the tail of the preceding code) */
@@ -50,6 +53,12 @@ ulong ai_fire_mask;
  * where the original read or wrote through it without checking, DOS low memory took it
  * (TN_LOWMEM; docs/BUGS.md G9) */
 #define BRPATH(br) ((uchar *)TN_LOWMEM(*(uchar **)((uchar *)(br) + 0xAD)))
+
+/* Path steps are stored in reverse order, with packed 9-bit coordinates. */
+#define PSTEP(P, i) ((P) + (i) * 3)
+#define PCUR(P) PSTEP(P, G4_S16(P, 7))
+#define STEPX(r) (G4_U16(r, 9) & 0x1FF)
+#define STEPY(r) ((((r)[0xB] & 3) << 7) + (G4_U16(r, 9) >> 9))
 
 /* ------------------------------------------------------------------ 0x24ADE0 */
 uchar ailow_24ADE0(uchar *br)
@@ -1033,6 +1042,93 @@ void ailow_24D5B8(uchar *br)
     }
 }
 
+#ifndef TN_WATCOM_ABI
+/* Use the mission's own member mapping, including low-res and renamed rigs. */
+int ct_member(uchar *br)
+{
+    if (!port_ct_nav || br[0xD] != 1 || br[5] != 1 || G4_BENT(br) == game_player_entity)
+        return 0;
+    for (int i = 1; i < PBA_MEMBERS; ++i) {
+        const PbaSpec *spec = &port_pba_active.member[i];
+        if (port_pba_entity[i] == G4_BENT(br) && spec->name[0] && pba_legs(spec) == 4)
+            return i;
+    }
+    return 0;
+}
+
+/* Keep short steering corrections off buildings, ledges and water. Longer
+ * routes and climbs are still the responsibility of the normal path planner. */
+static int ct_clear(fix x, fix y, fix tx, fix ty)
+{
+    long ax = x >> 16, ay = y >> 16, bx = tx >> 16, by = ty >> 16;
+    if (ax < 1 || ay < 1 || ax >= path_map_w || ay >= path_map_h ||
+        bx < 1 || by < 1 || bx >= path_map_w || by >= path_map_h)
+        return 0;
+    if (ax == bx && ay == by) return 1;
+    uchar *row = *(uchar **)(game_map_35BFB4 + 0x84E + by * 4);
+    return !(terrain_bitmask & (1u << (game_41DD58[row[bx*3] & 63] & 31))) &&
+           iabs32(map_h(ax,ay) - map_h(bx,by)) < 20 && !map_295000(bx | (by << 16));
+}
+
+/* Sample a short segment at quarter-square intervals. Check both sides of
+ * diagonal crossings so a clear endpoint can't shortcut a building corner. */
+static int ct_lane(fix x, fix y, fix tx, fix ty)
+{
+    fix dx = tx-x, dy = ty-y;
+    int n = 1 + ((iabs32(dx) + iabs32(dy)) >> 14);
+    if (n > 64) return 0;
+    fix ax = x, ay = y;
+    for (int i = 1; i <= n; ++i) {
+        fix bx = x + dx*i/n, by = y + dy*i/n;
+        if ((ax >> 16) != (bx >> 16) && (ay >> 16) != (by >> 16) &&
+            (!ct_clear(ax,ay,ax,by) || !ct_clear(ax,ay,bx,ay))) return 0;
+        if (!ct_clear(ax,ay,bx,by)) return 0;
+        ax = bx;
+        ay = by;
+    }
+    return 1;
+}
+
+/* After losing a target, the squad may keep its last combat position even
+ * though it is following the player. Refresh each pilot's own goal, using
+ * the existing follow timer. Leave explicit destinations and rescues alone. */
+int ct_follow(uchar *br)
+{
+    int member = ct_member(br);
+    uchar *sq = SQ(br);
+    short p = game_player_entity;
+    if (!member || !p || !G4_ENT(p).active || G4_S16(sq,0xA9) != p ||
+        sq[0x157] || sq[0xE7] || sq[0x120] || !*(uchar **)(br + 0xAD) ||
+        (sq[0x24] == 0x20 && sq[0x36]))
+        return 0;
+    if (sq[0xCB] != 8 && !(sq[0xCB] >= 1 && sq[0xCB] <= 3 && !br[0xC3]))
+        return 0;
+    if (br[0x116] || game_time < G4_U32(br,0xED)) return 1;
+    G4_U32(br,0xED) = game_time + 350;
+    fix x, y, rear = member == 3 ? -0x18000 : -0xC000;
+    fix side = member == 1 ? 0x10000 : member == 2 ? -0x10000 : 0;
+    path_25BE1C(rear, side, G4_ENT(p).heading, ENTX(p), ENTY(p), &x, &y);
+    if (!ct_lane(ENTX(p), ENTY(p), x, y)) {
+        x = ENTX(p) + (x - ENTX(p))/2;
+        y = ENTY(p) + (y - ENTY(p))/2;
+        if (!ct_lane(ENTX(p), ENTY(p), x, y)) {
+            x = ENTX(p);
+            y = ENTY(p);
+        }
+    }
+    /* Ignore small changes in aim. A correction within one cell doesn't
+     * invalidate the path, but its exact endpoint still needs to change. */
+    if (fix_fast_pyth_dist(x-G4_S32(br,0xA5), y-G4_S32(br,0xA9)) > 0x6000) {
+        ulong old = G4_U32(br,0x9D);
+        if (ailow_2512F8(br,0,0,0,x,y) && old != G4_U32(br,0x9D)) {
+            *BRPATH(br) = 0;
+            br[0xB1] = 0;
+        }
+    }
+    return 1;
+}
+#endif
+
 /* ------------------------------------------------------------------ 0x24D750 */
 /* stuck check: every 2 s a soldier that has not got nearer its target is pushed or its path
  * dropped */
@@ -1047,6 +1143,21 @@ void ailow_24D750(uchar *br)
         G4_U32(br, 0x16) == 0 || sq[0x157] == 3 || (br[0x9C] == 1 && br[0xD0] == 0) ||
         sq[0xE7] != 0)
         goto record;
+    if (ct_member(br) && !br[0x116]) {
+        /* A detour can legitimately take us farther from the destination.
+         * Measure displacement instead. Replan and sidestep without applying
+         * the original vertical physics impulse to the chassis. */
+        if (game_time - G4_U32(br,0x129) >= 750) G4_U32(br,0x129) = 0;
+        if (!*(uchar **)(br + 0xAD) || br[0xB1] || !G4_U32(br,0x125) ||
+            fix_fast_pyth_dist(ENTX(e)-G4_S32(br,0x12D), ENTY(e)-G4_S32(br,0x131)) > 0x3000 ||
+            fix_fast_pyth_dist(ENTX(e)-G4_S32(br,0xA5), ENTY(e)-G4_S32(br,0xA9)) < 0x8000)
+            goto record;
+        if (game_time - G4_U32(br,0x125) < 1200) return;
+        G4_U32(br,0x129) = game_time;
+        *BRPATH(br) = 0;
+        br[0xB1] = 0;
+        goto record;
+    }
     if (game_time < 10000) {
         flag = 1;
     } else if (G4_U32(br, 0x129)) {
@@ -1466,6 +1577,7 @@ void ailow_24EA7C(uchar *br, long dx_arg, long dy_arg)
     long pd = 0;
     ushort hd;
     uchar *sq = SQ(br);
+    int ct = ct_member(br);
 
     EDMS_get_state(G4_ENT(e).body, &st);
     vx = st.X_dot;
@@ -1481,6 +1593,36 @@ void ailow_24EA7C(uchar *br, long dx_arg, long dy_arg)
             if (b && br[5] != G4_BRAIN(b)[5])
                 G4_S16(br, 0xB5) = 0;
         }
+#ifndef TN_WATCOM_ABI
+        if (ct) {
+            uchar *path = BRPATH(br);
+            tx = G4_S32(br,0xA5);
+            ty = G4_S32(br,0xA9);
+            if (*path && G4_S16(path,7) > 0) {
+                uchar *step = PCUR(path);
+                tx = G4_SQCENTRE(STEPX(step));
+                ty = G4_SQCENTRE(STEPY(step));
+            }
+            /* Slide consistently past a contact instead of picking another
+             * random direction every frame. Opposing pilots both keep right. */
+            int stuck = G4_U32(br,0x129) && game_time - G4_U32(br,0x129) < 450;
+            int hit = G4_U32(br,0xBF) && game_time - G4_U32(br,0xBF) < 400;
+            if (stuck || hit) {
+                fix x = ENTX(e), y = ENTY(e), dx = tx-x, dy = ty-y;
+                fix d = fix_fast_pyth_dist(dx,dy);
+                if (d > 0x1000) {
+                    fix sx = G4_FIXDIV(dy,d), sy = -G4_FIXDIV(dx,d);
+                    fix f = stuck ? 0 : 0x6000;
+                    fix ax = x - G4_FIXMUL(sy,f), ay = y + G4_FIXMUL(sx,f);
+                    if (ct_lane(x,y,ax+sx,ay+sy)) {
+                        tx = ax+sx; ty = ay+sy;
+                    } else if (ct_lane(x,y,ax-sx,ay-sy)) {
+                        tx = ax-sx; ty = ay-sy;
+                    }
+                }
+            } else G4_S16(br,0xB5) = 0;
+        } else
+#endif
         if (game_time - G4_U32(br, 0xBF) < 600) {
             /* the original computes a point 10 squares off (unused) then jitters by a square */
             ushort a = (ushort)(atan2_s(G4_S32(br, 0xB7) - ENTX(e), G4_S32(br, 0xBB) - ENTY(e)) + 0x6000);
@@ -1572,10 +1714,16 @@ void ailow_24EA7C(uchar *br, long dx_arg, long dy_arg)
                 pd = fix_fast_pyth_dist(G4_S16(br, 0xE) - (ENTX(t) >> 16),
                                         G4_S16(br, 0x10) - (ENTY(t) >> 16));
             }
-            if (!br[0x9C] && game_player_entity == G4_S16(sq, 0xA9) && pd >= 2)
+            if ((!br[0x9C] || ct) && game_player_entity == G4_S16(sq, 0xA9) && pd >= 2)
                 k = 0xA00000;
             else
                 k = 0x640000;
+#ifndef TN_WATCOM_ABI
+            if (ct) {
+                const PbaSpec *spec = &port_pba_active.member[ct];
+                k = (fix)((long long)k * pba_kph10(spec) / (10*pba_base_kph(spec->base)));
+            }
+#endif
             fx = (fix)((long long)dvx * k / dv);
             fy = (fix)((long long)dvy * k / dv);
             if (br[5] == 2 && br[0xC3] && br[0xC4] && G4_U32(br, 0x16) > 0xBE)
@@ -1611,7 +1759,7 @@ void ailow_24EA7C(uchar *br, long dx_arg, long dy_arg)
     } else {
         fx = fy = 0;
     }
-    if (G4_U32(br, 0x129) && G4_U32(br, 0x129) + 300 > game_time) {
+    if (!ct && G4_U32(br, 0x129) && G4_U32(br, 0x129) + 300 > game_time) {
         slow = 1;
         wx = G4_FIXDIV(wx, 0x30000);
         wy = G4_FIXDIV(wy, 0x30000);
@@ -1639,10 +1787,6 @@ void ailow_24EA7C(uchar *br, long dx_arg, long dy_arg)
 /* a path record (ai_paths): +0 used, +1 goal (packed square), +5 count?, +7 current step
  * (word), +9 3-byte steps {word: x (9 bits) | y low 7 bits << 9; byte +2: y high 2 bits,
  * bit 2 = upper level / bridge} */
-#define PSTEP(P, i) ((P) + (i) * 3)
-#define PCUR(P) PSTEP(P, G4_S16(P, 7))
-#define STEPX(r) (G4_U16(r, 9) & 0x1FF)
-#define STEPY(r) ((((r)[0xB] & 3) << 7) + (G4_U16(r, 9) >> 9))
 
 /* map cell of level lvl (0 ground, 1 upper: the rows at map +0x4A + lvl * 0x804) */
 static uchar *map_cell(long lvl, long x, long y)
@@ -1877,6 +2021,7 @@ uchar ailow_2500EC(uchar *br)
     short dxs, dys;
     uchar *P, done = 0, arrive;
     uchar *sq = SQ(br);
+    int ct = ct_member(br);
 
     if (br[0xD] == 3)
         return 0;
@@ -1900,7 +2045,7 @@ uchar ailow_2500EC(uchar *br)
             br[0xB3] = 0;
         }
     }
-    if (br[0xD] == 1 && !br[0x9C]) {
+    if (!ct && br[0xD] == 1 && !br[0x9C]) {
         long sum = 0, n = 0, avg;
         uchar b;
         for (b = sq[0xF]; b; b = G4_BRAIN(b)[7]) {
@@ -1921,7 +2066,7 @@ uchar ailow_2500EC(uchar *br)
         G4_U32(br, 0x16) = 0x40;
     if (br[0xD] == 2 && dist < 0x10000)
         arrive = 1;
-    if (dist < 0x1000)
+    if (dist < (ct && !sq[0x157] ? 0x4000 : 0x1000))
         arrive = 1;
     if (sq[0x157] == 2) {
         arrive = 0;
@@ -1944,8 +2089,17 @@ uchar ailow_2500EC(uchar *br)
     else if (G4_U16(br, 0x9D) == G4_U16(br, 0xE) && G4_U16(br, 0x9F) == G4_U16(br, 0x10))
         done = 1;
 follow:
+#ifndef TN_WATCOM_ABI
+    if (ct && !br[0x116]) {
+        if (!P) return 0;
+        done = ct_lane(ENTX(e), ENTY(e), G4_S32(br,0xA5), G4_S32(br,0xA9));
+        if (done || (*P && G4_S16(P,7) < 0)) *P = 0;
+        if (done) br[0xB1] = 0;
+    }
+#endif
     if (!br[0x116] && !done) {
-        if (br[0xB1] && RndRange(game_rnd_text, 0, 0x7FFF) % 64 == 0)
+        if (br[0xB1] && (ct ? game_time - G4_U32(br,0x129) >= 500 :
+                          RndRange(game_rnd_text, 0, 0x7FFF) % 64 == 0))
             br[0xB1] = 0;
         P = *(uchar **)(br + 0xAD);
         if (P && !*P && !br[0xB1]) {
@@ -1958,17 +2112,31 @@ follow:
                     ailow_24F704(br);
             } else {
                 br[0xB1] = 1;
+                if (ct) G4_U32(br,0x129) = game_time;
                 **(uchar **)(br + 0xAD) = 0;
             }
         }
-        if (br[0xB1])
+        if (br[0xB1] || (ct && (!*P || G4_S16(P,7) < 0)))
             return 0;
         if (!(PCUR(BRPATH(br))[0xB] & 4))
             ailow_24F704(br);
         P = BRPATH(br);
-        if (iabs32(G4_S16(br, 0xE) - (long)STEPX(PCUR(P))) <= 1) {
+        if (ct) {
+            if (!*P || G4_S16(P,7) < 0 || !(PCUR(P)[0xB] & 4)) return 0;
+            /* With exact cell entry, check a climb before attempting the
+             * very first step of a newly planned detour too. */
+            ailow_24F778(br);
+            if (br[0x116]) {
+                ailow_24EA7C(br, dxs, dys);
+                return 0;
+            }
+        }
+        /* Walk into the next cell before turning on a detour. The original
+         * one-cell tolerance could skip the corner the planner chose. */
+        int tolerance = ct ? 0 : 1;
+        if (iabs32(G4_S16(br, 0xE) - (long)STEPX(PCUR(P))) <= tolerance) {
             P = BRPATH(br);
-            if (iabs32(G4_S16(br, 0x10) - (long)STEPY(PCUR(P))) <= 1) {
+            if (iabs32(G4_S16(br, 0x10) - (long)STEPY(PCUR(P))) <= tolerance) {
                 G4_S16(BRPATH(br), 7)--;
                 P = BRPATH(br);
                 if (G4_S16(P, 7) >= 0 && !(PCUR(P)[0xB] & 4))
@@ -2151,15 +2319,15 @@ void ailow_250CE0(uchar *br, fix *near, fix *tgt)
 }
 
 /* ------------------------------------------------------------------ 0x250E58 */
-/* choose a weapon: flag 0 -> range of the current one (0 when it is not ready); flag 1 ->
- * select (record +cur) the last ready weapon that scores above 0 and suits the target, and
- * return its range */
+/* Query the equipped weapon or select a ready one. Original replays take
+ * the last eligible slot. New missions retain the best eligible score. */
 short ailow_250E58(uchar *br, long flag)
 {
     short slot = G4_ENT(G4_BENT(br)).slot;
     uchar *rec, *weap, *cur, *ready, *w;
     short n;
-    long res = 0;
+    long res = 0, best_score = 0, distance = 0;
+    int chosen = -1;
     fix d_near = 0, d_tgt = 0;
     uchar computed = 0, ok = 0;
     signed char i;
@@ -2194,21 +2362,29 @@ short ailow_250E58(uchar *br, long flag)
             return 0;
         return (short)ord_table[w[0]].range;
     }
+    /* Use the same square distance as the firing check in ailow_252C5C. */
+    if (port_ai_best_weapon && br[0xC3] && br[0xCA]) {
+        int t = br[0xCA];
+        distance = fix_fast_pyth_dist(G4_S16(br,0xE) - (ENTX(t)>>16),
+                                      G4_S16(br,0x10) - (ENTY(t)>>16));
+    }
     for (i = 0; i < n; i++) {
         OrdType *o;
         long v10, v16, score;
 
         w = weap + i * 15;
-        if (w[0] == 8 || w[0] == 0x1C)
+        if (!w[0] || w[0] == 8 || w[0] == 0x1C)
             continue;
         if (weapon_ready(w, ready))
             continue;
         o = &ord_table[w[0]];
         v10 = ((uchar *)o)[7] ? G4_U16(game_cls4_types[((uchar *)o)[7]], 0) : G4_U16(o, 5);
-        v16 = ((uchar *)o)[0] ? 1000 / (long)G4_U16(o, 0x16) : G4_U16(o, 0x16);
+        v16 = G4_U16(o, 0x16);
+        if (((uchar *)o)[0] && v16) v16 = 1000 / v16;
         score = ai_3598DC * (long)o->range + ai_3598E0 * v10 + v16 * ai_3598E4;
-        if (score <= 0)             /* the original compares with a best score it never updates */
+        if (score <= 0)
             continue;
+        if (port_ai_best_weapon) ok = 1; /* weapon 9 must not inherit the previous slot's verdict */
         if (w[0] == 7 && br[0xC3] && br[0xC9] && G4_BRAIN(br[0xC9])[0xD] == 3)
             ok = 0;                 /* overwritten below (dead in the original too) */
         if (w[0] == 8) {
@@ -2219,7 +2395,7 @@ short ailow_250E58(uchar *br, long flag)
             uchar k = G4_BRAIN(br[0xC9])[0xD];
             if (k == 4 || k == 3 || G4_U32(SQ(br), 0xEF) + 10000 < game_time)
                 ok = 0;
-            /* else: ok keeps its value (uninitialised stack byte in the original) */
+            /* Old recordings keep the preceding slot's verdict. */
         } else if (w[0] == 0xC) {
             if (G4_BRAIN(br[0xC9])[0xD] == 4) {
                 ok = 0;
@@ -2244,9 +2420,19 @@ short ailow_250E58(uchar *br, long flag)
             ok = 1;
         }
         if (ok) {
+            if (port_ai_best_weapon && chosen >= 0) {
+                /* Prefer a weapon that can reach. If all fall short, keep
+                 * the longest reach for planning the approach. */
+                if ((res < distance || o->range < distance) && o->range != res) {
+                    if (o->range < res) continue;
+                } else if (score < best_score ||
+                           (score == best_score && i != *cur)) continue;
+            }
+            best_score = score;
             res = o->range;
-            *cur = (uchar)i;
+            chosen = i;
         }
     }
+    if (chosen >= 0) *cur = (uchar)chosen;
     return (short)res;
 }

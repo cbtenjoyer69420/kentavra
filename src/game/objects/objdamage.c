@@ -331,17 +331,16 @@ ushort objdmg_get_hp(long ent)
     return 0;
 }
 
-/* take amount hit points without part damage; at 0 the object dies (delayed when a killer is
- * given) */
-void objdmg_drain(long ent, long killer, long amount)
+/* Return true only on the transition to zero HP. */
+static int drain_health(long ent, long amount)
 {
     uchar *parts, *sys, *armor, *wl;
     long np, nsys, nw, v;
 
     if (!static_286794((short)ent, &parts, &sys, &np, &nsys, &armor, &wl, &nw))
-        return;
+        return 0;
     if (U16(sys, 3) == 0)
-        return;
+        return 0;
     v = (long)U16(sys, 3) - (short)amount;
     if (v < 0)
         v = 0;
@@ -350,7 +349,12 @@ void objdmg_drain(long ent, long killer, long amount)
         port_pba_trigger((short)ent,PBA_HURT,game_time);
 #endif
     U16(sys, 3) = (ushort)v;
-    if (U16(sys, 3) != 0)
+    return v == 0;
+}
+
+void objdmg_drain(long ent, long killer, long amount)
+{
+    if (!drain_health(ent, amount))
         return;
     if ((short)killer != 0)
         objdmg_death_add((short)ent, (short)killer);
@@ -838,7 +842,7 @@ ulong objdmg_death_time(long ent, long killer)
     return (ulong)fix_fast_pyth_dist(k->x - a->x, k->y - a->y) / 0xA5 + game_time;
 }
 
-void objdmg_death_add(long ent, long killer)
+static void queue_death(long ent, short owner, ulong when)
 {
     long i, free = -1;
     ObjDeath *d;
@@ -855,9 +859,25 @@ void objdmg_death_add(long ent, long killer)
     d = (ObjDeath *)((uchar *)objdmg_deaths + free * 8);
     d->ent = (short)ent;
     objdmg_death_count++;
-    d->time = objdmg_death_time((short)ent, (short)killer);
-    d->owner = obj_owner((short)killer);
+    d->time = when;
+    d->owner = owner;
 }
+
+void objdmg_death_add(long ent, long killer)
+{
+    queue_death(ent, obj_owner((short)killer), objdmg_death_time((short)ent, (short)killer));
+}
+
+#ifndef TN_WATCOM_ABI
+/* Arsenal resolves contact itself. Keep destruction in the normal end-of-step
+ * pass so an explosion can safely finish iterating over nearby entities.
+ * static_28808C uses a strict "now > time" comparison. */
+void objdmg_impact(long ent, long shooter, long amount)
+{
+    if (drain_health(ent, amount))
+        queue_death(ent, (short)shooter, game_time ? game_time - 1 : 0);
+}
+#endif
 
 void static_288040(long obj)
 {

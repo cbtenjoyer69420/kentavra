@@ -4,7 +4,7 @@
 # The folder holds tnfree.exe, README.txt (the player guide, dist/README.txt) and
 # tnfree-benchmark.bat (tnfree --bench), a Docs folder with
 # LICENSE.txt, THIRD-PARTY.txt, BUGS.txt and RELEASE-NOTES.txt, and the Music and Mods folders
-# with their READMEs (a mod is a zip put straight into Mods). From the third argument's folder,
+# with their READMEs and the two CrabTank example suits. From the third argument's folder,
 # Music also gets the GeneralUser GS SoundFont and its licence (tools/fetch-generaluser.sh) and
 # the Freefall Music pack, Freefall-MP3.zip, and Mods the Freefall Mod Pack, Freefall.zip
 # (tools/fetch-freefall-files.sh); when it was built, tnfree-rife.dll with the RIFE folder.
@@ -31,6 +31,8 @@ crlf "$root/dist/RELEASE-NOTES.txt" "$out/Docs/RELEASE-NOTES.txt"
 python3 "$root/tools/md2txt.py" "$root/docs/BUGS.md" "$out/Docs/BUGS.txt"     # plain text, CRLF
 crlf "$root/dist/Music/README.txt" "$out/Music/README.txt"
 crlf "$root/dist/Mods/README.txt" "$out/Mods/README.txt"
+cp -R "$root/examples/Mods/CrabTank" "$root/examples/Mods/CrabTank Low" "$out/Mods/"
+crlf "$root/examples/README.md" "$out/Docs/CRABTANK.md"
 # Include editor source only. Local settings, archives and backups stay private.
 mkdir -p "$out/ModStudio"
 cp "$root/tools/modstudio/"*.cs "$out/ModStudio/"

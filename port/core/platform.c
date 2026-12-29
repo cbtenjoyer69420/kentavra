@@ -411,14 +411,15 @@ void port_frame_limit(void)
         return;
     }
     replay_capture_frame();
+    if (replay_live()) replay_photo_poll();
     if (measure<0) measure=SDL_getenv("FREEFALL_GAME_FPS")!=NULL;
-    if (port_options_open || replay_menu_open()) {
+    if (port_options_open || replay_hold()) {
         extern unsigned long tn_ticks, game_last_tick;
         unsigned long t = tn_ticks;
         /* not the menus: they run frames too (P140: also after a frame longer than the quarter
          * of a second port_keys_in_mission allows) */
         port_options_held = mission_frame || port_keys_in_mission();
-        while ((port_options_open || replay_menu_open()) && !port_quit_requested) {
+        while ((port_options_open || replay_hold()) && !port_quit_requested) {
             replay_capture_poll();
             replay_photo_poll();
             port_game_options_apply();  /* the sound settings at once, while it stands still */

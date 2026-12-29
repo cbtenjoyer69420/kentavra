@@ -185,7 +185,12 @@ uchar flash_28E350(long ent, long b)
     d.f10 = 0;
     d.f12 = 0;
     sfx_28D0F4(&s2, &s1, 0x1E, 0xFF, &d);
+#ifdef TN_WATCOM_ABI
     SndPlay(0x76C, 0, 0x28, 1, 0x40, 0x40, 0);
+#else
+    extern void snd_module_blast(fix x, fix y, fix z);
+    snd_module_blast(d.x,d.y,d.z);
+#endif
     hud_268FD0(fix_fast_pyth_dist(G6B_ENT(game_player_entity).x - G6B_ENT(e).x,
                                   G6B_ENT(game_player_entity).y - G6B_ENT(e).y) >> 16, 100);
     KillObjMark(e, 1);

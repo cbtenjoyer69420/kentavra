@@ -82,16 +82,26 @@ partial class PoseEditor
             string path = fromMod && ws != null ? Path.Combine(ws.mod, "PBA", "pose.krg") : null;
             Res.Check(!fromMod || File.Exists(path), "The connected mod has no PBA\\pose.krg.");
             byte[] data = path == null ? null : File.ReadAllBytes(path);
-            var next = fromMod ? Rig.Decode(data) : clips.Text == "Game - Walk"
-                ? new NativeMotion(ws, motionArchive, suit.SelectedIndex, 1).Capture()
-                : Rig.Preset(clips.Text.Substring("Example - ".Length));
+            NativeMotion take = null;
+            Rig next;
+            if (fromMod) next = Rig.Decode(data);
+            else if (clips.Text == "Game - Walk")
+            {
+                if (sprites != null && sprites.Parts != null && sprites.Parts.Walker)
+                {
+                    take = NativeMotion.CrabState(ws, motionArchive, suit.SelectedIndex, 2);
+                    next = sprites.Parts.CaptureLegs(take, 1);
+                }
+                else next = new NativeMotion(ws, motionArchive, suit.SelectedIndex, 1).Capture();
+            }
+            else next = Rig.Preset(clips.Text.Substring("Example - ".Length));
             if (!Discard())
                 return;
             rig = next;
             preset = clips.Text;
             file = path;
             saved = data;
-            ResetRig();
+            ResetRig(take);
         }), 1035, 477, 92);
         var speed = Choice();
         speed.Items.AddRange(new[] { "0.25x", "0.5x", "1x", "2x" });

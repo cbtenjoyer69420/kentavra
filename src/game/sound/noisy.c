@@ -304,7 +304,12 @@ void noisy_select(void)
 void noisy_oneshot(NoisyRec *r)
 {
     GameEntity *o = &game_entities[r->obj];
+#ifdef TN_WATCOM_ABI
     GameEntity *p = &game_entities[game_player_entity];
+#else
+    extern GameEntity *snd_listener(void);
+    GameEntity *p = snd_listener();
+#endif
     fix dz = o->z - p->z, d;
     long h, rnd, rate;
 

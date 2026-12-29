@@ -229,7 +229,7 @@ static int buffer_end(Sample *s)
     return 0;
 }
 
-static void mix_sample(Sample *s, int32_t *mix, int frames)
+static void mix_sample(Sample *s, int32_t *mix, int frames, ReplayMix *block, unsigned offset)
 {
     int v = (int)(s->vol * DIG_MASTER / 127);
     int gl, gr, i;
@@ -243,14 +243,25 @@ static void mix_sample(Sample *s, int32_t *mix, int frames)
         v++;
     gl = pan_table[127 - (s->pan & 127)] * v;     /* of 128 * 128 */
     gr = pan_table[s->pan & 127] * v;
+    ReplayVoice voice={0};
+    int16_t *dry=NULL;
+    if (block && block->bytes+sizeof voice+2u*frames<=sizeof block->voices &&
+        replay_voice_source(s,&voice)) {
+        voice.first=offset;
+        voice.left=gl;
+        voice.right=gr;
+        int gain=voice.gain*DIG_MASTER/127;
+        voice.gain=SDL_clamp(gain,0,127)*128;
+        dry=(int16_t *)(block->voices+block->bytes+sizeof voice);
+    }
     for (i = 0; i < frames; i++) {
         int l0, r0, l1, r1, l, r;
         if (s->status != SMP_PLAYING)
-            return;
+            break;
         if (s->pos >= s->frames) {
             Sample *self = s;
             if (!buffer_end(s) || self->status != SMP_PLAYING || !s->frames)
-                return;
+                break;
         }
         step = (uint32_t)(((uint64_t)(s->rate > 0 ? s->rate : 11025) << 16) / MIX_RATE);
         get_frame(s, s->pos, &l0, &r0);
@@ -262,11 +273,19 @@ static void mix_sample(Sample *s, int32_t *mix, int frames)
         }
         l = l0 + (int)(((int64_t)(l1 - l0) * s->frac) >> 16);
         r = r0 + (int)(((int64_t)(r1 - r0) * s->frac) >> 16);
-        mix[2 * i] += (l * gl) >> 14;
-        mix[2 * i + 1] += (r * gr) >> 14;
+        if (dry) dry[i]=(l+r)/2;
+        else {
+            mix[2 * i] += (l * gl) >> 14;
+            mix[2 * i + 1] += (r * gr) >> 14;
+        }
         s->frac += step;
         s->pos += s->frac >> 16;
         s->frac &= 0xFFFF;
+    }
+    if (dry && i) {
+        voice.count=i;
+        memcpy(block->voices+block->bytes,&voice,sizeof voice);
+        block->bytes+=sizeof voice+2*i;
     }
 }
 
@@ -276,7 +295,7 @@ volatile int port_audio_mute;
 static int mute_gain = 4096;            /* 4096 = full */
 #define MUTE_STEP (4096 / (MIX_RATE * 15 / 100) + 1)
 
-static void render(int16_t *outbuf, int frames)
+static void render(int16_t *outbuf, int frames, ReplayMix *block, unsigned offset)
 {
     static int32_t mix[2 * 8192];
     int done = 0, i, k;
@@ -295,7 +314,7 @@ static void render(int16_t *outbuf, int frames)
             n = to_tick;
         for (k = 0; k < MAX_SAMPLES; k++)
             if (samples[k].used && samples[k].status == SMP_PLAYING)
-                mix_sample(&samples[k], mix + 2 * done, n);
+                mix_sample(&samples[k], mix + 2 * done, n,block,offset+done);
         if (xmi_output == MUSIC_FM)
             fm_render(mix + 2 * done, n);
         else if (xmi_output == MUSIC_SF)
@@ -324,13 +343,14 @@ static void render(int16_t *outbuf, int frames)
 
 /* The isolated viewer has no timer thread. Drive exactly the same mixer
  * and XMIDI clock with sample counts derived from the replay timeline. */
-void replay_engine_mix(int16_t *dst, int frames)
+void replay_engine_mix(ReplayMix *block, unsigned offset, int frames)
 {
+    static int16_t discard[2*8192];
     while (frames>0) {
         int n=SDL_min(8192,frames);
-        render(dst,n);
+        render(block ? block->stereo+2*offset : discard,n,block,offset);
         frames-=n;
-        dst+=2*n;
+        offset+=n;
     }
 }
 
@@ -349,7 +369,7 @@ static void service(long user)
         return;
     if (want > 8192)
         want = 8192;
-    render(buf, (int)want);
+    render(buf, (int)want,NULL,0);
     frames_made += want;
     {                                   /* FREEFALL_SOUND_DUMP=file: the mix as raw 44.1 kHz s16 stereo */
         static FILE *dump;

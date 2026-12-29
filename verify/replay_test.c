@@ -111,8 +111,54 @@ static int legacy_file(const char *path)
     return 0;
 }
 
+static int map_pose_test(void)
+{
+    ReplayFrame *f=&r.frame;
+    f->pic.count=2;
+    f->pic.player=1;
+    f->eye=(ReplayEye){105,205,320};
+    f->poses=1;
+    for (int i=0;i<2;i++) {
+        f->units[i]=(ReplayUnit){.id=i+1,.cls=1,.x=100,.y=200,.z=300};
+        game_entities[i+1]=(GameEntity){.active=1,.cls=1,.x=1000,.y=2000,.z=3000};
+    }
+    ReplayPose sample[2]={0};
+    for (int i=0;i<2;i++) {
+        sample[i]=(ReplayPose){.id=i+1,.count=RP_JOINTS};
+        sample[i].joints[24]=1000;
+        sample[i].joints[25]=2000;
+        sample[i].joints[26]=3010;
+        sample[i].joints[48]=42;
+    }
+    ReplayPose pilot=sample[0];
+    f->pose[0]=pilot;
+    f->pose[0].joints[24]=100;
+    f->pose[0].joints[25]=200;
+    f->pose[0].joints[26]=310;
+    ReplayEye eye={1010,2020,3030};
+    /* A diverged simulation must not replace the recorded pilot. Only
+     * the missing squadmate needs a correction, at its recorded position. */
+    CHECK(replay_map_repairs(f,&eye,sample,2)==1);
+    CHECK(eye.x==105 && eye.y==205 && eye.z==320);
+    CHECK(sample[0].id==2 && sample[0].joints[24]==100 && sample[0].joints[25]==200);
+    CHECK(sample[0].joints[26]==310 && sample[0].joints[48]==42);
+    /* The stale pilot and camera in an old recording still get repaired. */
+    f->pose[0].joints[24]=90;
+    eye=(ReplayEye){1010,2020,3030};
+    CHECK(replay_map_repairs(f,&eye,&pilot,1)==1);
+    CHECK(eye.x==110 && eye.y==220 && eye.z==330 && pilot.joints[24]==100);
+    memset(f,0,sizeof *f);
+    memset(game_entities,0,sizeof game_entities);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(map_pose_test()==0);
+    CHECK(replay_auto());
+    replay_set_auto(0);
+    CHECK(!replay_auto());
+    replay_set_auto(1);
     CHECK(!projectile_visible(SHOT_TRACE,0) && !projectile_visible(SHOT_LEGACY,1));
     CHECK(projectile_visible(SHOT_IN_GRID,1) && projectile_visible(SHOT_LEGACY,0));
     CHECK(projectile_missile(10) && projectile_missile(30) && projectile_missile(32));
@@ -277,8 +323,31 @@ int main(void)
             generated[2*j]=(int16_t)(k+j);
             generated[2*j+1]=(int16_t)(-(int)(k+j));
         }
-        CHECK(replay_audio_append(&r,generated,n));
+        if (!k) {
+            static ReplayMix block;
+            memcpy(block.stereo,generated,n*4);
+            ReplayVoice v={.y=65536,.first=441,.count=2,.left=8192,.right=8192,.gain=16384};
+            int16_t dry[]={10000,5000};
+            memcpy(block.voices,&v,sizeof v);
+            memcpy(block.voices+sizeof v,dry,sizeof dry);
+            block.bytes=sizeof v+sizeof dry-1;
+            CHECK(!replay_mix_append(&r,&block,n));
+            block.bytes++;
+            CHECK(replay_mix_append(&r,&block,n));
+        } else CHECK(replay_audio_append(&r,generated,n));
     }
+    replay_audio(&r,10,1,audio,2);
+    CHECK(audio[0]==5441 && audio[1]==4559);
+    replay_listen(&r,&(ReplayEye){0});
+    replay_audio(&r,10,1,audio,2);
+    CHECK(audio[0]<600 && audio[1]>7000);
+    replay_listen(&r,&(ReplayEye){.yaw=32768});
+    replay_audio(&r,10,1,audio,2);
+    CHECK(audio[0]>7000 && audio[1]<0);
+    replay_listen(&r,&(ReplayEye){.z=40*65536});
+    replay_audio(&r,10,1,audio,2);
+    CHECK(audio[0]==441 && audio[1]==-441);
+    replay_listen(&r,NULL);
     replay_audio(&r,370,2,audio,100);
     for (int i=0;i<100;i++) CHECK(audio[i*2]==16317+2*i && audio[i*2+1]==-16317-2*i);
     replay_audio(&r,2359,1,audio,100);
@@ -307,7 +376,7 @@ int main(void)
                                 .equipment=8,.speed=82,.armor=155,.energy=140};
     demo_record.pba.member[2] = (PbaSpec){.name="Test Ally",.weapon={5,0,7,0},.equipment=4,
                                            .speed=135,.armor=85,.energy=110};
-    CHECK(sizeof(PbaLoadout)==296 && pba_loadout_valid(&demo_record.pba));
+    CHECK(sizeof(PbaSpec)==80 && offsetof(PbaSpec,kph10)==74 && pba_loadout_valid(&demo_record.pba));
     PbaSpec bad = demo_record.pba.member[0];
     bad.weapon[1]=4;
     CHECK(!pba_valid(&bad) && !pba_name_valid("../test"));
@@ -318,32 +387,54 @@ int main(void)
     CHECK(!pba_valid(&bad));
     bad.rig=11;
     CHECK(!pba_valid(&bad));
-    replay_arm(1);
-    game_in_mission=1;
-    for (int i=0; i<2; i++) {
-        demo_record.info.steps=79+i;
-        demo_record.info.bytes=steps[78+i].end;
-        game_time=(78+i)*40;
-        replay_capture_eye((ReplayEye){.x=i});
-        replay_capture_world();
+    PbaSpec pilot = demo_record.pba.member[0];
+    pilot.equipment = PBA_PILOT_LOADOUT;
+    CHECK(!pba_valid(&pilot));
+    memset(pilot.weapon,0,sizeof pilot.weapon);
+    CHECK(pba_valid(&pilot) && !pba_fixed_loadout(&pilot));
+    pilot.equipment = 0;
+    CHECK(!pba_valid(&pilot));
+    for (int exact=0;exact<=3;exact++) {
+        if (exact) {
+            demo_record.pba.member[0].kph10=453;
+            demo_record.pba.member[0].armor_points=5601;
+            demo_record.pba.member[0].energy10=16875;
+        }
+        if (exact>=2) {
+            strcpy(demo_record.packs[0],"Test pilots");
+            strcpy(demo_record.packs[4],"Trees");
+        }
+        if (exact==3) demo_record.pba=(PbaLoadout){0};
+        replay_arm(1);
+        game_in_mission=1;
+        for (int i=0; i<2; i++) {
+            demo_record.info.steps=79+i;
+            demo_record.info.bytes=steps[78+i].end;
+            game_time=(78+i)*40;
+            replay_capture_eye((ReplayEye){.x=i});
+            replay_capture_world();
+            replay_capture_frame();
+            CHECK(replay_status()==RP_RECORDING);
+        }
+        game_in_mission=0;
         replay_capture_frame();
-        CHECK(replay_status()==RP_RECORDING);
+        CHECK(replay_status()==RP_SAVED);
+        files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
+        CHECK(files && n==1);
+        snprintf(path,sizeof path,"%s/%s",folder,files[0]);
+        SDL_free(files);
+        CHECK(replay_load(&r,path) && r.head.magic[6]==(exact>=2 ? 'A' : '8'+exact) && replay_seek(&r,1));
+        CHECK(!memcmp(&r.tape.pba,&demo_record.pba,sizeof(PbaLoadout)));
+        CHECK(!memcmp(r.tape.packs,demo_record.packs,sizeof demo_record.packs));
+        off=r.head.index-sizeof(DemoInfo)-(exact ? sizeof(PbaLoadout) : 296);
+        if (exact>=2) off=r.head.index-sizeof(DemoInfo)-sizeof demo_record.packs;
+        replay_close(&r);
+        /* A valid but edited profile must still fail the input checksum. */
+        f=SDL_IOFromFile(path,"r+b");
+        CHECK(f && SDL_SeekIO(f,off,SDL_IO_SEEK_SET)==off);
+        CHECK(SDL_WriteU8(f,'X') && SDL_CloseIO(f) && !replay_load(&r,path));
+        CHECK(SDL_RemovePath(path));
     }
-    game_in_mission=0;
-    replay_capture_frame();
-    CHECK(replay_status()==RP_SAVED);
-    files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
-    CHECK(files && n==1);
-    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
-    SDL_free(files);
-    CHECK(replay_load(&r,path) && r.head.magic[6]=='8' && replay_seek(&r,1));
-    CHECK(!memcmp(&r.tape.pba,&demo_record.pba,sizeof(PbaLoadout)));
-    off=r.head.index-sizeof(DemoInfo)-sizeof(PbaLoadout);
-    replay_close(&r);
-    /* A valid but edited profile must still fail the input checksum. */
-    f=SDL_IOFromFile(path,"r+b");
-    CHECK(f && SDL_SeekIO(f,off,SDL_IO_SEEK_SET)==off);
-    CHECK(SDL_WriteU8(f,'X') && SDL_CloseIO(f) && !replay_load(&r,path));
-    CHECK(SDL_RemovePath(path) && SDL_RemovePath(folder) && SDL_RemovePath(port_user_dir));
+    CHECK(SDL_RemovePath(folder) && SDL_RemovePath(port_user_dir));
     return 0;
 }

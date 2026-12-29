@@ -170,6 +170,16 @@ uchar ailow_250674(uchar *br, long ent);                        /* 0x250674 */
 uchar ailow_2508D0(long e1, long e2);                           /* 0x2508D0 */
 uchar ailow_250A1C(uchar *br);                                  /* 0x250A1C */
 void ailow_250CE0(uchar *br, fix *near, fix *tgt);              /* 0x250CE0 */
+#ifdef TN_WATCOM_ABI
+#define port_ai_best_weapon 0
+#define ct_member(br) 0
+#define ct_follow(br) 0
+#else
+extern int port_ai_best_weapon;
+extern int port_ct_nav;
+int ct_member(uchar *br);
+int ct_follow(uchar *br);
+#endif
 short ailow_250E58(uchar *br, long flag);                       /* 0x250E58 */
 
 #pragma pack(pop)

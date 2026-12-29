@@ -33,7 +33,9 @@ typedef struct {
     unsigned pull, lift, attack, recovery, bob, cycle;
     void *pose, *mount;
     unsigned char art[ART_W * ART_H];
+    unsigned min_delay; /* optional sustained-fire interval in milliseconds */
 } ExtraWeapon;
+ExtraWeapon *mod_suit_weapon(const char *name, int slot, int type);
 ExtraWeapon *mod_player_weapon(const unsigned char *record);
 int arsenal_has_poses(void);
 const void *arsenal_pose(int member,unsigned *clock);
@@ -42,6 +44,8 @@ int arsenal_ready(const ExtraWeapon *w, unsigned char *record, void *store);
 int arsenal_fire(const ExtraWeapon *w, unsigned char *record, void *store, int owner,
                  long x, long y, long z, long tx, long ty, long tz, int target, int real);
 void arsenal_pointer(void *view,void *cam,int sx,int sy,long *x,long *y,long *z);
+void arsenal_track(void *view, void *cam, int sx, int sy);
+int arsenal_aim(int member, double *heading, double *pitch);
 void arsenal_tick(unsigned long dt);
 void arsenal_reset(void);
 void arsenal_draw(void *view, unsigned char *bits, int stride, int width, int height,
@@ -51,7 +55,7 @@ typedef struct {
     int x, y;
     char label[32];
 } MenuButton;
-extern MenuButton mod_buttons[3];
+extern MenuButton mod_buttons[4];
 extern ExtraPilot extra_pilots[ADD_LIMIT];
 extern ExtraWeapon extra_weapons[ADD_LIMIT];
 extern int mod_voice_bank;

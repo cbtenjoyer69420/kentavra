@@ -13,6 +13,10 @@ void port_music_pause(int on);
 void replay_capture_finish(void);
 void replay_capture_poll(void);
 int replay_menu_open(void);
+int replay_live(void);
+int replay_hold(void);
+int replay_auto(void);
+void replay_set_auto(int enabled);
 int replay_event(const union SDL_Event *e);
 void replay_render(struct SDL_Renderer *r, const struct SDL_FRect *view, int w, int h);
 void replay_renderer_gone(void);
@@ -35,7 +39,9 @@ void replay_after_present(void);
  * lossless compression of the per-frame correction data. V7 uses one
  * Zstd frame per indexed packet, no audio samples, then compressed
  * events and ticks, their two uint32 byte lengths, DemoInfo and index.
- * V8 adds the squad PbaLoadout immediately before DemoInfo for custom kits. */
+ * V8 adds four 74-byte suit records immediately before DemoInfo.
+ * V9 extends each to 80 bytes for exact speed, armor and energy.
+ * VA adds five optional mod names between the suit records and DemoInfo. */
 typedef struct {
     char magic[8];
     uint32_t mission, frames, duration, index, map_crc;
@@ -58,6 +64,7 @@ typedef struct {
     uint16_t yaw;
     int16_t pitch;
 } ReplayEye;
+int replay_live_eye(ReplayEye *eye);
 #define RP_POSES 60
 #define RP_JOINTS 21  /* biped offsets 0xd1 through 0x1cc */
 typedef struct {
@@ -125,8 +132,23 @@ void replay_arm(int on);
 int replay_status(void);
 int replay_header(const char *path, ReplayHeader *head);
 #define RP_SOUND_BLOCK 16384u  /* stereo sample frames per viewer message */
+/* Only used between the isolated viewer and its parent. Music and speech
+ * stay stereo. Each effect carries mono PCM and the original pilot gains. */
+typedef struct {
+    int32_t x,y,z;
+    uint16_t first,count,left,right,gain;
+    int16_t flip;
+} ReplayVoice;
+typedef struct {
+    uint32_t bytes;
+    int16_t stereo[RP_SOUND_BLOCK*2];
+    uint8_t voices[1024*1024];
+} ReplayMix;
+int replay_voice_source(void *sample, ReplayVoice *v);
+int replay_mix_append(Replay *r, const ReplayMix *mix, unsigned frames);
+void replay_listen(Replay *r, const ReplayEye *eye);
 int replay_audio_append(Replay *r, const int16_t *pcm, unsigned frames);
-void replay_engine_mix(int16_t *dst, int frames);
+void replay_engine_mix(ReplayMix *block, unsigned offset, int frames);
 void replay_audio(Replay *r, double ms, double rate, int16_t *out, int frames);
 int replay_load(Replay *movie, const char *path);
 int replay_seek(Replay *movie, int frame);
@@ -158,6 +180,7 @@ typedef struct {
     ReplayEffects effects;
     ReplayPose pose[RP_POSES];
     ReplayUnit units[RP_UNITS];
+    uint8_t palette[768]; /* recorded frame, viewer transport only */
 } ReplayShot;
 typedef struct {
     ReplayEye eye;
@@ -190,7 +213,9 @@ void replay_viewer_run(void);
 int replay_viewer_progress(Replay *movie);
 unsigned demo_prepare(void);
 int replay_restore_frame(ReplayImage *image, ReplayShot *shot);
+void replay_cache_vehicles(void);
 int replay_map_sample(ReplayEye *eye, ReplayPose *poses);
+int replay_map_repairs(const ReplayFrame *frame, ReplayEye *eye, ReplayPose *samples, int count);
 int replay_gather_gaits(const ReplayFrame *frame, ReplayPose *poses);
 void replay_animate(ReplayPose *poses, int count);
 size_t replay_pack(uint8_t *out, uint8_t *prev, const uint8_t *src, int n);

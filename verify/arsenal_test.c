@@ -46,7 +46,7 @@ uchar static_286794(long e,void *p,void *s,void *np,void *ns,void *a,void *w,voi
     *(long *)ns=2;
     return 1;
 }
-void objdmg_drain(long e,long killer,long power) { U16(systems,3)-=power; }
+void objdmg_impact(long e,long killer,long power) { U16(systems,3)-=power; }
 int EDMS_cast_projectile(fix x[3],fix d[3],fix speed,fix mass,fix size,fix range,
                         int exclude,int shooter,long *g,long *w,bool *hit)
 {
@@ -171,5 +171,59 @@ int main(void)
     edms_S[2][1][0]=-50*65536;
     arsenal_tick(25);
     CHECK(last_y<0 && last_y>-11000);
+
+    /* Ramp only on successful sustained shots, reset after a pause. */
+    arsenal_reset();
+    p.mode=ROUND_RAY; p.style=NULL; p.wait=0;
+    w.min_delay=65; w.delay=190; w.count=1;
+    double yaw,pitch;
+    CHECK(!arsenal_aim(0,&yaw,&pitch));
+    arsenal_track(&view,&cam,160,50);
+    CHECK(arsenal_aim(0,&yaw,&pitch) && pitch>0);
+    for (int i=0; i<8; i++) {
+        CHECK(!trigger(&w,record,0));
+        CHECK(!trigger(&w,record,1));
+        CHECK(arsenal_aim(0,&yaw,&pitch) && yaw==0 && pitch==0);
+        unsigned delay=i<5 ? 190-25*i : 65;
+        CHECK(U32(record,10)==game_time+delay);
+        CHECK(arsenal_ready(&w,record,NULL)==5);
+        game_time+=delay;
+        CHECK(!arsenal_ready(&w,record,NULL));
+    }
+    game_time+=500;
+    CHECK(!trigger(&w,record,1) && U32(record,10)==game_time+190);
+    /* Blast applies full damage once to the direct hit, half to a unit
+     * four metres away, and none beyond the eight metre radius. */
+    arsenal_reset();
+    open_air=0;
+    game_entities[0].f05=2;
+    game_entities[2].f07=3;
+    game_entities[3].active=1; game_entities[3].cls=1;
+    game_entities[3].y=43691;
+    U16(systems,3)=1000;
+    p.power=160; p.radius=8; p.falloff=1; p.filter=2;
+    CHECK(!trigger(&w,record,1) && U16(systems,3)==760);
+    game_entities[3].y=131072;
+    CHECK(!trigger(&w,record,1) && U16(systems,3)==600);
+    /* No damage during flight. Both hits register on their collision tick. */
+    arsenal_reset();
+    p.mode=ROUND_BOLT; p.speed=430; p.power=18; p.radius=0;
+    style.turn=style.flight=style.impact=0;
+    style.duration=130; style.size=6; p.style=&style;
+    open_air=1;
+    U16(systems,3)=36;
+    for (int hp=36;hp>0;hp-=18) {
+        style.impact=hp==18 ? 2 : 0; /* Keep the hit mark over animated splashes too. */
+        CHECK(!trigger(&w,record,1));
+        arsenal_tick(100);
+        CHECK(U16(systems,3)==hp);
+        open_air=0;
+        arsenal_tick(1);
+        CHECK(U16(systems,3)==hp-18);
+        pixels[32*64+32]=0;
+        arsenal_draw(&view,pixels,64,64,64,NULL,NULL);
+        CHECK(pixels[32*64+32]==0x44);
+        open_air=1;
+    }
     return 0;
 }

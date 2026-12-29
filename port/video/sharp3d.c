@@ -1072,6 +1072,22 @@ int replay_map_sample(ReplayEye *eye, ReplayPose *poses)
     return map_recordable() ? record_poses(eye,poses) : 0;
 }
 
+/* The viewer simulates the whole mission before it draws the first frame.
+ * A destroyed vehicle's entity slot may already hold a projectile by then.
+ * Keep one local drawing template per vehicle and aircraft type, including
+ * those seen during the input prefix. The viewer process owns one mission. */
+static GameEntity vehicle_models[2][256];
+
+void replay_cache_vehicles(void)
+{
+    for (int id=1; id<GAME_MAX_ENTITIES; id++) {
+        const GameEntity *e = ENT(id);
+        if (!e->active || (e->cls!=2 && e->cls!=3)) continue;
+        GameEntity *model = &vehicle_models[e->cls-2][e->type];
+        if (!model->active) *model = *e;
+    }
+}
+
 /* Use only the renderer's own model and resource handles. Rebuild the
  * visibility buckets for the recorded poses inside the scratch pass. */
 static int pose_units(const ReplayShot *shot)
@@ -1080,7 +1096,7 @@ static int pose_units(const ReplayShot *shot)
     GameEntity original[GAME_MAX_ENTITIES];
     static GamePBA suits[GAME_MAX_PBA];
     memcpy(suits,game_pba,sizeof suits);
-    int suit = 0;
+    int suit = 0, scenery = 0;
     memcpy(original,game_entities,sizeof original);
     memset(game_entities,0,sizeof original);
     memset(grid_hash,0,sizeof grid_hash);
@@ -1091,19 +1107,30 @@ static int pose_units(const ReplayShot *shot)
         if (!id || id >= GAME_MAX_ENTITIES || (ulong)u->x >= 0x2000000 ||
             (ulong)u->y >= 0x2000000 || u->z < -0x800000 || u->z > 0x1000000) continue;
         GameEntity *e = ENT(id);
-        if (shot->has_effects && (u->cls==5 || u->cls==6)) {
+        if (shot->has_effects && u->cls==0) {
+            /* Static objects use a type and a damage variant, both saved
+             * in the frame. A deployed module can be gone by the time
+             * preparation ends. Give each prop its own scratch slot so
+             * intact and destroyed instances can coexist when seeking. */
+            if (u->type>=0x3c || scenery>=255 || shot->effects.entity[id].variant>1) continue;
+            *e = (GameEntity){.active=1,.type=u->type,.slot=++scenery};
+        } else if (shot->has_effects && (u->cls==5 || u->cls==6)) {
             if (!replay_effect_model(&shot->effects,u,e)) continue;
         } else {
-            int model = id;
-            if (!original[model].active || original[model].cls != u->cls || original[model].type != u->type) {
-                for (model=1; model<GAME_MAX_ENTITIES; model++)
-                    if (original[model].active && original[model].cls == u->cls && original[model].type == u->type) break;
-                if (model == GAME_MAX_ENTITIES) {
-                    if (u->cls != original[game_player_entity].cls) continue;
-                    model = game_player_entity;
+            const GameEntity *model = &original[id];
+            if (!model->active || model->cls != u->cls || model->type != u->type) {
+                for (model=original+1; model<original+GAME_MAX_ENTITIES; model++)
+                    if (model->active && model->cls == u->cls && model->type == u->type) break;
+                if (model == original+GAME_MAX_ENTITIES) {
+                    if (u->cls==2 || u->cls==3)
+                        model = &vehicle_models[u->cls-2][u->type];
+                    else if (u->cls==original[game_player_entity].cls)
+                        model = &original[game_player_entity];
+                    else continue;
+                    if (!model->active) continue;
                 }
             }
-            *e = original[model];
+            *e = *model;
         }
         if (shot->has_effects) {
             const ReplayEffect *v = shot->effects.entity+id;
@@ -1262,7 +1289,6 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     int width = 320*scale, height = 180*scale;
     float zoom = c->zoom;
     port_fx_update();
-    image->eye = (ReplayEye){view.x,view.y,view.z,view.heading,view.pitch};
     int was = pass_begin(&np);
     /* Full-detail replay views can project many more joints than the
      * original 1,000-point pool. g3_start_frame builds its free list here.
@@ -1313,6 +1339,7 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
         view.pitch = (ushort)(int)(c->pitch*10430.378f);
     }
     view.bank = 0;
+    image->eye = (ReplayEye){view.x,view.y,view.z,view.heading,view.pitch};
     if (player && (labs(view.x-ENT(player)->x) > 0x3800 || labs(view.y-ENT(player)->y) > 0x3800 ||
                    labs(view.z-ENT(player)->z) > 0x9000)) player = 0;
     memcpy(view.g_5a,&player,2);
@@ -1346,7 +1373,18 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     static int timing = -1;
     if (timing < 0) timing = getenv("FREEFALL_RP_TIME") != NULL;
     uint64_t tr=timing ? port_now_us() : 0;
+    /* The simulation can end with a different planet palette. Match RGB
+     * art to the same indices the parent will display for this frame. */
+    grs_rgb frame_pal[256], *saved_pal = grd_bpal;
+    if (shot->count) {
+        for (int i=0; i<256; i++) {
+            const uchar *p = shot->palette+3*i;
+            frame_pal[i] = gr_bind_rgb(p[0],p[1],p[2]);
+        }
+        grd_bpal = frame_pal;
+    }
     ffpipe_29EDB4(&view,&cam);
+    grd_bpal = saved_pal;
     uint64_t tm=timing ? port_now_us() : 0;
     if (image->gpu) {
         port_gl_far();

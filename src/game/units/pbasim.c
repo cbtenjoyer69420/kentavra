@@ -180,24 +180,34 @@ void port_pba_scale(uchar *p, int member)
     if (!spec->name[0]) return;
     ObjMeter *energy = (ObjMeter *)(p + 0x86);
     /* Preserve mission damage and the base suit's regeneration rate. */
-    L(p, 0xC6) = (fix)((int64_t)L(p, 0xC6) * spec->speed / 100);
+    L(p, 0xC6) = (fix)((int64_t)L(p, 0xC6) * pba_kph10(spec) / (10*pba_base_kph(spec->base)));
     for (int i = 0; i < 4; i++) {
         uchar *q = p + 0x15 + i * 7;
+        int base_hp = W(q,4);
         for (int j = 0; j < 6; j += 2) {
             long v = W(q, j);
             if (v > 0) {
-                v = (v * spec->armor + 50) / 100;
+                v = spec->armor_points && base_hp > 0 ?
+                    (v * spec->armor_points + base_hp/2) / base_hp : (v * spec->armor + 50) / 100;
                 W(q, j) = (short)(v > 32767 ? 32767 : v ? v : 1);
             }
         }
     }
-    energy->cur = (fix)((int64_t)energy->cur * spec->energy / 100);
-    energy->max = (fix)((int64_t)energy->max * spec->energy / 100);
-    energy->f08 = (fix)((int64_t)energy->f08 * spec->energy / 100);
-    port_log("PBA slot %d: %s (base %u, model %u, %u arms, %u legs, speed %ld, armor %d, energy %ld, weapons %u/%u/%u/%u, equipment %u)\n",
+    if (spec->energy10 && energy->max>0) {
+        fix max=(fix)((int64_t)spec->energy10*65536/10);
+        energy->cur = (fix)((int64_t)energy->cur * max / energy->max);
+        energy->f08 = (fix)((int64_t)energy->f08 * max / energy->max);
+        energy->max = max;
+    } else {
+        energy->cur = (fix)((int64_t)energy->cur * spec->energy / 100);
+        energy->max = (fix)((int64_t)energy->max * spec->energy / 100);
+        energy->f08 = (fix)((int64_t)energy->f08 * spec->energy / 100);
+    }
+    port_log("PBA slot %d: %s (base %u, model %u, %u arms, %u legs, speed %.1f km/h, armor %d, energy %.1f, weapons %u/%u/%u/%u, equipment %u)\n",
              member, spec->name, spec->base, pba_model(spec), pba_arms(spec), pba_legs(spec),
-             L(p, 0xC6) >> 16, W(p, 0x17),
-             (long)(energy->max >> 16), p[0x45], p[0x54], p[0x63], p[0x72], spec->equipment);
+             pba_kph10(spec)/10.0, W(p, 0x17),
+             energy->max/65536.0, p[0x45], p[0x54], p[0x63], p[0x72],
+             pba_fixed_loadout(spec) ? spec->equipment : SPK(member)[13]);
 }
 #endif
 

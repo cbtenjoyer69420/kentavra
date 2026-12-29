@@ -39,6 +39,7 @@
 #include "sharp3d.h"
 #include "version.h"
 #include "cockpitpack.h"
+#include "mod_catalog.h"
 #include "arms.h"
 #include "videosmooth.h"
 #include "gameart.h"
@@ -170,6 +171,14 @@ static void modset_set(const char *name)
     int k;
     for (k = 0; k < 4; k++)
         SDL_snprintf(kind_pack(k), sizeof port_fx_pack, "%s", name[0] && kind_has(k, name) ? name : "");
+}
+
+int mod_visual_active(const char *name) { return modset_is(name); }
+void mod_visual_set(const char *name)
+{
+    mods.at = 0;
+    modset_set(name);
+    port_save_settings();
 }
 
 static int modset_now(char *buf, size_t sz)    /* its set's name or Off: 1; Custom: 0 */

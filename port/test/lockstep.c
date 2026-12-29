@@ -22,6 +22,7 @@
  *                                    (FREEFALL_LOCKSTEP_SHOT=prefix, + "fNNNNN.bmp"), then the
  *                                    program quits
  *   FREEFALL_LOCKSTEP_MISSION=n      mission to start (default 1; 0 = stay in the shell)
+ *   FREEFALL_LOCKSTEP_PBA=name       optional squad suit with matching --mod weapon defaults
  *   FREEFALL_LOCKSTEP_FROM=n         first frame to dump (default 2, where frame.py's mission
  *                                    snapshot is taken)
  *   FREEFALL_LOCKSTEP_FRAMES=n       frames to dump (default 50)

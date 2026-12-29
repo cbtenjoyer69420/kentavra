@@ -28,7 +28,7 @@ typedef struct { ReplayImage image; uint32_t scene[PORT_GL_PACKET/4]; } Reply;
  * carries a one-byte slot index until the game has copied the samples.
  * A busy slot falls back to the pipe, as on non-Windows platforms. */
 enum { SOUND_PIPE=101, SOUND_SHARED=102, SOUND_SLOTS=8 };
-typedef struct { SDL_AtomicInt ready; int16_t pcm[RP_SOUND_BLOCK*2]; } SoundSlot;
+typedef struct { SDL_AtomicInt ready; ReplayMix mix; } SoundSlot;
 typedef struct {
     ReplayShot shot;
     unsigned slot;
@@ -41,7 +41,6 @@ static Exchange *shared;
 static SDL_Renderer *target;
 static int flags;
 static const uint16_t *layer_mask;
-static uint8_t requested_palette[768];
 
 void replay_gpu_target(SDL_Renderer *r)
 {
@@ -91,11 +90,26 @@ static void share_frames(SDL_Environment *env)
 }
 #endif
 
+/* Only the game thread reads this listener or renders the live world. */
+static ReplayEye live_eye;
+static int live_ready;
+int replay_live_eye(ReplayEye *eye)
+{
+    if (!live_ready || !replay_live()) return 0;
+    *eye=live_eye;
+    return 1;
+}
+
 /* The window thread waits for the corresponding picture before reading it. */
 void replay_photo_poll(void)
 {
-    if (SDL_CompareAndSwapAtomicInt(&photo_pending,1,2))
-        SDL_SetAtomicInt(&photo_pending,replay_native(result,&request) ? 3 : 4);
+    extern unsigned char game_in_mission;
+    if (SDL_CompareAndSwapAtomicInt(&photo_pending,1,2)) {
+        int ok=game_in_mission && replay_native(result,&request);
+        live_ready=ok;
+        if (ok) live_eye=result->eye;
+        SDL_SetAtomicInt(&photo_pending,ok ? 3 : 4);
+    }
 }
 
 static const char *viewer_map;
@@ -213,7 +227,7 @@ static int pending, have_frame;
 static int progress;
 static unsigned audio_read, audio_bytes;
 static uint64_t audio_samples;
-static int16_t audio_packet[RP_SOUND_BLOCK*2];
+static ReplayMix audio_packet;
 static ReplayImage incoming;
 
 int replay_viewer_available(void) { return child != NULL; }
@@ -256,7 +270,8 @@ void replay_viewer_start(const Replay *r)
     SDL_strlcat(folder,"/Viewer",sizeof folder);
     if (!SDL_CreateDirectory(folder)) return;
     const char *args[] = {binary,"--game",port_game_dir,"--cd",port_cd_dir[0] ? port_cd_dir : port_game_dir,
-                          "--user",folder,"--music",r->head.magic[6]>='7' ? port_music_mode : "off",NULL};
+                          "--user",folder,"--music",r->head.magic[6]>='7' ? port_music_mode : "off",
+                          "--mod",port_resource_name[0] ? port_resource_name : "off",NULL};
     SDL_Environment *env = SDL_CreateEnvironment(true);
     SDL_PropertiesID p = SDL_CreateProperties();
     if (env && p) {
@@ -297,12 +312,18 @@ int replay_viewer_progress(Replay *r)
     uint64_t expected=r->head.magic[6]>='7' ? (uint64_t)r->head.duration*441/10 : 0;
     while (progress<100) {
         if (audio_bytes) {
-            size_t n=SDL_ReadIO(from,(uint8_t *)audio_packet+audio_read,audio_bytes-audio_read);
+            size_t n=SDL_ReadIO(from,(uint8_t *)&audio_packet+audio_read,audio_bytes-audio_read);
             if (!n) break;
             audio_read+=n;
             if (audio_read==audio_bytes) {
-                if (!replay_audio_append(r,audio_packet,audio_bytes/4)) return -1;
-                audio_samples+=audio_bytes/4;
+                if (audio_bytes==sizeof audio_packet.bytes) {
+                    if (audio_packet.bytes>sizeof audio_packet.voices) return -1;
+                    audio_bytes=offsetof(ReplayMix,voices)+audio_packet.bytes;
+                    continue;
+                }
+                unsigned count=SDL_min(RP_SOUND_BLOCK,expected-audio_samples);
+                if (!replay_mix_append(r,&audio_packet,count)) return -1;
+                audio_samples+=count;
                 audio_bytes=audio_read=0;
             }
             continue;
@@ -312,12 +333,12 @@ int replay_viewer_progress(Replay *r)
         if (value>100 && audio_samples<expected) {
             unsigned count=SDL_min(RP_SOUND_BLOCK,expected-audio_samples);
             if (value==SOUND_PIPE) {
-                audio_bytes=4*count;
+                audio_bytes=sizeof audio_packet.bytes;
                 continue;
             }
             if (!shared || value>=SOUND_SHARED+SOUND_SLOTS) return -1;
             SoundSlot *slot=&shared->audio[value-SOUND_SHARED];
-            if (!SDL_GetAtomicInt(&slot->ready) || !replay_audio_append(r,slot->pcm,count)) return -1;
+            if (!SDL_GetAtomicInt(&slot->ready) || !replay_mix_append(r,&slot->mix,count)) return -1;
             SDL_SetAtomicInt(&slot->ready,0);
             audio_samples+=count;
             continue;
@@ -337,7 +358,7 @@ static void request_view(const Replay *r, const ReplayCamera *c, int gpu)
 {
     request.cam = *c;
     request.gpu=gpu;
-    memcpy(requested_palette,r->frame.pic.palette,sizeof requested_palette);
+    memcpy(request.palette,r->frame.pic.palette,sizeof request.palette);
     request.eye = r->frame.eye;
     request.player = r->frame.pic.player;
     request.count = r->frame.pic.count;
@@ -387,12 +408,15 @@ const ReplayImage *replay_view(const Replay *r, const ReplayCamera *c, int wait)
 {
     uint64_t deadline = SDL_GetTicks()+ (wait ? 5000 : 8);
     if (!r) {
+        extern unsigned char game_in_mission;
+        if (!game_in_mission) return NULL;
         request.cam = *c;
         request.gpu = flags;
         request.step = request.count = 0;
         SDL_SetAtomicInt(&photo_pending,1);
         while (SDL_GetAtomicInt(&photo_pending) <= 2) {
-            if (SDL_GetTicks()>deadline && SDL_CompareAndSwapAtomicInt(&photo_pending,1,0)) return NULL;
+            if ((!game_in_mission || SDL_GetTicks()>deadline) &&
+                SDL_CompareAndSwapAtomicInt(&photo_pending,1,0)) return NULL;
             SDL_Delay(1);
         }
         if (SDL_GetAtomicInt(&photo_pending)!=3) return NULL;
@@ -430,7 +454,7 @@ const ReplayImage *replay_view(const Replay *r, const ReplayCamera *c, int wait)
                 if (front) result = &front->image;
                 else *result = incoming;
                 result->serial=++frame_serial;
-                memcpy(result->palette,requested_palette,sizeof result->palette);
+                memcpy(result->palette,request.palette,sizeof result->palette);
                 scene_ready = result->gpu && front;
                 have_frame = 1;
                 pending = 0;
@@ -559,6 +583,7 @@ static int cache_view(Replay *r)
         v->map = 1;
         map_frames++;
         if (SDL_getenv("FREEFALL_RP_TIME")) map_motion(&r->frame,scratch.poses,v->count,i);
+        v->count = replay_map_repairs(&r->frame,&v->eye,scratch.poses,v->count);
     } else {
         v->count = replay_gather_gaits(&r->frame,scratch.poses);
         animations += v->count;
@@ -611,7 +636,7 @@ static void prepare_sound(Replay *r)
             n=SDL_min(n,44100u);
             while (n) {
                 int block=SDL_min(n,RP_SOUND_BLOCK);
-                replay_engine_mix(audio_packet,block);
+                replay_engine_mix(NULL,0,block);
                 n-=block;
             }
         }
@@ -627,19 +652,21 @@ static void prepare_sound(Replay *r)
     uint64_t end=(uint64_t)r->index[next].ms*441/10;
     while (made<end) {
         unsigned n=SDL_min(RP_SOUND_BLOCK-used,end-made);
-        replay_engine_mix(audio_packet+used*2,n);
+        replay_engine_mix(&audio_packet,used,n);
         used+=n;
         made+=n;
         if (used==RP_SOUND_BLOCK || (made==end && next+1==r->head.frames)) {
             unsigned i=((made-1)/RP_SOUND_BLOCK)%SOUND_SLOTS;
             uint8_t marker=SOUND_PIPE;
+            unsigned bytes=offsetof(ReplayMix,voices)+audio_packet.bytes;
             if (shared && !SDL_GetAtomicInt(&shared->audio[i].ready)) {
-                memcpy(shared->audio[i].pcm,audio_packet,used*4);
+                memcpy(&shared->audio[i].mix,&audio_packet,bytes);
                 SDL_SetAtomicInt(&shared->audio[i].ready,1);
                 marker=SOUND_SHARED+i;
             }
             if (!transfer(1,&marker,1) ||
-                (marker==SOUND_PIPE && !transfer(1,audio_packet,used*4))) exit(0);
+                (marker==SOUND_PIPE && !transfer(1,&audio_packet,bytes))) exit(0);
+            audio_packet.bytes=0;
             used=0;
         }
     }
@@ -649,6 +676,7 @@ unsigned demo_prepare(void)
 {
     Replay *r=&demo_movie;
     if (!r->file) return 100;
+    replay_cache_vehicles();
     if (!views) {
         views = SDL_calloc(r->head.frames,sizeof *views);
         if (!views) exit(1);
@@ -705,18 +733,16 @@ int replay_restore_frame(ReplayImage *image, ReplayShot *shot)
     if (v->count) {
         const ReplayPose *pose=(const ReplayPose *)read_view(v);
         if (!pose) return 0;
-        if (v->map) {
-            shot->eye = v->eye;
-            shot->poses = v->count;
-            memcpy(shot->pose,pose,v->count*sizeof *pose);
-            return 1;
+        if (v->map) shot->eye = v->eye;
+        for (int j=0; j<v->count; j++) {
+            int i=0;
+            while (i<shot->poses && shot->pose[i].id!=pose[j].id) i++;
+            if (i==shot->poses) {
+                if (!v->map || i>=RP_POSES) continue;
+                shot->poses++;
+            }
+            shot->pose[i]=pose[j];
         }
-        for (int j=0; j<v->count; j++)
-            for (int i=0; i<shot->poses; i++)
-                if (pose[j].id==shot->pose[i].id) {
-                    shot->pose[i]=pose[j];
-                    break;
-                }
     }
     return 1;
 }

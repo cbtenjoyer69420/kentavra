@@ -43,6 +43,10 @@
  */
 #include "g1_a.h"
 #include "g1_c.h"      /* music_*, replay_* (owner g1c) */
+#ifndef TN_WATCOM_ABI
+#include "t2_c.h"
+#include "replays.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 uchar snd_busy, snd_channels, snd_flags, snd_sfx_vol, snd_speech_vol, snd_vol_359831, snd_music_vol;
@@ -91,6 +95,103 @@ static char sound_c[] = "r:\\prj\\tn\\v109\\tn\\src\\tn\\sound.c";
 #define PLAYER (&game_entities[game_player_entity])
 #define CHAN(i) (&snd_chans[i])
 #define ABS(v) ((v) < 0 ? -(v) : (v))
+
+#ifdef TN_WATCOM_ABI
+#define LISTENER PLAYER
+#else
+/* The camera has an ear, but no entity, collision body or AI presence. */
+GameEntity *snd_listener(void)
+{
+    static GameEntity ear;
+    ReplayEye eye;
+    if (!replay_live_eye(&eye)) return PLAYER;
+    ear.x=eye.x; ear.y=eye.y; ear.z=eye.z; ear.heading=eye.yaw;
+    return &ear;
+}
+#define LISTENER snd_listener()
+
+/* Gunfire, impacts, footsteps and suit loops are normally played directly
+ * in the helmet. Leave speech, weather and interface sounds on their bus. */
+static int suit_sound(const SndChan *c)
+{
+    extern uchar game_weapon_types[][0x24];
+    if (c->type!=SND_T_PLAIN) return 0;
+    if ((c->id >= 0x795 && c->id <= 0x7DF) || c->id==0x7E4 || c->id==0x7E7) return 1;
+    for (int i=1;i<=17;i++) {
+        const uchar *w=game_weapon_types[i];
+        if (c->id==w[0x16]+256*w[0x17]) return 1;
+    }
+    return 0;
+}
+
+/* Called by the single-threaded viewer before it mixes a sample. */
+int replay_voice_source(void *sample, ReplayVoice *v)
+{
+    for (int i=0;i<snd_channels;i++) {
+        SndChan *c=CHAN(i);
+        int h=c->hnd;
+        if ((unsigned)h>=SND_MAX_SAMPLES) continue;
+        int pair=SND_IS_PAIR(c->id);
+        if (snd_sample_handles[h]!=sample && !(pair && (unsigned)snd_pairs[h].partner<SND_MAX_SAMPLES &&
+            snd_sample_handles[snd_pairs[h].partner]==sample)) continue;
+        int suit=suit_sound(c);
+        int blast=c->type==SND_T_PLAIN && c->id==0x76C;
+        if (c->type==SND_T_POS || blast) {
+            v->x=c->u.pos[0]; v->y=c->u.pos[1]; v->z=c->u.pos[2];
+        } else if (suit || c->type==SND_T_ENTITY || c->type==SND_T_ENTITY2) {
+            int id=suit ? game_player_entity : c->u.ent;
+            if ((unsigned)id>=GAME_MAX_ENTITIES) return 0;
+            GameEntity *e=game_entities+id;
+            v->x=e->x; v->y=e->y; v->z=e->z;
+            /* Use the same recorded correction as the external view if
+             * the replay simulation has drifted from the visible unit. */
+            extern Replay demo_movie;
+            const ReplayFrame *frame=&demo_movie.frame;
+            for (int j=0;j<frame->pic.count;j++) {
+                const ReplayUnit *u=frame->units+j;
+                if (u->id!=(suit ? frame->pic.player : id) || u->cls!=e->cls) continue;
+                v->x=u->x; v->y=u->y; v->z=u->z;
+                break;
+            }
+        } else return 0;
+        int level=(suit || blast) ? (c->vol*snd_sfx_vol)>>7 : snd_res_volume(c->id);
+        v->gain=pair ? level/2 : level;
+        v->flip=snd_stereo_flip!=0;
+        return 1;
+    }
+    return 0;
+}
+
+static void plain_in_camera(SndChan *c)
+{
+    ReplayEye eye;
+    long pan=c->pan, volume=(c->vol*snd_sfx_vol)>>7;
+    if (replay_live_eye(&eye)) {
+        long scale=0;
+        pan=64;
+        if (c->id==0x76C)
+            snd_spatial_vol(0,c->u.pos[0],c->u.pos[1],c->u.pos[2],&scale,&pan);
+        else
+            snd_spatial_vol(0,PLAYER->x,PLAYER->y,PLAYER->z,&scale,&pan);
+        volume=c->vol*scale/100;
+    }
+    digi_2EBDA0(c->hnd,SND_PARM_VOL,volume);
+    digi_2EBDA0(c->hnd,SND_PARM_PAN,pan);
+}
+
+/* Keep the helmet's original mix. External cameras need a fixed source
+ * even after the module has been removed and its entity ID reused. */
+void snd_module_blast(fix x, fix y, fix z)
+{
+    long channel=SndPlay(0x76C,SND_T_PLAIN,0x28,1,0x40,0x40,0);
+    if (channel<0) return;
+    SndChan *c=CHAN(channel);
+    c->u.pos[0]=x;
+    c->u.pos[1]=y;
+    c->u.pos[2]=z;
+    if (replay_live()) plain_in_camera(c);
+}
+#endif
 
 #ifndef TN_WATCOM_ABI
 /* G39 (Freefall): the channel SndPlay has taken while it makes room for its sound
@@ -268,7 +369,7 @@ void snd_chan_spatialize(SndChan *c)
         c->pan = 0x40;
         return;
     }
-    pe = PLAYER;
+    pe = LISTENER;
     a = (ushort)(fix_atan2(y - pe->y, x - pe->x) - pe->heading);
     pan = ((fix_sin(a) * 63) >> 16) + 0x40;
     deg = (long)a * 180 / 0x8000;
@@ -296,14 +397,14 @@ void snd_chan_update_dist(SndChan *c)
     case SND_T_ENTITY:
     case SND_T_ENTITY2: {
         GameEntity *e = &game_entities[(short)c->u.ent];
-        pe = PLAYER;
+        pe = LISTENER;
         dx = e->x - pe->x;
         dy = e->y - pe->y;
         dz = e->z - pe->z;
         break;
     }
     case SND_T_POS:
-        pe = PLAYER;
+        pe = LISTENER;
         dx = c->u.pos[0] - pe->x;
         dy = c->u.pos[1] - pe->y;
         dz = c->u.pos[2] - pe->z;
@@ -347,12 +448,12 @@ bool snd_audible(fix x, fix y, fix z, ushort id)
 
     if (!snd_channels)
         return FALSE;
-    pe = PLAYER;
+    pe = LISTENER;
     d = fix_safe_pyth_dist(fix_safe_pyth_dist(x - pe->x, y - pe->y, sound_c, 0x591), z - pe->z, sound_c, 0x591) >> 16;
     if (d > 0x1F)
         v = 0;
     else {
-        pe = PLAYER;
+        pe = LISTENER;
         v = snd_dist_vol[fix_safe_pyth_dist(fix_safe_pyth_dist(x - pe->x, y - pe->y, sound_c, 0x591),
                                             z - pe->z, sound_c, 0x591) >> 16];
     }
@@ -371,7 +472,7 @@ void snd_spatial_vol(ushort id, fix x, fix y, fix z, long *vol, long *pan)
 
     if (!snd_channels)
         return;
-    pe = PLAYER;
+    pe = LISTENER;
     dx = x - pe->x;
     dy = y - pe->y;
     dz = z - pe->z;
@@ -388,7 +489,7 @@ void snd_spatial_vol(ushort id, fix x, fix y, fix z, long *vol, long *pan)
         *pan = 0x40;
         return;
     }
-    pe = PLAYER;
+    pe = LISTENER;
     a = (ushort)(fix_atan2(dy, dx) - pe->heading);
     *pan = ((fix_sin(a) * 63) >> 16) + 0x40;
     d = (long)a * 180 / 0x8000;
@@ -483,23 +584,38 @@ void snd_update_channels(void)
 {
     SndChan *c = snd_chans;
     long i;
+#ifndef TN_WATCOM_ABI
+    static int was_live;
+    int live=replay_live();
+#endif
 
     for (i = 0; i < snd_channels; i++, c++) {
         if (c->hnd < 0)
             continue;
         if (c->type == SND_T_ENTITY || c->type == SND_T_POS) {
+#ifndef TN_WATCOM_ABI
+            if (live || was_live) snd_chan_update_dist(c);
+#endif
             snd_chan_spatialize(c);
             digi_2EBDA0(c->hnd, SND_PARM_VOL, (uchar)((snd_sfx_vol * c->vol) >> 7));
             digi_2EBDA0(c->hnd, SND_PARM_PRI, c->vol + 0x10);
             digi_2EBDA0(c->hnd, SND_PARM_PAN, c->pan);
             if (!c->no_doppler && c->vol > 0)
                 snd_chan_doppler(c);
-        } else if (c->type == SND_T_ENTITY2) {
+        }
+#ifndef TN_WATCOM_ABI
+        else if ((live || was_live) && c->type==SND_T_PLAIN && (c->id==0x76C || suit_sound(c)))
+            plain_in_camera(c);
+#endif
+        else if (c->type == SND_T_ENTITY2) {
             if (!c->no_doppler && c->vol > 0)
                 snd_chan_doppler(c);
             digi_2EBDA0(c->hnd, SND_PARM_PRI, c->vol + 0x10);
         }
     }
+#ifndef TN_WATCOM_ABI
+    was_live=live;
+#endif
     snd_sched_run();
 }
 
@@ -702,7 +818,11 @@ long SndPlay(ushort id, long type, long pri, long loops, long a1, long a2, long 
     default:
         return -1;
     }
-    if (c->vol == 0 && c->loops == 1)
+    if (c->vol == 0 && c->loops == 1
+#ifndef TN_WATCOM_ABI
+        && !(replay_viewer_map() && (type==SND_T_POS || type==SND_T_ENTITY))
+#endif
+        )
         return -1;
 #ifndef TN_WATCOM_ABI
     if (chan >= 0)
@@ -728,6 +848,9 @@ long SndPlay(ushort id, long type, long pri, long loops, long a1, long a2, long 
     else
         digi_2EBDA0(h, SND_PARM_VOL, (uchar)((c->vol * base) >> 7));
     digi_2EBDA0(h, SND_PARM_PAN, c->pan);
+#ifndef TN_WATCOM_ABI
+    if (replay_live() && suit_sound(c)) plain_in_camera(c);
+#endif
     c->rate = snd_get_parm(h, SND_PARM_RATE);
     if (type == SND_T_SPEECH)
         snd_speech_duck(TRUE);

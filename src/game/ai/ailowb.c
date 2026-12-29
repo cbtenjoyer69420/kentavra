@@ -381,11 +381,20 @@ void ailow_251C98(uchar *b)
             ok = 0;
     }
     if (ok) {
-        canhit = objtype_2935E0(BENT(b), (short)(ushort)b[0xCA]);
-        if (SQUAD(b[6])[0xC9] == 1 && game_time - U32(b, 0x10A) > 250
-            && game_time > U32(b, 0xF1)) {
+        int check = SQUAD(b[6])[0xC9] == 1 && game_time - U32(b, 0x10A) > 250
+                    && game_time > U32(b, 0xF1);
+        /* Select before turning the arm and checking readiness. A switch
+         * can change the muzzle, arm, cooldown and line of fire. */
+        if (check) {
             U32(b, 0x10A) = game_time;
-            ailow_25129C(b);
+            if (port_ai_best_weapon) {
+                check = ailow_250E58(b,1) != 0;
+                U32(b, 0xFE) = game_time;
+            }
+        }
+        canhit = objtype_2935E0(BENT(b), (short)(ushort)b[0xCA]);
+        if (check) {
+            if (!port_ai_best_weapon) ailow_25129C(b);
             ailow_252C5C(b, (short)(ushort)b[0xCA], pos, &who, &fa, &fb, &fc);
             if (((who == 0 && fb == 0) || fc != 0) && fa == 0)
                 vis = 1;
@@ -496,6 +505,10 @@ void ailow_251C98(uchar *b)
         move_to(b, U32(SQUAD(b[6]), 0x12), 3);
         break;
     case 9:                                     /* mode 8 */
+        if (ct_follow(b)) {
+            b[0xD0] = 1;
+            break;
+        }
         if (game_time > U32(b, 0xED)) {
             long ang, n;
             switch (b[8]) {
@@ -729,7 +742,8 @@ void ailow_252F78(void *brain)
         objtype_293464(BENT(b));
         return;
     case 2:
-        if (U32(b, 0x9D) != U32(st, 1) && game_time > U32(b, 0xD1)) {
+        if (!(b[0x30] == 2 && ct_follow(b)) &&
+            U32(b, 0x9D) != U32(st, 1) && game_time > U32(b, 0xD1)) {
             if (ailow_2512F8(b, 0, 0, 0, S32(st, 5), S32(st, 9))) {
                 *BRPATH(b) = 0;
                 b[0xB1] = 0;
@@ -927,6 +941,7 @@ void ailow_253640(uchar brain, long ent, fix *pos)
     sq = SQUAD(bb[6]);
     if (sq[0x157] == 2 && (short)ent != 0 && (short)ent == S16(sq, 0xA9))
         aiperc_255858(bb[6]);
+    if (ct_member(bb)) return; /* steer around the contact without erasing the order */
     path = *(uchar **)(bb + 0xAD);
     if (path && *path) {
         short e = BENT(bb);

@@ -157,11 +157,12 @@ void port_screen_load(void (*get)(const char *key, char *out, int size))
     port_truecol = !SDL_strcasecmp(v, "glow") ? 2 : !SDL_strcasecmp(v, "on");
     v[0] = 0;
     get("screen_renderer", v, sizeof v);       /* "GPU rendering": gpuland.c (FREEFALL_GPU_LAND overrides it) */
-    port_gl = !SDL_strcasecmp(v, "gpu");
-    v[0] = 0;
-    get("screen_gpu_ground", v, sizeof v);     /* (its first name) */
-    if (!SDL_strcasecmp(v, "on"))
-        port_gl = 1;
+    if (v[0])
+        port_gl = !SDL_strcasecmp(v, "gpu");
+    else {
+        get("screen_gpu_ground", v, sizeof v);     /* legacy setting */
+        port_gl = !v[0] || !SDL_strcasecmp(v, "on");
+    }
     v[0] = 0;
     get("screen_map", v, sizeof v);             /* "smooth" and "soft": earlier test builds' */
     port_map_smooth = !SDL_strcasecmp(v, "on") || !SDL_strcasecmp(v, "smooth") || !SDL_strcasecmp(v, "soft");
@@ -233,8 +234,7 @@ void port_screen_save(FILE *f)
         fprintf(f, "screen_fog=on\n");
     if (port_truecol)
         fprintf(f, "screen_truecolour=%s\n", port_truecol == 2 ? "glow" : "on");
-    if (port_gl)
-        fprintf(f, "screen_renderer=gpu\n");
+    fprintf(f, "screen_renderer=%s\n", port_gl ? "gpu" : "software");
     if (port_water_full)
         fprintf(f, "screen_water=%s\n", port_water_full == 2 ? "high" : "medium");
     if (port_water_ripples)

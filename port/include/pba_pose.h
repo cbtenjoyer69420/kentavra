@@ -12,6 +12,15 @@ typedef struct {
     uchar art_joint[PBA_SEGMENTS + PBA_NODES];
 } PbaPose;
 
+typedef struct {
+    g3s_vector hip, knee, foot;
+} PbaLeg;
+
+/* Same four-leg walk as port_pba_pose, fitted to an articulated suit.
+ * The callback returns the terrain height in native map coordinates. */
+void port_pba_crab_legs(PbaLeg out[4], const g3s_vector *joints, fix foot_height,
+                        fix (*ground)(fix, fix));
+
 int port_pba_pose(PbaPose *out, const Skel *src, const PbaSpec *kit);
 int port_pba_animate(PbaPose *out, const Skel *src, const PbaRig *rig, unsigned time_ms);
 int port_pba_layers(PbaPose *out, const Skel *src, const PbaRig *rig, unsigned time_ms,

@@ -66,6 +66,9 @@ void objdmg_status_str(uchar *out, long ent);                   /* 0x286994 */
 void objdmg_apply(long ent, long attacker, long dtype, long mode, long amount); /* 0x286B10 */
 ushort objdmg_get_hp(long ent);                                 /* 0x286B94 */
 void objdmg_drain(long ent, long killer, long amount);          /* 0x286BE0 */
+#ifndef TN_WATCOM_ABI
+void objdmg_impact(long ent, long shooter, long amount);
+#endif
 void objdmg_mark(long ent, long who);                           /* 0x286C7C */
 ushort obj_owner(long ent);                                     /* 0x286D38 */
 void objdmg_snd_done(void);                                     /* 0x286D9C */

@@ -50,6 +50,8 @@ class ToolPanel : StudioForm
     public static void SaveAsset(Workspace w, string path, byte[] bytes)
     {
         Workspace.CheckPath(path);
+        if (!String.Equals(path, Path.Combine(w.mod,"mod.json"), StringComparison.OrdinalIgnoreCase))
+            ModDetails.Ensure(w.mod);
         if (File.Exists(path))
         {
             Workspace.CheckPath(w.BackupRoot);
