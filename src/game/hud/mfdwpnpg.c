@@ -1,3 +1,7 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#include <string.h>
+#endif
 /* mfdwpnpg.c -- Terra Nova module M025 (0x271D60-0x27219F): the MFD weapon page (view mode
  * 0x0D).  Decompiled from __FF.EXE v1.09.
  *
@@ -48,9 +52,20 @@ void mfdpage_271E14(long view)
     bm->bits = (uchar *)bm + 0x1C;
     WATCOM_CALL((CanvasFn)grd_canvas_table[DRAW_DEVICE_BITMAP + 2 * bm->type], (long)bm, 0, 0);
     grd_canvas->gc.fcolor = 0x1D;
-    tw = gr_font_string_width(ResGet(0x1F7), mfd_38FD10[ws[0]]);
+    char *label = mfd_38FD10[ws[0]];
+#ifndef TN_WATCOM_ABI
+    ExtraWeapon *custom = mod_player_weapon(ws);
+    char short_label[32];
+    if (custom) {
+        memcpy(short_label,custom->name,32);
+        label=short_label;
+        int len = strlen(label);
+        while (len && gr_font_string_width(ResGet(0x1F7),label)>HUD_VIEW_W(view)->x1-HUD_VIEW_W(view)->x0-4) label[--len]=0;
+    }
+#endif
+    tw = gr_font_string_width(ResGet(0x1F7), label);
     w = HUD_VIEW_W(view);
-    GfxDrawText(0x1F7, mfd_38FD10[ws[0]], ((w->x1 - w->x0) - tw) / 2, 2);
+    GfxDrawText(0x1F7, label, ((w->x1 - w->x0) - tw) / 2, 2);
     r = weapon_ready(ws, p6 + 0x80);
     switch (r) {
     case 0:

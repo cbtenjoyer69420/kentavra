@@ -95,6 +95,14 @@ static const KeyAction actions[] = {
     { "pause", "Pause", { SDL_SCANCODE_P, NONE } },
     { "options", "Help screen", { SDL_SCANCODE_H, NONE } },
     { "show_fps", "Show FPS", { PORT_KEY_SHOW_FPS, NONE } },
+    { "gesture1", "PBA gesture 1", { PORT_KEY_GESTURE1 + 0, NONE } },
+    { "gesture2", "PBA gesture 2", { PORT_KEY_GESTURE1 + 1, NONE } },
+    { "gesture3", "PBA gesture 3", { PORT_KEY_GESTURE1 + 2, NONE } },
+    { "gesture4", "PBA gesture 4", { PORT_KEY_GESTURE1 + 3, NONE } },
+    { "gesture5", "PBA gesture 5", { PORT_KEY_GESTURE1 + 4, NONE } },
+    { "gesture6", "PBA gesture 6", { PORT_KEY_GESTURE1 + 5, NONE } },
+    { "gesture7", "PBA gesture 7", { PORT_KEY_GESTURE1 + 6, NONE } },
+    { "gesture8", "PBA gesture 8", { PORT_KEY_GESTURE1 + 7, NONE } },
 };
 #define NACT ((int)(sizeof actions / sizeof actions[0]))
 #define NSTYLE 2

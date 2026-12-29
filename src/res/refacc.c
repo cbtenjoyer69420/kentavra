@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* refacc.c -- x:\prj\tech\libsrc\res\refacc.c (Terra Nova v1.09): access to the items (refs) of
  * compound resources.  Decompiled from __FF.EXE.
  *
@@ -27,7 +30,11 @@ void *RefLock(Ref ref)
     prd->lock++;
 
     prt = (RefTable *)prd->ptr;
+#ifndef TN_WATCOM_ABI
+    return mod_reference(ref,REFPTR(prt, REFINDEX(ref)));
+#else
     return REFPTR(prt, REFINDEX(ref));
+#endif
 }
 
 /* Gets a pointer to an item of a compound resource without locking (see ResGet). */
@@ -47,7 +54,11 @@ void *RefGet(Ref ref)
     }
 
     prt = (RefTable *)prd->ptr;
+#ifndef TN_WATCOM_ABI
+    return mod_reference(ref,REFPTR(prt, REFINDEX(ref)));
+#else
     return REFPTR(prt, REFINDEX(ref));
+#endif
 }
 
 /* Allocates and reads the ref table of a compound resource.  NULL if not compound. */

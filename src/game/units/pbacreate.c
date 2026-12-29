@@ -18,6 +18,7 @@
 #include "g3_b.h"
 #ifndef TN_WATCOM_ABI
 #include "pba.h"
+#include "additions.h"
 #include <string.h>
 #endif
 
@@ -46,6 +47,10 @@ uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uc
         kind = (member ? 0 : 14) + spec->base;
         memcpy(kit, tmpl, sizeof kit);
         memcpy(kit + 8, spec->weapon, 4);
+        for (int i=0;i<4;i++) {
+            ExtraWeapon *w=chosen_weapon[member][i];
+            if (w && w->round && kit[8+i]) kit[8+i]=w->type;
+        }
         kit[13] = spec->equipment;
         tmpl = kit;
     }
@@ -59,8 +64,8 @@ uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uc
     G3B_ENT(*ent).f23 = tmpl[0];
     G3B_ENT(*ent).f24 = tmpl[0xC];
 #ifndef TN_WATCOM_ABI
+    if (spec) port_pba_entity[member] = *ent;
     if (spec && spec->name[0]) {
-        port_pba_entity[member] = *ent;
         if (!PBAT_B(kind, 0x1B))
             damage_27E200((UnitTabRec *)((uchar *)&game_pba[*slot] + 9), tmpl[0xD]);
         biped_27F150(*ent, pba_model(spec));

@@ -115,6 +115,8 @@ void port_game_ending(void);              /* port_exit, before the game's exit f
 
 /* ---- game folder and files (files.c) */
 extern char port_game_dir[1024];          /* the TNOVA folder (with __FF.EXE) */
+extern char port_resource_dir[1200];      /* optional Mods/<name>/Resources */
+int port_resource_mod(const char *mods, const char *choice);
 /* findgame.c: an installed game (Steam, GOG) found by itself: 1 and its TNOVA folder in out,
  * *where = the shop's name */
 int port_find_game(char *out, size_t n, const char **where);

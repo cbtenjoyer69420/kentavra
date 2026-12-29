@@ -31,6 +31,12 @@ crlf "$root/dist/RELEASE-NOTES.txt" "$out/Docs/RELEASE-NOTES.txt"
 python3 "$root/tools/md2txt.py" "$root/docs/BUGS.md" "$out/Docs/BUGS.txt"     # plain text, CRLF
 crlf "$root/dist/Music/README.txt" "$out/Music/README.txt"
 crlf "$root/dist/Mods/README.txt" "$out/Mods/README.txt"
+# Include editor source only. Local settings, archives and backups stay private.
+mkdir -p "$out/ModStudio"
+cp "$root/tools/modstudio/"*.cs "$out/ModStudio/"
+crlf "$root/tools/modstudio/Build.cmd" "$out/ModStudio/Build.cmd"
+crlf "$root/dist/Build-Mod-Studio.cmd" "$out/Build-Mod-Studio.cmd"
+crlf "$root/docs/modding/MOD-STUDIO.md" "$out/Docs/MOD-STUDIO.md"
 # the SoundFont the SoundFont music plays when the player has none of their own (port/audio/sfsynth.c)
 if [ -n "$dl" ] && [ -f "$dl/GeneralUser-GS.sf2" ]; then
   cp "$dl/GeneralUser-GS.sf2" "$out/Music/"

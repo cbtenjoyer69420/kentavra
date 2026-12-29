@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* missions.c -- the Mission Selector (Terra Nova: Freefall): a screen that starts any campaign
  * mission from the game's main menu, as --mission N does from the command line.
  *
@@ -1529,7 +1532,8 @@ static int on_button(float wx, float wy)
 {
     int x, y;
     return port_menu_msbutton && port_video.w == W && port_video.h == H && to_px(wx, wy, &x, &y) &&
-           x >= 172 && x < 316 && y >= 440 && y < 464;
+           x >= mod_buttons[1].x && x < mod_buttons[1].x+144 &&
+           y >= mod_buttons[1].y && y < mod_buttons[1].y+24;
 }
 
 /* key, mouse: 1 when the event was the Mission Selector's (the game must not see it) */

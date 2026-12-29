@@ -65,6 +65,90 @@ static inline int pba_loadout_valid(const PbaLoadout *kit)
 }
 
 extern PbaLoadout port_pba_next, port_pba_active;
+/* Optional visual rig in PBA/pose.krg. Node zero is the native pelvis. */
+enum { PBA_NODES = 63, PBA_KEYS = 64 };
+typedef struct {
+    int nodes, keys, period;
+    unsigned char parent[PBA_NODES], art[PBA_NODES];
+    unsigned duration[PBA_KEYS];
+    int16_t offset[PBA_KEYS][PBA_NODES][3];
+} PbaRig;
+int port_pba_decode(PbaRig *out, const unsigned char *data, unsigned length);
+const PbaRig *port_pba_rig(int member);
+enum { PBA_BASE, PBA_IDLE, PBA_WALK, PBA_RUN, PBA_CROUCH, PBA_LOW,
+       PBA_RISE, PBA_FALL, PBA_LAND, PBA_CLIPS };
+const PbaRig *port_pba_clip(int member, int state);
+int port_pba_clips_valid(void);
+enum { PBA_EXTRAS = 8 };
+typedef struct {
+    const PbaRig *clip[1 + PBA_EXTRAS]; /* zero preserves the original, including native movement */
+    unsigned count;
+} PbaCycle;
+typedef struct {
+    unsigned start, last, index[PBA_CLIPS];
+    int state;
+} PbaPlayback;
+const PbaRig *port_pba_motion(int member, int state, unsigned now, unsigned *local);
+void port_pba_request_gesture(int slot);
+const PbaRig *port_pba_gesture(unsigned now, unsigned *local);
+void port_pba_reset_motion(void);
+
+/* Visual reactions, selected per wearer. The same suit can be on multiple
+ * squad members, each with their own event clock and variant order. */
+enum { PBA_FIRE, PBA_FIRE1, PBA_FIRE2, PBA_FIRE3, PBA_FIRE4,
+       PBA_HURT, PBA_EVENTS };
+typedef struct {
+    const PbaRig *rig;
+    unsigned start, next[PBA_EVENTS];
+    int event;
+} PbaReaction;
+const PbaRig *pba_reaction_at(const PbaReaction *r, unsigned now, unsigned *local);
+int pba_react(PbaReaction *r, const PbaCycle *events, int event, unsigned now);
+void port_pba_trigger(int entity, int event, unsigned now);
+const PbaRig *port_pba_reaction(int member, unsigned now, unsigned *local);
+
+
+/* A short state (landing, for example) may end before a full loop.
+ * Advance on re-entry too. Each member has a separate cursor. */
+static inline const PbaRig *pba_cycle(const PbaCycle *cycle, PbaPlayback *play,
+                                     int state, unsigned now, unsigned *local)
+{
+    if (now < play->last) *play = (PbaPlayback){0};
+    if (state != play->state) {
+        if (play->state) play->index[play->state]++;
+        play->state = state;
+        play->start = now;
+    }
+    play->last = now;
+    if (!cycle->count) return 0;
+    unsigned count = cycle->count, total = 0, durations[1 + PBA_EXTRAS];
+    for (unsigned i = 0; i < count; i++) {
+        /* A procedural first turn has no duration of its own. */
+        durations[i] = (cycle->clip[i] ? cycle->clip[i] : cycle->clip[1])->period;
+        total += durations[i];
+    }
+    unsigned elapsed = (now - play->start) % total;
+    unsigned index = play->index[state] % count;
+    while (elapsed >= durations[index]) {
+        elapsed -= durations[index];
+        index = (index + 1) % count;
+    }
+    play->index[state] = index;
+    play->start = now - elapsed;
+    if (cycle->clip[index]) *local = elapsed;
+    return cycle->clip[index];
+}
+
+/* BipedIdleTurn stores the gait after its native speed thresholds. The
+ * 0x2CE fixed-point vertical velocity is signed, little endian. */
+static inline int pba_motion_state(const unsigned char *bp)
+{
+    if (bp[4] == 2) return bp[0x2CE + 3] & 128 ? PBA_FALL : PBA_RISE;
+    if (bp[0x2BF] == 2) return PBA_LOW;
+    if (bp[0x2BF]) return PBA_CROUCH;
+    if (bp[4] == 1) return PBA_LAND;
+    return bp[0x2E6] == 2 ? PBA_RUN : bp[0x2E6] == 1 ? PBA_WALK : PBA_IDLE;
+}
 extern int port_pba_entity[PBA_MEMBERS];
 void port_pba_scale(unsigned char *record, int member);
 int port_pba_read(const char *name, PbaSpec *out);

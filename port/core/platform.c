@@ -10,6 +10,7 @@
 #include "cockpitpack.h"
 #include "arms.h"
 #include "keys.h"
+#include "pba.h"
 #include "player_controls.h"
 #include "port.h"
 #include "screen.h"
@@ -703,6 +704,10 @@ static void phys_event(int k, int down)
     if (g == PORT_KEY_RUN) {
         /* A distinct action leaves the DOS Shift bitmap for Bound. */
         SDL_SetAtomicInt(&run_down, down);
+        return;
+    }
+    if (g >= PORT_KEY_GESTURE1 && g <= PORT_KEY_GESTURE8) {
+        if (pressed) port_pba_request_gesture(g - PORT_KEY_GESTURE1);
         return;
     }
     if (g == PORT_KEY_SHOW_FPS) {
@@ -3336,7 +3341,7 @@ static float ml_frac_x, ml_frac_y;
 static struct { uint64_t ns; float x, y; } ml_moves[ML_MOVES];
 static int ml_n;
 static SDL_Mutex *ml_mutex;
-static volatile uint64_t ml_seen_us;    /* the last frame the player's controls ran */
+static SDL_AtomicInt ml_ready;          /* first controls frame of this mission has run */
 static int ml_freed;
 static volatile int ml_map;             /* the map fills the main view (M): no mouselook */
 
@@ -3454,7 +3459,7 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
     if (!port_lockstep)
         port_keys_mission_frame();
     if (port_mouselook && !port_lockstep)
-        ml_seen_us = port_now_us();
+        SDL_SetAtomicInt(&ml_ready,1);
     return demo_look(turn,look,port_mouselook && !port_lockstep && !map);
 }
 
@@ -3482,6 +3487,7 @@ void port_hint_mission(void);           /* help.c */
 void port_mission_begin(void)
 {
     if (!port_lockstep) {
+        SDL_SetAtomicInt(&ml_ready,0);
         ml_freed = ml_pointer_held = 0;
         SDL_SetAtomicInt(&independent_look, 0);
         SDL_SetAtomicInt(&run_down, 0);
@@ -3494,8 +3500,11 @@ void port_mission_begin(void)
 /* main loop: capture the pointer while a mission's controls run, release it otherwise */
 static void ml_update(void)
 {
-    uint64_t now = port_now_us();
-    int in_mission = ml_seen_us && now - ml_seen_us < 250000;
+    extern unsigned char game_in_mission;
+    extern long game_35B77C;
+    /* Slow frames, GPU stalls and overlays must not release the pointer.
+     * Only the actual mission state and explicit UI modes control capture. */
+    int in_mission = game_in_mission && !game_35B77C && SDL_GetAtomicInt(&ml_ready);
     int want = port_mouselook && !ml_freed && !ml_pointer_held && in_mission &&
                (ml_test || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
 
@@ -3506,9 +3515,12 @@ static void ml_update(void)
         SDL_SetAtomicInt(&independent_look, 0);
         SDL_SetAtomicInt(&run_down, 0);
     }
-    if (want != ml_active) {
+    if (want != ml_active || !!SDL_GetWindowRelativeMouseMode(window)!=want) {
+        if (!SDL_SetWindowRelativeMouseMode(window,want)) {
+            ml_active=SDL_GetWindowRelativeMouseMode(window);
+            return;
+        }
         ml_active = want;
-        SDL_SetWindowRelativeMouseMode(window, want);
         if (!want) {                    /* the system pointer comes back where the reticle is */
             port_mouse_warp(SDL_GetAtomicInt(&ml_cx), SDL_GetAtomicInt(&ml_cy));
             do_warp();
@@ -3532,14 +3544,16 @@ static void ml_update(void)
 /* mouselook in a mission, map not open (Mouselook (hold) then frees the pointer while held) */
 static int ml_pointer_mission(void)
 {
-    return port_mouselook && !port_lockstep && !ml_map && ml_seen_us &&
-           port_now_us() - ml_seen_us < 250000;
+    extern unsigned char game_in_mission;
+    extern long game_35B77C;
+    return port_mouselook && !port_lockstep && !ml_map && game_in_mission &&
+           !game_35B77C && SDL_GetAtomicInt(&ml_ready);
 }
 
 /* the mouselook switch (middle button unless rebound): frees / captures the pointer */
 static void ml_toggle(void)
 {
-    if (port_mouselook && ml_seen_us && port_now_us() - ml_seen_us < 250000) {
+    if (ml_pointer_mission()) {
         ml_freed = !ml_freed;
         ml_update();
     }
@@ -3808,6 +3822,17 @@ static void handle_event(SDL_Event *e)
              * under it would light up) */
             if (port_options_open != was || port_missions_open != was_ms || was_replay != replay_menu_open())
                 options_toggled();
+            if (was_replay && !replay_menu_open()) {
+                /* Library input is consumed by SDL. Resynchronise the DOS pointer
+                 * even when the user closes playback without moving the mouse. */
+                ml_update();
+                if (!ml_active) {
+                    float x,y;
+                    SDL_GetMouseState(&x,&y);
+                    to_game(x,y,&gx,&gy);
+                    port_mouse_event(gx,gy,0,2,0);
+                }
+            }
             else if (port_options_open && e->type == SDL_EVENT_MOUSE_MOTION && !ml_active &&
                      !port_options_held && !port_missions_open) {
                 /* in the menus the game's pointer follows the mouse under the options screen, no

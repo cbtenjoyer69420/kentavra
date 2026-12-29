@@ -28,6 +28,7 @@
 #include "gpuland.h"
 #include "cockpitpack.h"
 #include "arms.h"
+#include "additions.h"
 #include "helmetfx.h"
 #include "edms.h"
 #include "replays.h"
@@ -62,7 +63,7 @@ static uchar haze_ltab[16 * 0x1800];    /* planet_light through each haze level'
 int port_s3d_wanted(void)
 {
     return port_sharp3d || port_widescreen || port_terrain || port_far_smooth || port_water_full || port_fog ||
-           port_obj_dist || port_enemy_dist || port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || port_tree_size || port_ir_style ||
+           port_obj_dist || port_enemy_dist || port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || arsenal_has_poses() || port_tree_size || port_ir_style ||
            port_tc_mode() || port_burn || port_arms_pack[0] || port_gl;
 }
 
@@ -823,10 +824,12 @@ void port_arms_free_aim(long kind, long type, const void *pview, fix *x, fix *y,
     terrain_ff tff;
     long me = -1, i;
     if (demo_reading) { demo_weapon(1,kind,x,y,z); return; }
-    if (!shot_live(kind) || type <= 0 || type >= 0x30)
+    const ExtraWeapon *w=mod_player_weapon(NULL);
+    int custom=w && w->round && w->round->mode!=ROUND_PULSE;
+    if ((!custom && !shot_live(kind)) || type <= 0 || type >= 0x30)
         return;
     o = &ord_table[type];
-    if (!o->ray || !o->range)
+    if (!custom && (!o->ray || !o->range))
         return;                         /* lobbed: the game's aim */
     ex = v->x / 65536.0 * 6;
     ey = v->y / 65536.0 * 6;
@@ -840,7 +843,7 @@ void port_arms_free_aim(long kind, long type, const void *pview, fix *x, fix *y,
     dx /= len;
     dy /= len;
     dz /= len;
-    best = o->range * 6.0;
+    best = custom ? w->meters : o->range * 6.0;
     px = v->x * 6;
     py = v->y * 6;
     pz = v->z * 6;
@@ -1389,6 +1392,8 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
 
     f->valid = 0;
     if (!slot && !mirror && game_player_entity > 0 && game_player_entity < GAME_MAX_ENTITIES) {
+        if (!demo_reading && !cam->display && !(cam->flags&3))
+            arsenal_draw(&v,lc->bm.bits,lc->bm.row,w,h,NULL,NULL);
         if (demo_reading) pilot_view(lc,cam);
         photo_camera = *cam;
         photo_view = v;
@@ -1424,7 +1429,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     if (!slot && e)                     /* the map's view cone widens with the view */
         port_map_cone_wide = (fix)(((long long)(w + 2 * e) << 16) / w);
     if (kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
-                                             port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || port_tree_size || port_ir_on() ||
+                                             port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || arsenal_has_poses() || port_tree_size || port_ir_on() ||
                                              port_tc_mode() || port_gl || port_arms_pack[0])))
         return;
     W = (w + 2 * e) * kx;
@@ -1554,6 +1559,8 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         }
     } else if (!slot && !mirror && port_arms_pack[0] && port_ck_view_suit() > -2)
         port_arms_preload(port_ck_view_suit());     /* the cockpit: the arm's poses ready (P78) */
+    if (!slot && !mirror)
+        arsenal_draw(&v,f->high,W,W,h*ky,(unsigned *)f->tc,f->tc_rows);
     if (port_ir_on())                   /* Infrared: Sci-fi (infrared.c) */
         port_ir_sensor(f->high - (size_t)ey * ky * W, W, (h + 2 * ey) * ky, kx, ky);
     if (!slot) {

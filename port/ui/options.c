@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* options.c -- the Freefall options screen (Terra Nova: Freefall quality-of-life settings).
  *
  * O opens and closes it, in the game's menus and in missions (owner: the game's own
@@ -2542,8 +2545,8 @@ void port_options_render(SDL_Renderer *r, const SDL_FRect *view)
     ffmenu.w = 0;
     if (port_menu_ffbutton && port_video.w == 640 && port_video.h == 480) {
         float kk = view->w / 640;       /* game pixels 4..148 x 454..478 */
-        ffmenu.x = view->x + 4 * kk;
-        ffmenu.y = view->y + 454 * kk;
+        ffmenu.x = view->x + mod_buttons[0].x * kk;
+        ffmenu.y = view->y + mod_buttons[0].y * view->h / 480;
         ffmenu.w = 144 * kk;
         ffmenu.h = 24 * kk;
     }

@@ -125,3 +125,140 @@ int port_pba_pose(PbaPose *out, const Skel *src, const PbaSpec *kit)
     }
     return 1;
 }
+
+static unsigned little16(const unsigned char *p)
+{
+    return p[0] | (unsigned)p[1] << 8;
+}
+
+/* KRG1 is a counted, parent-before-child tree, followed by a loop of
+ * timed local offsets. Only set period (the ready flag) after validation. */
+int port_pba_decode(PbaRig *r, const unsigned char *p, unsigned size)
+{
+    memset(r, 0, sizeof *r);
+    if (!p || size < 6 || memcmp(p, "KRG1", 4)) return 0;
+    int n = p[4], keys = p[5], total = 0, visible = 0;
+    if (!n || n > PBA_NODES || !keys || keys > PBA_KEYS ||
+        size != 6u + 26u*n + keys*(2u + 6u*n)) return 0;
+    p += 6;
+    for (int i = 0; i < n; i++, p += 26) {
+        int part = p[1] & 15;
+        if (p[0] > i || (p[1] && (p[1] >= 32 || part < 2 || part == 8 ||
+                                  part > 13 || p[1] == 25))) return 0;
+        r->parent[i] = p[0];
+        r->art[i] = p[1];
+        visible |= p[1];
+    }
+    if (!visible) return 0;
+    for (int k = 0; k < keys; k++) {
+        unsigned ms = little16(p);
+        if (ms < 20 || ms > 10000) return 0;
+        p += 2;
+        total += ms;
+        r->duration[k] = ms;
+        for (int i = 0; i < n; i++)
+            for (int d = 0; d < 3; d++, p += 2) {
+                int v = (int16_t)little16(p);
+                if (v < -400 || v > 400) return 0;
+                r->offset[k][i][d] = (int16_t)v;
+            }
+    }
+    r->nodes = n;
+    r->keys = keys;
+    r->period = total;
+    return 1;
+}
+
+int port_pba_animate(PbaPose *out, const Skel *src, const PbaRig *r, unsigned time_ms)
+{
+    return port_pba_layers(out, src, r, time_ms, NULL, 0);
+}
+
+static int current_key(const PbaRig *r, unsigned time_ms, double *t)
+{
+    unsigned time = time_ms % r->period;
+    int k = 0;
+    while (time >= r->duration[k]) time -= r->duration[k++];
+    *t = (double)time / r->duration[k];
+    return k;
+}
+
+int port_pba_layers(PbaPose *out, const Skel *src, const PbaRig *r, unsigned time_ms,
+                    const PbaRig *arms, unsigned arms_time)
+{
+    if (!r || !r->period || src->type != 2 || src->njoint != PBA_JOINTS ||
+        src->nseg != PBA_SEGMENTS || src->n3 < 5) return 0;
+    Vec across = delta(src->joint[11], src->joint[10]);
+    across.y = 0;
+    double span = sqrt(dot(across, across));
+    if (span < 1 || span > 65536) return 0;
+    Vec forward = {-across.z, 0, across.x};
+    /* A weapon can animate the arms over a matching locomotion skeleton.
+     * Preserve older full-body weapons when there is no compatible layer. */
+    if (arms && (!arms->period || arms->nodes != r->nodes ||
+                 memcmp(arms->parent, r->parent, r->nodes) || memcmp(arms->art, r->art, r->nodes)))
+        return port_pba_animate(out, src, arms, arms_time);
+    double t, u = 0;
+    int k = current_key(r, time_ms, &t);
+    int hand = arms ? current_key(arms, arms_time, &u) : 0;
+    unsigned char branch[PBA_NODES+1] = {0};
+    out->sk = *src;
+    out->sk.joint = out->joint;
+    out->sk.seg = out->seg;
+    memcpy(out->joint, src->joint, PBA_JOINTS * sizeof(Vec));
+    memcpy(out->seg, src->seg, PBA_SEGMENTS * sizeof(SkSeg));
+    /* Preserve all 11 native callback slots and their world-space joints.
+     * Only the added segments draw. No game records are mutated. */
+    Vec *node = out->joint + PBA_JOINTS;
+    node[0] = src->joint[8];
+    out->sk.njoint += 1 + r->nodes;
+    for (int i = 0; i < r->nodes; i++) {
+        double off[3];
+        branch[i+1] = arms && ((r->art[i] & 15) >= 10 || branch[r->parent[i]]);
+        const PbaRig *layer = branch[i+1] ? arms : r;
+        int key = branch[i+1] ? hand : k, next = (key+1) % layer->keys;
+        double f = branch[i+1] ? u : t;
+        for (int d = 0; d < 3; d++)
+            off[d] = (layer->offset[key][i][d]*(1-f) + layer->offset[next][i][d]*f) / 100.0;
+        Vec root = node[r->parent[i]];
+        Vec end = shift(shift(root, across, off[0]), forward, off[1]);
+        end.y -= (fix)(span * off[2]);
+        node[i+1] = end;
+        if (!r->art[i] || (end.x == root.x && end.y == root.y && end.z == root.z)) continue;
+        int j = 0;
+        while (j < PBA_SEGMENTS && src->seg[j].j0 != (r->art[i] & 15)) j++;
+        if (j == PBA_SEGMENTS) return 0;
+        int slot = out->sk.nseg++;
+        SkSeg s = src->seg[j];
+        s.j0 = PBA_JOINTS + r->parent[i];
+        s.j1 = PBA_JOINTS + i + 1;
+        out->seg[slot] = s;
+        out->art_joint[slot] = r->art[i];
+    }
+    return out->sk.nseg > PBA_SEGMENTS;
+}
+
+const PbaRig *pba_reaction_at(const PbaReaction *r, unsigned now, unsigned *local)
+{
+    const PbaRig *rig = r->rig;
+    unsigned elapsed = now - r->start;
+    if (!rig || elapsed >= (unsigned)rig->period) return NULL;
+    *local = elapsed;
+    return rig;
+}
+
+int pba_react(PbaReaction *r, const PbaCycle *events, int event, unsigned now)
+{
+    if ((unsigned)event >= PBA_EVENTS) return 0;
+    if (event >= PBA_FIRE1 && event <= PBA_FIRE4 && !events[event].count)
+        event = PBA_FIRE;
+    const PbaCycle *pool = &events[event];
+    if (!pool->count) return 0;
+    unsigned t;
+    if (pba_reaction_at(r,now,&t) &&
+        r->event == PBA_HURT && event < PBA_HURT) return 0;
+    r->event = event;
+    r->start = now;
+    r->rig = pool->clip[r->next[event]++ % pool->count];
+    return 1;
+}

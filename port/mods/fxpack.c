@@ -67,6 +67,127 @@ typedef struct {
 typedef struct { PbaAnim part[PBA_PARTS][PBA_SIDES][PBA_DIRS]; } PbaArt;
 static PbaArt pba[PBA_SUITS + 1], squad_art[PBA_MEMBERS];
 static PbaArt *wearer[PBA_MEMBERS];
+static PbaRig custom_rigs[PBA_MEMBERS][PBA_CLIPS];
+static const char *clip_files[PBA_CLIPS] = {
+    "pose.krg", "Animations/idle.krg", "Animations/walk.krg", "Animations/run.krg",
+    "Animations/crouch.krg", "Animations/low.krg", "Animations/rise.krg",
+    "Animations/fall.krg", "Animations/land.krg"
+};
+/* Load only present additions. A suit shared by the squad owns one set of
+ * files. The hot path does no allocation, directory reads or random draws. */
+enum { EXTRA_GROUPS = PBA_CLIPS + PBA_EVENTS };
+static const char *const event_names[PBA_EVENTS] = {
+    "fire","fire1","fire2","fire3","fire4","hurt"
+};
+static PbaRig *extra[PBA_MEMBERS][EXTRA_GROUPS][PBA_EXTRAS];
+static PbaCycle events[PBA_MEMBERS][PBA_EVENTS];
+static PbaReaction reactions[PBA_MEMBERS];
+static PbaCycle cycles[PBA_MEMBERS][PBA_CLIPS];
+static PbaPlayback playback[PBA_MEMBERS];
+static SDL_AtomicInt requested_gesture;
+static const PbaRig *gesture;
+static unsigned gesture_start;
+static int invalid_clips;
+
+void port_pba_request_gesture(int slot)
+{
+    if ((unsigned)slot < PBA_EXTRAS) SDL_SetAtomicInt(&requested_gesture,slot+1);
+}
+
+void port_pba_reset_motion(void)
+{
+    memset(playback,0,sizeof playback);
+    memset(reactions,0,sizeof reactions);
+    gesture = NULL;
+    SDL_SetAtomicInt(&requested_gesture,0);
+}
+
+const PbaRig *port_pba_gesture(unsigned now, unsigned *local)
+{
+    if (!gesture || now-gesture_start >= (unsigned)gesture->period) {
+        gesture = NULL;
+        return NULL;
+    }
+    *local = now-gesture_start;
+    return gesture;
+}
+
+const PbaRig *port_pba_motion(int member, int state, unsigned now, unsigned *local)
+{
+    if ((unsigned)member >= PBA_MEMBERS || !wearer[member] ||
+        state <= PBA_BASE || state >= PBA_CLIPS) return NULL;
+    return pba_cycle(&cycles[wearer[member]-squad_art][state], &playback[member], state, now, local);
+}
+
+void port_pba_trigger(int entity, int event, unsigned now)
+{
+    if (entity<=0) return;
+    for (int m=0;m<PBA_MEMBERS;m++) {
+        if (port_pba_entity[m]!=entity || !wearer[m]) continue;
+        PbaReaction *r = &reactions[m];
+        if (pba_react(r,events[wearer[m]-squad_art],event,now)) {
+            if (!m) gesture = NULL;
+            if (SDL_getenv("FREEFALL_TRACE_POSES"))
+                port_log("PBA: member %d event %s (%d ms) at %u\n",m,event_names[r->event],r->rig->period,now);
+        }
+        return;
+    }
+}
+
+const PbaRig *port_pba_reaction(int member, unsigned now, unsigned *local)
+{
+    if ((unsigned)member>=PBA_MEMBERS) return NULL;
+    return pba_reaction_at(&reactions[member],now,local);
+}
+
+static void load_extras(int owner, int state, const char *dir, const char *name)
+{
+    int event = state >= PBA_CLIPS;
+    PbaCycle *cycle = event ? &events[owner][state-PBA_CLIPS] : &cycles[owner][state];
+    if (!event && state && custom_rigs[owner][state].period)
+        cycle->clip[cycle->count++] = &custom_rigs[owner][state];
+    for (int k=0; k<PBA_EXTRAS; k++) {
+        char file[64], path[1300];
+        if (event)
+            snprintf(file,sizeof file,"Animations/%s-%02d.krg",event_names[state-PBA_CLIPS],k+1);
+        else if (state == PBA_BASE)
+            snprintf(file,sizeof file,"Animations/gesture-%02d.krg",k+1);
+        else
+            snprintf(file,sizeof file,"%.*s-%02d.krg",(int)strlen(clip_files[state])-4,clip_files[state],k+1);
+        snprintf(path,sizeof path,"%s/%s",dir,file);
+        if (port_mod_type(path)!=1) continue;
+        size_t size;
+        unsigned char *bytes = port_mod_load(path,&size);
+        PbaRig *r = bytes && size<=32768 ? SDL_malloc(sizeof *r) : NULL;
+        if (r && port_pba_decode(r,bytes,(unsigned)size)) {
+            extra[owner][state][k] = r;
+            if (state) {
+                if (!event && !cycle->count) cycle->count = 1; /* original fallback goes first */
+                cycle->clip[cycle->count++] = r;
+            }
+            port_log("PBA: %s loaded %s\n",name,file);
+        } else {
+            SDL_free(r);
+            invalid_clips++;
+            port_log("PBA: %s ignored invalid %s\n",name,file);
+        }
+        SDL_free(bytes);
+    }
+}
+
+int port_pba_clips_valid(void) { return !invalid_clips; }
+
+const PbaRig *port_pba_rig(int member)
+{
+    return port_pba_clip(member, PBA_BASE);
+}
+
+const PbaRig *port_pba_clip(int member, int state)
+{
+    if ((unsigned)member >= PBA_MEMBERS || !wearer[member] || (unsigned)state >= PBA_CLIPS) return NULL;
+    PbaRig *rig = &custom_rigs[wearer[member] - squad_art][state];
+    return rig->period ? rig : NULL;
+}
 static int pba_count, player_count;
 static PbaLoadout kit_loaded;
 
@@ -677,6 +798,19 @@ static int SDLCALL load_thread(void *unused)
         for (int i = 0; i < PBA_MEMBERS; i++)
             if (wearer[i] == &squad_art[i]) clear_pba(&squad_art[i]);
         memset(wearer, 0, sizeof wearer);
+        gesture = NULL;
+        memset(playback,0,sizeof playback);
+        memset(cycles,0,sizeof cycles);
+        memset(reactions,0,sizeof reactions);
+        memset(events,0,sizeof events);
+        for (int i=0; i<PBA_MEMBERS; i++)
+            for (int state=0; state<EXTRA_GROUPS; state++)
+                for (int k=0; k<PBA_EXTRAS; k++) {
+                    SDL_free(extra[i][state][k]);
+                    extra[i][state][k] = NULL;
+                }
+        memset(custom_rigs, 0, sizeof custom_rigs);
+        invalid_clips = 0;
         player_count = 0;
         kit_loaded = want_kit;
         fx_gen++;
@@ -691,6 +825,19 @@ static int SDLCALL load_thread(void *unused)
             int pixels = 0;
             port_pack_dir("PBA", name, dir, sizeof dir);
             wearer[i] = &squad_art[i];
+            char path[1240];
+            size_t size;
+            for (int state = 0; state < PBA_CLIPS; state++) {
+                snprintf(path, sizeof path, "%s/%s", dir, clip_files[state]);
+                if (port_mod_type(path) != 1) continue;
+                unsigned char *bytes = port_mod_load(path, &size);
+                int ok = bytes && size <= 32768 && port_pba_decode(&custom_rigs[i][state], bytes, (unsigned)size);
+                if (!ok) invalid_clips++;
+                port_log("PBA: %s %s %s\n", name, ok ? "loaded" : "ignored invalid", clip_files[state]);
+                SDL_free(bytes);
+            }
+            for (int state = 0; state < EXTRA_GROUPS; state++)
+                load_extras(i,state,dir,name);
             int count = load_pba_art(dir, wearer[i], &pixels);
             player_count += count;
             port_log("PBA: %s loaded %d external sprites\n", name, count);
@@ -702,7 +849,7 @@ static int SDLCALL load_thread(void *unused)
 /* at the start of a sharp drawing: the chosen packs loaded.  The loading runs on a thread of its
  * own (and the game thread waits for it): the game thread's memory blocks are the game's, which
  * the lockstep tests compare (port/test/lockstep.c), and the pictures are not. */
-void port_fx_update(void)
+static void update_packs(void)
 {
     SDL_Thread *t;
     if (!strcmp(fx_loaded, port_fx_pack) && !strcmp(obj_loaded, port_obj_pack) &&
@@ -716,6 +863,21 @@ void port_fx_update(void)
         SDL_WaitThread(t, NULL);
     else
         load_thread(NULL);
+}
+
+void port_fx_update(void)
+{
+    update_packs();
+    int requested = SDL_SetAtomicInt(&requested_gesture,0);
+    if (requested && wearer[0]) {
+        extern unsigned long game_time;
+        const PbaRig *r = extra[0][PBA_BASE][requested-1];
+        if (r) {
+            gesture_start = game_time;
+            gesture = r;
+            port_log("PBA: playing gesture %d (%d ms)\n",requested,r->period);
+        }
+    }
 }
 
 FxAnim *port_fx_anim(unsigned short res)

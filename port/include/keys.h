@@ -16,6 +16,7 @@ enum {
     PORT_KEY_PLUS_LOOK,                 /* mouse turns the suit directly */
     PORT_KEY_RUN,                       /* run while held */
     PORT_KEY_SHOW_FPS,                  /* the FPS meter on / off */
+    PORT_KEY_GESTURE1, PORT_KEY_GESTURE8 = PORT_KEY_GESTURE1 + 7,
     PORT_KEY_COUNT
 };
 

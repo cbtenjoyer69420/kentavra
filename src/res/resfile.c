@@ -12,6 +12,9 @@
  * Nothing in the game sets the hook, so it is inactive.
  */
 #include "res.h"
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 #include "resbuild.h"
 #include "support.h"
 
@@ -95,6 +98,13 @@ int ResOpenResFile(char *fname, ResOpenMode mode, bool auxinfo)
         } else {
             lseek(fd, fileHead.dirOffset, SEEK_SET);
             read(fd, &dirHead, sizeof(ResDirHeader));
+#ifndef TN_WATCOM_ABI
+            if (mod_voice_bank && dirHead.numEntries != 265) {
+                close(fd);
+                prf->fd = -1;
+                return -3;
+            }
+#endif
             ResReadDirEntries(filenum, &dirHead, cd_spoof ? RDF_CDSPOOF : 0);
         }
         break;
@@ -170,6 +180,10 @@ void ResReadDirEntries(int filenum, ResDirHeader *pDirHead, uchar add_flags)
             read(fd, dirEntries, sizeof(ResDirEntry) * NUM_DIRENTRY_BLOCK);
             pDirEntry = &dirEntries[0];
         }
+#ifndef TN_WATCOM_ABI
+        if (mod_voice_bank)
+            pDirEntry->id = (Id)(3050 + 275*(mod_voice_bank-1) + entry);
+#endif
         ResProcDirEntry(pDirEntry, filenum, dataOffset, add_flags);
         dataOffset = RES_OFFSET_ALIGN(dataOffset + pDirEntry->csize);
         pDirEntry++;

@@ -22,8 +22,16 @@ rows = []
 for i, path in enumerate(pics):
     name = os.path.splitext(os.path.basename(path))[0]
     sym = "port_preview_%d" % i
+    # MinGW as reads .incbin paths in its own code page. Avoid embedding
+    # the user's localized Documents path when building inside the tree.
+    source = os.path.abspath(path)
+    if os.name == "nt" and not source.isascii():
+        try:
+            source = os.path.relpath(source)
+        except ValueError:  # source and build on different drives
+            pass
     S.append("\t.globl %s%s\n%s%s:\n\t.incbin \"%s\"\n" %
-             (prefix, sym, prefix, sym, os.path.abspath(path).replace("\\", "/")))
+             (prefix, sym, prefix, sym, source.replace("\\", "/")))
     C.append("extern const unsigned char %s[];\n" % sym)
     rows.append('    { "%s", %s, %d },\n' % (name, sym, os.path.getsize(path)))
 if not prefix:

@@ -1,10 +1,22 @@
 MODS
 ====
 
+Kentavra Mod Studio
+-------------------
+
+Run Build-Mod-Studio.cmd next to tnfree.exe to build ModStudio.exe.
+Read Docs\MOD-STUDIO.md for the editing guide. The editor exports to
+Mods\Name\Resources and Mods\Name\PBA. Activate a resource folder in
+Mod Studio or use tnfree.exe --mod Name. Use --mod off to bypass resource
+overrides for one run. Select custom suits in Mission Outfitting.
+
+Zip packs
+---------
+
 Mods can change the cockpit, goggles, first-person arms, explosions,
 effects and scenery.
 
-Each mod is one zip file, straight in this folder, as it is (no
+Each pack is one zip file, straight in this folder, as it is (no
 unzipping). One optional example is the Freefall Mod Pack.
 
   Mods\Freefall.zip

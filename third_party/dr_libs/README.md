@@ -5,3 +5,7 @@ The MP3 decoder by David Reid, from https://github.com/mackron/dr_libs
 end of the file).
 
 Used by `port/audio/musicpack.c` for music packs (MP3 files).
+
+# dr_flac 0.13.5
+
+David Reid’s [dr_flac.h](https://github.com/mackron/dr_libs/blob/master/dr_flac.h), unchanged. Public domain or MIT-0. See the license at the end of the header. Used for native FLAC tracks in the music mixer.

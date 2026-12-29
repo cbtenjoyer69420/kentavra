@@ -96,8 +96,14 @@ static int ordn_hit_type(uchar t)
     return t == 0xA || t == 0x1E || t == 0x21 || t == 0xD || t == 0xE || t == 0x20;
 }
 
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 void ordnance_2908D0(ulong ms)
 {
+#ifndef TN_WATCOM_ABI
+    arsenal_tick(ms);
+#endif
     fix t = (fix)(((long long)(long)ms << 16) / 1000);
     short i = G2C_IDX15(G2C_CLS5(0)->w0);
     ushort flag = (ushort)G2C_CLS5(i)->w0 >> 15;

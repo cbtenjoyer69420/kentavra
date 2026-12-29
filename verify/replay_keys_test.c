@@ -72,10 +72,19 @@ int main(void)
     CHECK(replay_keys_set(video,1,SDL_SCANCODE_F2)==-2);
     CHECK(replay_keys_set(video,1,SDL_SCANCODE_ESCAPE)==-2);
     CHECK(replay_keys_set(pause,1,0)==-1);
+    int gesture=-1;
+    for (int i=0;i<port_keys_count();i++)
+        if (!strcmp(port_keys_label(i),"PBA gesture 8")) gesture=i;
+    CHECK(gesture>=0 && !port_keys_get(gesture,0));
+    CHECK(port_keys_set(gesture,0,SDL_SCANCODE_J)==-1);
+    CHECK(port_keys_translate(SDL_SCANCODE_J)==PORT_KEY_GESTURE8);
     port_keys_save(settings);
+    port_keys_reset();
+    CHECK(port_keys_translate(SDL_SCANCODE_J)==SDL_SCANCODE_J);
     replay_keys_reset();
     CHECK(replay_keys_translate(SDL_SCANCODE_SPACE)==SDL_SCANCODE_SPACE);
     port_keys_load(read_key);
+    CHECK(port_keys_translate(SDL_SCANCODE_J)==PORT_KEY_GESTURE8);
     CHECK(replay_keys_translate(SDL_SCANCODE_SPACE)==SDL_SCANCODE_V);
     CHECK(replay_keys_translate(SDL_SCANCODE_P)==0);
     CHECK(replay_keys_translate(SDL_SCANCODE_PAUSE)==SDL_SCANCODE_SPACE);

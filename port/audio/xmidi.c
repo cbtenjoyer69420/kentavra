@@ -43,6 +43,8 @@ typedef struct {
     long tempo_us, beat_us, beat_frac, beat, measure, numer, denom;
     void *prefix, *trigger, *beat_fn, *eos;
     long user[8];
+    ModMidi *midi;
+    int choice;
     MpTrack *pack;                      /* music pack file playing instead of the MIDI */
     int entry, num;                     /* music table entry and sequence (0: not named) */
     unsigned long elapsed;              /* 1/120 s ticks since it started (for a pack switch) */
@@ -111,16 +113,78 @@ static void out(int status, int d1, int d2)
 
 /* a sequence with a music pack file plays no notes (controllers and programs still go out, so
  * the MIDI carries on correctly when the pack is switched off mid-piece) */
-#define sout(s, a, b, c) do { if (!(s)->pack || ((a) & 0xF0) != 0x90) out(a, b, c); } while (0)
+#define sout(s, a, b, c) do { if (!(s)->midi && (!(s)->pack || ((a) & 0xF0) != 0x90)) out(a, b, c); } while (0)
 
 static int scaled_volume(Seq *s, int v)
 {
     return (int)(v * s->vol / 127 * xmi_master / 127);
 }
 
+/* The game still consumes the original trigger and beat stream. Only
+ * the selected SMF supplies channel messages while this cue is active. */
+static void midi_quiet(ModMidi *m, int clear)
+{
+    for (int ch = 0; ch < 16; ch++) if (m->channels & (1u << ch)) {
+        send(0xb0 | ch,64,0);
+        for (int n = 0; n < 128; n++)
+            if (m->held[ch][n]) send(0x80 | ch,n,0);
+    }
+    if (clear) {
+        memset(m->held,0,sizeof m->held);
+        memset(m->volume,100,sizeof m->volume);
+        m->channels = 0;
+    }
+}
+
+static void midi_resume(ModMidi *m)
+{
+    for (int ch = 0; ch < 16; ch++) if (m->channels & (1u << ch))
+        for (int n = 0; n < 128; n++)
+            if (m->held[ch][n]) send(0x90 | ch,n,m->held[ch][n]);
+}
+
+static void midi_step(Seq *s)
+{
+    ModMidi *m = s->midi;
+    if (m->tick > m->length) return;
+    while (m->cursor < m->count && m->events[m->cursor].tick <= m->tick) {
+        MidiEvent e = m->events[m->cursor++];
+        int ch = e.status & 15, cmd = e.status & 240;
+        if (!(m->channels & (1u << ch))) {
+            m->channels |= 1u << ch;
+            out(0xb0 | ch,121,0);
+            out(0xb0 | ch,0,0);
+            out(0xb0 | ch,32,0);
+            out(0xc0 | ch,0,0);
+            out(0xe0 | ch,0,64);
+            out(0xb0 | ch,7,scaled_volume(s,m->volume[ch]));
+        }
+        if (cmd == 0x90 || cmd == 0x80) {
+            m->held[ch][e.a] = cmd == 0x90 ? e.b : 0;
+            if (!e.b) e.status = 0x80 | ch;
+        } else if (cmd == 0xb0) {
+            if (e.a == 7) {
+                m->volume[ch] = e.b;
+                e.b = scaled_volume(s,e.b);
+            }
+            if (e.a == 120 || e.a == 123) memset(m->held[ch],0,128);
+        }
+        out(e.status,e.a,e.b);
+    }
+    if (m->tick++ == m->length) {
+        midi_quiet(m,1);
+        if (m->loop) m->tick = m->cursor = 0;
+    }
+}
+
 static void send_volumes(Seq *s)
 {
     int ch;
+    if (s->midi) {
+        for (ch = 0; ch < 16; ch++)
+            if (s->midi->channels & (1u << ch)) out(0xb0|ch,7,scaled_volume(s,s->midi->volume[ch]));
+        return;
+    }
     for (ch = 0; ch < 16; ch++)
         if (s->chans & (1 << ch))
             sout(s, 0xB0 | ch, 7, scaled_volume(s, s->cc7[ch]));
@@ -129,6 +193,7 @@ static void send_volumes(Seq *s)
 static void flush_notes(Seq *s)
 {
     int i, ch;
+    if (s->midi) midi_quiet(s->midi,1);
     for (i = 0; i < s->nnotes; i++)
         sout(s, 0x80 | s->notes[i].ch, s->notes[i].note, 0);
     s->nnotes = 0;
@@ -246,7 +311,7 @@ static void controller(Seq *s, int ch, int cc, int v)
     case 110: case 111: case 113: case 120:
         return;
     case 112: case 114:                 /* Miles's FM timbre controls: kept for a switch to FM */
-        remember(0xB0 | ch, cc, v);
+        if (!s->midi) remember(0xB0 | ch, cc, v);
         if (xmi_output == MUSIC_FM)
             sout(s, 0xB0 | ch, cc, v);
         return;
@@ -383,6 +448,7 @@ void xmi_tick(void)
         if (!s->used || s->status != SEQ_PLAYING)
             continue;
         s->elapsed++;
+        if (s->midi) midi_step(s);
         if (s->vol_ticks) {
             long v = s->vol_from + (s->vol_to - s->vol_from) * ++s->vol_t / s->vol_ticks;
             if (s->vol_t >= s->vol_ticks)
@@ -485,7 +551,9 @@ void xmi_restore(void)
             send(0xE0 | ch, chst[ch].bend & 127, chst[ch].bend >> 7);
     }
     for (i = 0; i < MAX_SEQS; i++)
-        if (seqs[i].used && seqs[i].status == SEQ_PLAYING && !seqs[i].pack)
+        if (seqs[i].used && seqs[i].status == SEQ_PLAYING && seqs[i].midi) midi_resume(seqs[i].midi);
+    for (i = 0; i < MAX_SEQS; i++)
+        if (seqs[i].used && seqs[i].status == SEQ_PLAYING && !seqs[i].pack && !seqs[i].midi)
             for (k = 0; k < seqs[i].nnotes; k++)
                 send(0x90 | seqs[i].notes[k].ch, seqs[i].notes[k].note, seqs[i].notes[k].vel);
 }
@@ -514,6 +582,7 @@ void port_music_pause(int on)
             Seq *s = &seqs[i];
             if (!s->used || s->status != SEQ_PLAYING || s->pack)
                 continue;
+            if (s->midi) { midi_quiet(s->midi,0); continue; }
             for (k = 0; k < s->nnotes; k++)
                 send(0x80 | s->notes[k].ch, s->notes[k].note, 0);
             for (k = 0; k < 16; k++)
@@ -557,6 +626,9 @@ void AIL_release_sequence_handle(void *S)
         s->status = SEQ_FREE;
         pack = s->pack;
         s->pack = NULL;
+        mod_midi_free(s->midi);
+        s->midi = NULL;
+        s->choice = -1;
     }
     UNLOCK;
     mp_free(pack);
@@ -576,6 +648,9 @@ long AIL_init_sequence(void *S, void *start, long num)
         s->status = SEQ_DONE;
         old_pack = s->pack;             /* port_music_attach gives the new piece its file */
         s->pack = NULL;
+        mod_midi_free(s->midi);
+        s->midi = NULL;
+        s->choice = -1;
         s->entry = s->num = 0;
         if (start && find_sequence(start, (int)num, &evnt, &rbrn)) {
             s->evnt = evnt;
@@ -618,6 +693,7 @@ void AIL_start_sequence(void *S)
         s->beat_frac = s->beat = s->measure = 0;
         s->tempo_acc = 0;
         s->elapsed = 0;
+        if (s->midi) s->midi->cursor = s->midi->tick = 0;
         s->status = SEQ_PLAYING;
         if (s->pack)
             mp_rewind(s->pack);
@@ -632,7 +708,8 @@ void AIL_stop_sequence(void *S)
     Seq *s;
     LOCK;
     if ((s = seq_of(S)) != NULL && s->status == SEQ_PLAYING) {
-        flush_notes(s);
+        if (s->midi) midi_quiet(s->midi,0);
+        else flush_notes(s);
         s->status = SEQ_STOPPED;
     }
     UNLOCK;
@@ -644,6 +721,7 @@ void AIL_resume_sequence(void *S)
     LOCK;
     if ((s = seq_of(S)) != NULL && s->status == SEQ_STOPPED) {
         send_volumes(s);
+        if (s->midi) midi_resume(s->midi);
         s->status = SEQ_PLAYING;
     }
     UNLOCK;
@@ -788,7 +866,7 @@ void port_music_attach(void *S, int entry, int num)
         return;
     s->entry = entry;
     s->num = num;
-    t = mp_open(entry, num, loops_forever(s->evnt));
+    t = mp_open(entry, num, loops_forever(s->evnt), &s->midi, &s->choice);
     if (!t)
         return;
     {
@@ -809,11 +887,11 @@ void port_music_pack_changed(void)
         Seq *s = &seqs[i];
         MpTrack *t = NULL, *old;
         int playing;
-        if (!s->used || !s->evnt || !s->entry)
+        if (!s->used || !s->evnt || !s->entry || s->midi)
             continue;
         playing = s->status == SEQ_PLAYING || s->status == SEQ_STOPPED;
         if (s->status == SEQ_DONE || playing)
-            t = mp_open(s->entry, s->num, loops_forever(s->evnt));
+            t = mp_open(s->entry, s->num, loops_forever(s->evnt), NULL, &s->choice);
         if (t && playing)
             mp_seek_ms(t, s->elapsed * 1000 / XMI_RATE);
         {

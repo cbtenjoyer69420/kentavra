@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* uiwidget.c -- Terra Nova module M096 (source name unknown): the shell's UI widget library.
  * Script natives for the shell script (caption / text boxes, buttons as screen rectangles,
  * palette, graphics mode, mouse), button drawing helpers for the shell screens, and the frame
@@ -410,6 +413,10 @@ static void ff_button(FfButton *t, LGPoint p, int label, int top, int lift_in, i
     gr_set_canvas(&tnui_back_canvas);
     f = ResGet((Id)0x167);              /* the shell widgets' font (uiwidget_2B6098) */
     grd_canvas->gc.font = f;
+    char caption[32];
+    memcpy(caption,t->s,sizeof caption);
+    int length = (int)strlen(caption);
+    while (length && gr_font_string_width(f,caption) > 120) caption[--length] = 0;
     for (;;) {
         int ink_top = -1;
         for (y = 0; y < FFB_H; y++)
@@ -417,7 +424,7 @@ static void ff_button(FfButton *t, LGPoint p, int label, int top, int lift_in, i
         for (y = 7; y < 18; y++)        /* Exit's label off: the inside is black */
             memset(b->bits + (t->y0 + y) * b->row + t->x0 + 12, black, 120);
         grd_canvas->gc.fcolor = hover ? (uchar)port_nearest_colour(63, 63, 63) : (uchar)label;
-        font_string(f, (char *)t->s, (short)(t->x0 + (FFB_W - gr_font_string_width(f, (char *)t->s)) / 2),
+        font_string(f, caption, (short)(t->x0 + (FFB_W - gr_font_string_width(f, caption)) / 2),
                     (short)(t->y0 + top - (lift > -100 ? lift : 0)));
         if (lift > -100)
             break;
@@ -472,7 +479,12 @@ static void ff_menu_button(LGPoint p)
     if (label < 0 || top < 0)
         return;                         /* Exit not drawn yet */
     for (i = 0; i < (int)(sizeof ff_buttons / sizeof *ff_buttons); i++)
+    {
+        ff_buttons[i].x0 = mod_buttons[i].x;
+        ff_buttons[i].y0 = mod_buttons[i].y;
+        ff_buttons[i].s = mod_buttons[i].label;
         ff_button(&ff_buttons[i], p, label, top, lift, &lift, black);
+    }
 }
 
 /* Freefall: our credit line on the main menu in place of the game's copyright line, in its font

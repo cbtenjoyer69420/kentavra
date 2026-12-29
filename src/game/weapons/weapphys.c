@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* weapphys.c -- Terra Nova module M117, r:\prj\tn\v109\tn\src\tn\weapphys.c (0x2D8650-0x2DA0C2):
  * aiming and launching projectiles.  Decompiled from __FF.EXE v1.09; names ours except the
  * weapphys_xxxxxx map names kept for the functions other modules call.
@@ -281,6 +284,9 @@ void aim_skill(short ent, fix *v)
     if (found) {
         long k = voice_soldier[(uchar)game_391E50[found].voice];
         skill = soldier_skill[k * 0x1EE];
+#ifndef TN_WATCOM_ABI
+        if (i > 0 && i < 4 && chosen_pilot[i]) skill = chosen_pilot[i]->values[5];
+#endif
     } else {
         GameEntity *e = &ENT(ent);
         switch (e->cls) {

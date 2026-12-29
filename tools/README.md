@@ -2,6 +2,7 @@
 
 | Script | What it does |
 |---|---|
+| [modstudio/Build.cmd](modstudio/Build.cmd) | Builds the Windows [RES, pilot, music and PBA editors](../docs/modding/MOD-STUDIO.md) |
 | `gen_port.py` | Generates the port's data layout and function map from `symbols/` (run by CMake) |
 | `embed.py`, `embed_previews.py` | Build fonts, the logo and the options screen's preview pictures into `tnfree` (run by CMake) |
 | `package.sh` | Puts the release folder together |

@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* main.c -- entry point of the standalone build (Terra Nova: Freefall).
  *
  * usage: tnfree [--game DIR] [--cd DIR] [--user DIR] [--music M] [--fps N] [--mouselook] [--mission N]
@@ -37,7 +40,8 @@
  *               starts and saved in tnfree.ini (options.c)
  *   --bench     the benchmark: a fixed walk through mission 3 with the settings in tnfree.ini,
  *               timed; the results are added to tnfree-bench.txt next to tnfree.ini (bench.c)
- *   --check     only load the original data from __FF.EXE, check it and exit
+ *   --mod NAME  read archive overrides in Mods/NAME/Resources (off disables)
+ *   --check     load the original data from __FF.EXE, check it and exit
  *   --smooth-test [--gpu N] [--out DIR] [MOVIE ...]
  *               smooths movies with RIFE into AVI files to look at, then exits (smoothtest.c)
  * Other arguments go to the game (e.g. -d, +8M, as for the DOS version).
@@ -51,6 +55,7 @@
 #include "port.h"
 #include "screen.h"
 #include "sharp3d.h"
+#include "pba.h"
 #include "version.h"
 #include "videosmooth.h"
 #include <sys/stat.h>
@@ -273,6 +278,7 @@ int main(int argc, char **argv)
     int check = 0, smooth_test = 0, i, gargc = 1, have_game = 0, mouselook_arg = 0, fps_arg = 0, ini_old = 0;
     int first_start = 0, aim_legacy = 0, hl_legacy = 0;
     const char *preset = NULL;
+    const char *resource_mod = NULL;
     static char *gargv[32];
 
     port_log("Terra Nova: Freefall %s (commit %s)\n", FREEFALL_VERSION_FULL, FREEFALL_COMMIT);
@@ -288,7 +294,10 @@ int main(int argc, char **argv)
             snprintf(port_cd_dir, sizeof port_cd_dir, "%s", argv[++i]);
         else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc)
             snprintf(user, sizeof user, "%s", argv[++i]);
-        else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc) {
+        else if (strcmp(argv[i], "--mod") == 0) {
+            if (++i >= argc) return 1;
+            resource_mod = argv[i];
+        } else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc) {
             snprintf(music, sizeof music, "%s", argv[++i]);
             if (!music_mode_ok(music)) {
                 port_log("--music takes opl3, opl2, gm, soundfont, off or auto\n");
@@ -537,6 +546,24 @@ int main(int argc, char **argv)
     if (code_overlap())
         port_log("Note: the system loaded tnfree low, over the original program's addresses (%d of "
                  "our routines there, the first at %p).\n", code_overlap(), (void *)port_funcs[0].fn);
+    if (SDL_getenv("FREEFALL_VIEWER") && SDL_getenv("FREEFALL_VIEWER_MODS"))
+        SDL_strlcpy(port_mods_dir,SDL_getenv("FREEFALL_VIEWER_MODS"),sizeof port_mods_dir);
+    if (!port_resource_mod(port_mods_dir,resource_mod) && resource_mod) return 1;
+    if (!mod_additions_load() && check) return 2;
+    if (check && resource_mod && port_resource_dir[0]) {
+        char dir[1200], path[1240];
+        port_pack_dir("PBA",resource_mod,dir,sizeof dir);
+        if (port_mod_type(dir) == 2) {
+            if (!port_pba_read(resource_mod,&port_pba_active.member[0])) return 2;
+            port_fx_update();
+            snprintf(path,sizeof path,"%s/pose.krg",dir);
+            if (!port_pba_clips_valid() || (port_mod_type(path) == 1 && !port_pba_rig(0))) return 2;
+            port_log("PBA: checked %s\n",resource_mod);
+        } else if (port_mod_type(port_resource_dir) != 2) {
+            port_log("Missing Resources or PBA folder in %s\n",resource_mod);
+            return 2;
+        }
+    }
     if (check)
         return 0;
     port_low_memory_init();
@@ -544,8 +571,6 @@ int main(int argc, char **argv)
     if (SDL_getenv("FREEFALL_VIEWER")) {
         port_fullscreen = 0;
         port_smooth_videos = 0;
-        const char *mods = SDL_getenv("FREEFALL_VIEWER_MODS");
-        if (mods) SDL_strlcpy(port_mods_dir,mods,sizeof port_mods_dir);
     }
     port_static_init();
     port_files_init(user, cd_copy);

@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* termscr.c -- M097 part 1 (0x2B6A90-0x2BCA80): the shell's respterm.res screens.
  *
  * The shell (between missions) shows screens numbered 0..28 (shell_screen); shell_2B6EB4
@@ -194,6 +197,7 @@ long shell_2B6C74(void)
 #ifndef TN_WATCOM_ABI
     /* Each new outfitting session starts from the mission roster. */
     port_pba_next = (PbaLoadout){0};
+    mod_additions_reset();
 #endif
     shell_count = game_359708 == 0x1D ? 1 : game_391F6E;
     v = game_391F6E != 1;
@@ -792,19 +796,45 @@ static char *suit_label(const PbaSpec *p)
     return name;
 }
 
+static char *equipped_label(int member, int slot, int type)
+{
+    ExtraWeapon *w = chosen_weapon[member][slot];
+    if (w && w->type == type) {
+        static char label[32];
+        g1c_strcpy(label,w->name);
+        int n = (int)strlen(label);
+        while (n && gr_font_string_width(uiw_font,label)>106) label[--n] = 0;
+        return label;
+    }
+    return RefGet(0x16E0000 + type);
+}
+#else
+#define equipped_label(m,s,t) RefGet(0x16E0000 + (t))
+#endif
+
+#ifndef TN_WATCOM_ABI
+static int extra_rows, extra_is_weapon;
+static char extra_labels[ADD_LIMIT+2][64];
+
 char *port_pba_popup_label(int i)
 {
+    if (i >= 0 && i < extra_rows) return extra_labels[i];
     return i >= 0 && i < suit_rows && suit_menu[i].name[0] ? suit_label(&suit_menu[i]) : NULL;
 }
 
-static void kit_cells(const PbaSpec *p, long x, long button)
+static void kit_cells(const PbaSpec *p, long x, long button, int member)
 {
     static const short row[] = {0xD3, 0xE1, 0xFB, 0x109};
     cell(button, button >= 0 ? 0xBF : 0x8F, x, 0xBB, shell_size[0], suit_label(p));
     for (int j = 0; j < 4; j++) {
         unsigned w = p->weapon[j];
         int both = w && ((uchar *)ord_table)[w * 0x24 + 1];
-        cell(-1, 0x8F, x, row[j], shell_size[both], w ? RefGet(0x16E0000 + w) : "-");
+        /* Preview rows belong to suit_menu, not the live squad. */
+        int live = (unsigned)member < PBA_MEMBERS;
+        ExtraWeapon *custom = live ? chosen_weapon[member][j] : NULL;
+        int allow = live && button>=0 && w && !both && extra_weapon_count;
+        cell(allow ? 19+4*j+member : -1,allow ? 0xBF : 0x8F,x,row[j],shell_size[both],
+             custom ? equipped_label(member,j,custom->type) : w ? RefGet(0x16E0000 + w) : "-");
         if (both) j++;
     }
     cell(-1, 0x8F, x, 0x121, shell_size[0], RefGet(0x16E0030 + p->equipment));
@@ -831,6 +861,10 @@ static int choose_kit(LGRect *r, PbaSpec *selected, int initial)
     int choice = shell_2C2438(r, 0x5AB0110, rows, current, 0, items);
     suit_rows = 0;
     if (choice < 0 || choice >= rows) return -1;
+    if (strcmp(selected->name,suit_menu[choice].name)) {
+        int m = (int)(selected-port_pba_next.member);
+        memset(chosen_weapon[m],0,sizeof chosen_weapon[m]);
+    }
     *selected = suit_menu[choice];
     return choice < stock ? items[choice] : -1;
 }
@@ -860,15 +894,15 @@ void shell_2B8F60(void)
         cell(-1, 0x8F, x, 0xA4, shell_size[0], RefGet(0x16C0000 + (schar)b[6]));
 #ifndef TN_WATCOM_ABI
         if (i < PBA_MEMBERS && port_pba_next.member[i].name[0]) {
-            kit_cells(&port_pba_next.member[i], x, -1);
+            kit_cells(&port_pba_next.member[i], x, -1, i);
             x += 0x79;
             continue;
         }
 #endif
         cell(-1, 0x8F, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
-        cell(-1, 0x8F, x, 0xD3, shell_size[0], RefGet(0x16E0000 + (schar)b[9]));
-        cell(-1, 0x8F, x, 0xE2, shell_size[0], RefGet(0x16E0000 + (schar)b[0xA]));
-        cell(-1, 0x8F, x, 0xFB, shell_size[1], RefGet(0x16E0000 + (schar)b[0xB]));
+        cell(-1, 0x8F, x, 0xD3, shell_size[0], equipped_label(i,0,(schar)b[9]));
+        cell(-1, 0x8F, x, 0xE2, shell_size[0], equipped_label(i,1,(schar)b[0xA]));
+        cell(-1, 0x8F, x, 0xFB, shell_size[1], equipped_label(i,2,(schar)b[0xB]));
         cell(-1, 0x8F, x, 0x121, shell_size[0], "NONE");
         x += 0x79;
     }
@@ -973,6 +1007,65 @@ static uchar find_a(uchar v)
     return 0;
 }
 
+#ifndef TN_WATCOM_ABI
+/* Use a second popup so native indices, eligibility masks and story
+ * restrictions remain untouched. A cancelled popup returns row zero. */
+static int choose_extra(LGRect *r, int member, int slot, ulong blocked)
+{
+    int weapons = slot >= 0;
+    int count = weapons ? extra_weapon_count : extra_pilot_count;
+    if (!count) return 1;
+    int kit = weapons && port_pba_next.member[member].name[0];
+    schar items[ADD_LIMIT+2] = {0};
+    ulong mask = 0;
+    extra_rows = count+2;
+    extra_is_weapon = weapons;
+    g1c_strcpy(extra_labels[0],"Keep current");
+    g1c_strcpy(extra_labels[1],kit ? "Suit default" : weapons ? "Stock weapons" : "Campaign pilots");
+    for (int i = 0; i < count; i++) {
+        char *label = extra_labels[i+2];
+        g1c_strcpy(label,weapons ? extra_weapons[i].name : extra_pilots[i].names[0]);
+        int n = (int)strlen(label);
+        while (n && gr_font_string_width(uiw_font,label)>106) label[--n] = 0;
+        if (weapons) {
+            if (extra_weapons[i].round) continue;
+            if (kit) { mask |= 1u << (i+2); continue; }
+            int t = extra_weapons[i].type, idx = find_a(t);
+            if (camp_sel_a[idx] != t || (blocked & (1u << idx)) ||
+                ((slot & 1) && ord_b1(t))) mask |= 1u << (i+2);
+        } else {
+            for (int j = 1; j < 4; j++)
+                if (j != member && chosen_pilot[j] == &extra_pilots[i]) mask |= 1u << (i+2);
+        }
+    }
+    LGRect box = *r;
+    box.lr.y = box.ul.y + 14;
+    int k = shell_2C2438(&box,0x5AB0110,extra_rows,0,mask,items);
+    extra_rows = 0;
+    if (k <= 0 || k >= count+2 || (mask & (1u<<k))) return 0;
+    if (weapons) {
+        ExtraWeapon *w = k == 1 ? NULL : &extra_weapons[k-2];
+        chosen_weapon[member][slot] = w;
+        if (kit) return 0;
+        if (w) {
+            uchar *b = (uchar *)&game_391E50[member];
+            b[9+slot] = w->type;
+            if (!(slot & 1)) {
+                if (ord_b1(w->type)) {
+                    b[10+slot] = 0;
+                    chosen_weapon[member][slot+1] = NULL;
+                } else if (!b[10+slot]) b[10+slot] = w->type;
+            }
+        }
+    } else {
+        chosen_pilot[member] = k == 1 ? NULL : &extra_pilots[k-2];
+        if (chosen_pilot[member]) chosen_pilot[member]->voice = (uchar)game_391E50[member].voice;
+    }
+    return k;
+}
+
+#endif
+
 uchar shell_2B97C0(TnEvent *ev)
 {
     LGRect r;
@@ -1040,6 +1133,9 @@ uchar shell_2B97C0(TnEvent *ev)
         if (squad_390320[m])
             return 1;
         click(0x791);
+#ifndef TN_WATCOM_ABI
+        if (m && choose_extra(&r,m,-1,0) != 1) break;
+#endif
         s = shell_soldiers[(schar)shell_2C29F8(&r, 0xC, shell_43D476[(schar)s])];
         m = (schar)shell_35CF20;
         b = (uchar *)&game_391E50[m];
@@ -1112,6 +1208,9 @@ uchar shell_2B97C0(TnEvent *ev)
         shell_2B960C(b[8], &mask);
         j = find_a(b[9]);
         click(0x791);
+#ifndef TN_WATCOM_ABI
+        if (choose_extra(&r,shell_35CF20,shell_35CF21-2,mask) != 1) break;
+#endif
         c = camp_sel_a[(schar)shell_2C2438(&r, 0x16E0000, (uchar)camp_done[0], j, mask, camp_sel_a)];
         b = (uchar *)&game_391E50[(schar)shell_35CF20];
         b[9] = c;
@@ -1128,6 +1227,9 @@ uchar shell_2B97C0(TnEvent *ev)
         shell_2B960C(game_391E50[(schar)shell_35CF20].g_08[0], &mask);
         j = find_a(game_391E50[(schar)shell_35CF20].g_08[2]);
         click(0x791);
+#ifndef TN_WATCOM_ABI
+        if (choose_extra(&r,shell_35CF20,shell_35CF21-2,mask) != 1) break;
+#endif
         c = camp_sel_a[(schar)shell_2C2438(&r, 0x16E0000, (uchar)camp_done[0], j, mask, camp_sel_a)];
         b = (uchar *)&game_391E50[(schar)shell_35CF20];
         if (ord_b1((schar)c))
@@ -1145,6 +1247,9 @@ uchar shell_2B97C0(TnEvent *ev)
         shell_2B960C(b[8], &mask);
         j = find_a(game_391E50[(schar)shell_35CF20].g_08[3]);
         click(0x791);
+#ifndef TN_WATCOM_ABI
+        if (choose_extra(&r,shell_35CF20,shell_35CF21-2,mask) != 1) break;
+#endif
         c = camp_sel_a[(schar)shell_2C2438(&r, 0x16E0000, (uchar)camp_done[0], j, mask, camp_sel_a)];
         b = (uchar *)&game_391E50[(schar)shell_35CF20];
         b[0xB] = c;
@@ -1161,6 +1266,9 @@ uchar shell_2B97C0(TnEvent *ev)
         shell_2B960C(game_391E50[(schar)shell_35CF20].g_08[0], &mask);
         j = find_a(game_391E50[(schar)shell_35CF20].g_08[4]);
         click(0x791);
+#ifndef TN_WATCOM_ABI
+        if (choose_extra(&r,shell_35CF20,shell_35CF21-2,mask) != 1) break;
+#endif
         c = camp_sel_a[(schar)shell_2C2438(&r, 0x16E0000, (uchar)camp_done[0], j, mask, camp_sel_a)];
         b = (uchar *)&game_391E50[(schar)shell_35CF20];
         if (ord_b1((schar)c))
@@ -1223,6 +1331,25 @@ void shell_2BA5B8(long idx)
     WATCOM_CALL(grd_canvas_table[DRAW_BOX], 0x19, 0x4B, 0x96, 0x136);
     WATCOM_CALL(grd_canvas_table[DRAW_BOX], 0x1E, 0x50, 0x91, 0x9B);
 #ifndef TN_WATCOM_ABI
+    if (extra_rows) {
+        if (i >= extra_rows) return;
+        font_string(uiw_font, extra_labels[i], 0x22, 0x52);
+        if (i >= 2) {
+            if (extra_is_weapon) {
+                ExtraWeapon *w = &extra_weapons[i-2];
+                if (w->round)
+                    lg_sprintf(buf,"%s %u x%u",w->round->effect==1 ? "Heal" : w->round->effect==2 ? "Repair" : "Dmg",w->round->power,w->count);
+                else lg_sprintf(buf,"Damage %u",w->damage);
+                font_string(uiw_font,buf,0x22,0x66);
+                lg_sprintf(buf,"Range %u m",w->round ? w->meters : w->range*6);
+            } else {
+                ExtraPilot *p = &extra_pilots[i-2];
+                lg_sprintf(buf,"Skill %u / 10",p->values[5]);
+            }
+            font_string(uiw_font,buf,0x22,0x78);
+        }
+        return;
+    }
     if (shell_35CF21 == 1 && i < suit_rows && suit_menu[i].name[0]) {
         PbaSpec *p = &suit_menu[i];
         if (p->rig & (PBA_REAR_LEGS | PBA_LOWER_ARMS)) {
@@ -1238,7 +1365,7 @@ void shell_2BA5B8(long idx)
         lg_sprintf(buf, "Energy  %u%%", p->energy);
         font_string(uiw_font, buf, 0x22, 0x87);
         cell(-1, 0x8F, 0x1E, 0xA4, shell_size[0], RefGet(0x16C0000 + game_391E50[shell_35CF20].voice));
-        kit_cells(p, 0x1E, -1);
+        kit_cells(p, 0x1E, -1, -1);
         return;
     }
 #endif
@@ -1404,24 +1531,24 @@ void shell_2BB45C(void)
              RefGet(0x16C0000 + (schar)b[6]));
 #ifndef TN_WATCOM_ABI
         if (i < PBA_MEMBERS && port_pba_next.member[i].name[0]) {
-            kit_cells(&port_pba_next.member[i], x, 15 + i);
+            kit_cells(&port_pba_next.member[i], x, 15 + i, i);
             continue;
         }
 #endif
         cell(i + 0xF, 0xBF, x, 0xBB, shell_size[0], RefGet(0x5AB0110 + b[8]));
         if (ord_b1((schar)b[9]))
-            cell(i + 0x13, 0xBF, x, 0xD3, shell_size[1], RefGet(0x16E0000 + (schar)b[9]));
+            cell(i + 0x13, 0xBF, x, 0xD3, shell_size[1], equipped_label(i,0,(schar)b[9]));
         else {
-            cell(i + 0x13, 0xBF, x, 0xD3, shell_size[0], RefGet(0x16E0000 + (schar)b[9]));
+            cell(i + 0x13, 0xBF, x, 0xD3, shell_size[0], equipped_label(i,0,(schar)b[9]));
             if (b[8])
-                cell(i + 0x17, 0xBF, x, 0xE1, shell_size[0], RefGet(0x16E0000 + (schar)b[0xA]));
+                cell(i + 0x17, 0xBF, x, 0xE1, shell_size[0], equipped_label(i,1,(schar)b[0xA]));
         }
         if (ord_b1((schar)b[0xB]))
-            cell(i + 0x1B, 0xBF, x, 0xFB, shell_size[1], RefGet(0x16E0000 + (schar)b[0xB]));
+            cell(i + 0x1B, 0xBF, x, 0xFB, shell_size[1], equipped_label(i,2,(schar)b[0xB]));
         else {
-            cell(i + 0x1B, 0xBF, x, 0xFB, shell_size[0], RefGet(0x16E0000 + (schar)b[0xB]));
+            cell(i + 0x1B, 0xBF, x, 0xFB, shell_size[0], equipped_label(i,2,(schar)b[0xB]));
             if (b[8])
-                cell(i + 0x1F, 0xBF, x, 0x109, shell_size[0], RefGet(0x16E0000 + (schar)b[0xC]));
+                cell(i + 0x1F, 0xBF, x, 0x109, shell_size[0], equipped_label(i,3,(schar)b[0xC]));
         }
         lt = (schar)b[0xD] < 2;
         if ((game_359708 == 0x24 && i == 0) || game_359708 == 0x2F)

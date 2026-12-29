@@ -27,6 +27,9 @@
  *  - weapons_29079C uses the slot of any entity class as a PBA index.
  */
 #include "g2_b.h"
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 #include "g3_c.h"      /* pbasim_28A878, damage_27D540, instsim_288554 (owner g3c) */
 #include "g3_a.h"      /* G3a callees (owner g3a) */
 #include "g6_c.h"     /* added at the G5-G8 merge */
@@ -56,6 +59,10 @@ void weapons_28F020(void)
 uchar weapon_ready(uchar *w, void *store)
 {
     uchar *t;
+#ifndef TN_WATCOM_ABI
+    ExtraWeapon *custom = mod_player_weapon(w);
+    if (custom && custom->round) return arsenal_ready(custom,w,store);
+#endif
     if (S16(w, 2) <= 0)
         return 1;
     t = WT(w[0]);

@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 
+#include "mod_midi.h"
+
 #define MIX_RATE 44100                  /* output rate (Hz), stereo 16-bit */
 #define XMI_RATE 120                    /* XMIDI ticks per second (the Miles MIDI service rate) */
 
@@ -37,7 +39,7 @@ void xmi_render_packs(int32_t *mix, int frames);  /* music pack files of the pla
 
 /* ---- music packs (musicpack.c) */
 typedef struct MpTrack MpTrack;
-MpTrack *mp_open(int entry, int num, int loop);  /* NULL: no pack or no file for the entry */
+MpTrack *mp_open(int entry, int num, int loop, ModMidi **midi, int *choice);  /* NULL: no pack or no file for the entry */
 void mp_seek_ms(MpTrack *t, unsigned long ms);
 void mp_free(MpTrack *t);
 void mp_rewind(MpTrack *t);

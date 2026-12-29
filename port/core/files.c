@@ -36,10 +36,37 @@
 #endif
 #include "platform.h"
 #include "port.h"
+#include "pba.h"
 
 char port_game_dir[1024] = ".";
 char port_cd_dir[1024] = "";
 char port_user_dir[1024] = "";
+char port_resource_dir[1200];
+
+/* One loose resource mod, selected before the game opens its first archive.
+ * The same name grammar as PBA folders prevents paths outside Mods. */
+int port_resource_mod(const char *mods, const char *choice)
+{
+    char name[68] = "", path[1100];
+    if (!choice) {
+        snprintf(path, sizeof path, "%s/active.txt", mods);
+        FILE *file = fopen(path, "rb");
+        if (file) {
+            if (fgets(name, sizeof name, file)) name[strcspn(name,"\r\n")] = 0;
+            fclose(file);
+        }
+        choice = name;
+    }
+    port_resource_dir[0] = 0;
+    if (!*choice || !SDL_strcasecmp(choice,"off")) return 1;
+    if (!pba_name_valid(choice)) {
+        port_log("Invalid resource mod name. Use a folder name from Mods.\n");
+        return 0;
+    }
+    snprintf(port_resource_dir,sizeof port_resource_dir,"%s/%s/Resources",mods,choice);
+    port_log("Resource mod: %s\n",port_resource_dir);
+    return 1;
+}
 static char cd_dest[1100];           /* where the files of a CD image are copied to */
 static char cd_cache_dir[1100] = "";       /* files copied from a CD image (cd_image_setup) */
 
@@ -207,6 +234,14 @@ static int map_path(const char *dos, char *out, int size, int use)
     int root;
 
     split_dos(dos, &root, rel, sizeof rel);
+    /* Archive replacements are read-only, including CD-backed resources.
+     * Never redirect campaign saves, configs, movies or executable files. */
+    size_t len = strlen(rel);
+    if (use == FOR_READ && port_resource_dir[0] && len > 4 &&
+        !SDL_strcasecmp(rel + len - 4, ".res") &&
+        (!SDL_strncasecmp(rel,"DATA/",5) || !SDL_strncasecmp(rel,"SPEECH/",7) ||
+         !SDL_strncasecmp(rel,"MAPS/",5)) &&
+        join(port_resource_dir,rel,out,size)) return 1;
     if (root == ROOT_CD) {
         if (use != FOR_READ)
             return 0;

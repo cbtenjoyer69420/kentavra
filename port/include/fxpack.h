@@ -37,7 +37,7 @@ FxAnim *port_obj_set(unsigned short res);   /* the objects pack's frames of res 
                                              * the game's frame k), or NULL */
 /* Directional art for an external sprite PBA. Joint identifies the segment start.
  * The loader owns the source pixels. effects.c prepares the current palette. */
-typedef struct { int suit, angle, member; unsigned tick; } PbaView;
+typedef struct { int suit, angle, member, slot; unsigned tick; } PbaView;
 extern int port_pba_replay_player;
 int port_pba_loaded(void);
 FxPic *port_pba_part(const PbaView *view, int joint, int *mirror);

@@ -39,6 +39,9 @@
  *  - obj_damage reads the armour byte +0x14 through a NULL pointer for class 3 (aircraft).
  */
 #include "g2_b2.h"
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+#endif
 #include "g3_c.h"      /* instsim_288554, damage_27D540 (owner g3c) */
 #include "g3_a.h"      /* G3a callees (owner g3a) */
 #include "g4_a.h"      /* AI callees (owners g4a/g4b/g4c1/g4c2; G4 merge) */
@@ -342,6 +345,10 @@ void objdmg_drain(long ent, long killer, long amount)
     v = (long)U16(sys, 3) - (short)amount;
     if (v < 0)
         v = 0;
+#ifndef TN_WATCOM_ABI
+    if (ENT((short)ent)->cls==1 && v>0 && v < U16(sys,3))
+        port_pba_trigger((short)ent,PBA_HURT,game_time);
+#endif
     U16(sys, 3) = (ushort)v;
     if (U16(sys, 3) != 0)
         return;
@@ -753,6 +760,10 @@ credit:
         long v = (long)U16(sys, 3) - total;
         if (v < 0)
             v = 0;
+#ifndef TN_WATCOM_ABI
+        if (ve->cls==1 && v>0 && (before>after || v<U16(sys,3)))
+            port_pba_trigger(victim,PBA_HURT,game_time);
+#endif
         U16(sys, 3) = (ushort)v;
         if (total != 0 && victim == game_player_entity && game_pba[game_player_slot].f00d == 2)
             hudview_26C5F4(0xC);

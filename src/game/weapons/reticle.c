@@ -20,6 +20,7 @@
 #include "g5_c.h"     /* added at the G5-G8 merge */
 
 #ifndef TN_WATCOM_ABI
+#include "additions.h"
 void port_arms_free_aim(long kind, long type, const void *pview, fix *x, fix *y, fix *z); /* port/video/sharp3d.c */
 #endif
 
@@ -163,6 +164,8 @@ void reticle_target(long e, ulong pt, uchar *cam, void *view)
         }
     }
 #ifndef TN_WATCOM_ABI
+    const ExtraWeapon *w=mod_player_weapon(NULL);
+    if (!e && w && w->round) arsenal_pointer(view,cam,scr[0],scr[1],&tx,&ty,&tz);
     if ((short)e == 0)                  /* P127: a free shot from the arm aims under the pointer */
         port_arms_free_aim(B8(pba, 0x46 + S8(pba, 0xCE) * 15), B8(pba, 0x45 + S8(pba, 0xCE) * 15), view,
                            &tx, &ty, &tz);

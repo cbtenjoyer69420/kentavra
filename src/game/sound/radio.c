@@ -128,6 +128,9 @@ void radio_stop_voice(long v)
     }
 }
 
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 void radio_init(void)
 {
     long i;
@@ -136,8 +139,23 @@ void radio_init(void)
     memset(radio_talking, 0, 4);
     for (i = 0; i < game_391E4C; i++) {
         GameSpeaker *s = &game_391E50[i];
-        if (s->active && s->voice)
+        if (s->active && s->voice) {
+#ifndef TN_WATCOM_ABI
+            /* Each extra pilot owns a complete radio bank. Align its
+             * descriptors to this mission's voice without changing the file.
+             * Reserve pilots still share banks 16/17 by the campaign rules. */
+            ExtraPilot *pilot = i > 0 && i < 4 ? chosen_pilot[i] : NULL;
+            if (pilot && pilot->voice == s->voice && (uchar)s->voice < 16) {
+                char file[] = "kp01.res";
+                file[3] = (char)('0' + pilot->number);
+                mod_voice_bank = s->voice;
+                radio_files[i] = ResOpenResFile(file,0,0);
+                mod_voice_bank = 0;
+                if (radio_files[i] >= 0) continue;
+            }
+#endif
             radio_files[i] = ResOpenResFile(radio_file_names[CLASS(s->voice)], 0, 0);
+        }
     }
     if (game_359708 == 5)
         radio_files[game_391E4C] = ResOpenResFile("resbrk18.res", 0, 0);

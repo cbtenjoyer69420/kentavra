@@ -1,3 +1,7 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#include <string.h>
+#endif
 /* hudmain.c -- Terra Nova module M020 (0x267B50-0x26BB9F; r:\prj\tn\v109\tn\src\tn\hud.c ?):
  * the HUD main module.  Decompiled from __FF.EXE v1.09.
  *
@@ -1598,7 +1602,12 @@ void hud_target_label(short ent, LGRect r)
     if (ent == targ_current) {
         uchar *pb = PBA_PLAYER;
         signed char idx = pb[0xCE];
-        ref = d >= ord_table[pb[0x45 + idx * 15]].range * 6 ? 0x1720011 : 0x1720001;
+        long reach = ord_table[pb[0x45 + idx * 15]].range * 6;
+#ifndef TN_WATCOM_ABI
+        ExtraWeapon *custom = mod_player_weapon(NULL);
+        if (custom) reach = custom->round ? custom->meters : custom->range*6;
+#endif
+        ref = d >= reach ? 0x1720011 : 0x1720001;
     } else
         ref = 0x1720002;
     {

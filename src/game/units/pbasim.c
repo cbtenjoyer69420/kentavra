@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* Terra Nova: r:\prj\tn\v109\tn\src\tn\pbasim.c (module M058) -- the PBA / soldier simulator.
  *
  *   0x289900 (data)  14-byte squad template copied by pbasim_28AD10 (not a function)
@@ -548,6 +551,34 @@ long pbasim_28A79C(long slot, long x, long y, long z, long target, fix *miss)
     return weapon_aim_error(w, PBA_ENT(slot), ox, oy, oz, x, y, z, (short)target, miss);
 }
 
+#ifndef TN_WATCOM_ABI
+int mod_squad_member(int ent)
+{
+    if (ent == game_player_entity) return 0;
+    for (int j=1; j<4 && j<game_391E4C; j++)
+        if (W(SPK(j),2)==ent) return j;
+    return -1;
+}
+
+static ExtraWeapon *equipped(int member, int index, uchar type)
+{
+    if (member<0 || index<0 || index>=4) return NULL;
+    ExtraWeapon *w = chosen_weapon[member][index];
+    return w && w->type==type ? w : NULL;
+}
+
+ExtraWeapon *mod_player_weapon(const unsigned char *record)
+{
+    if (!extra_weapon_count || game_player_slot<0 || game_player_slot>=GAME_MAX_PBA) return NULL;
+    uchar *p = PBA_REC(game_player_slot);
+    for (int i=0; i<4; i++) {
+        uchar *w=p+0x45+15*i;
+        if (record ? record==w : i==p[0xCE]) return equipped(0,i,*w);
+    }
+    return NULL;
+}
+#endif
+
 long pbasim_28A878(long slot, long x, long y, long z, long target, long real, long flag)
 {
     uchar *p = PBA_REC(slot);
@@ -557,7 +588,15 @@ long pbasim_28A878(long slot, long x, long y, long z, long target, long real, lo
 
     if (*w == 0)
         return ((ulong)(p + 0x45) & ~0xFFul) | 6;
+#ifndef TN_WATCOM_ABI
+    int trigger = p[0xCE] < 4 ? PBA_FIRE1+p[0xCE] : PBA_FIRE;
+    ExtraWeapon *variant = equipped(mod_squad_member(PBA_ENT(slot)),p[0xCE],*w);
+#endif
     if ((uchar)real) {
+#ifndef TN_WATCOM_ABI
+        if (variant && variant->round) ok = arsenal_ready(variant,w,p+0x86);
+        else
+#endif
         ok = weapon_ready(w, p + 0x86);
         if (ok)
             return ok;
@@ -565,10 +604,38 @@ long pbasim_28A878(long slot, long x, long y, long z, long target, long real, lo
     if ((uchar)flag)
         z += 0x140000;
     muzzle((short)slot, w, &ox, &oy, &oz);
-    if (weapon_fire(w, PBA_ENT(slot), ox, oy, oz, x, y, z, (short)target, p + 0x86, (uchar)real)) {
 #ifndef TN_WATCOM_ABI
-        if ((uchar)real && (short)slot == game_player_slot)
-            port_arms_fired();
+    /* One selected weapon on one PBA. The original WT view starts four
+     * bytes inside ord_table. Restore it immediately after this shot. */
+    if (variant && variant->round) {
+        int result = arsenal_fire(variant,w,p+0x86,PBA_ENT(slot),ox,oy,oz,x,y,z,(short)target,(uchar)real);
+        if (!result && (uchar)real) {
+            port_pba_trigger(PBA_ENT(slot),trigger,game_time);
+            if (slot == game_player_slot) port_arms_fired();
+        }
+        return result;
+    }
+    OrdType saved;
+    OrdType *ord = variant ? &ord_table[*w] : NULL;
+    if (variant) {
+        saved = *ord;
+        ord->dmg = variant->damage;
+        ord->range = variant->range;
+        ord->recoil = variant->recoil;
+        ord->impact = variant->impact;
+        W(ord,22) = variant->delay;
+    }
+#endif
+    short fired_result = weapon_fire(w, PBA_ENT(slot), ox, oy, oz, x, y, z, (short)target, p + 0x86, (uchar)real);
+#ifndef TN_WATCOM_ABI
+    if (variant) *ord = saved;
+#endif
+    if (fired_result) {
+#ifndef TN_WATCOM_ABI
+        if ((uchar)real) {
+            port_pba_trigger(PBA_ENT(slot),trigger,game_time);
+            if ((short)slot == game_player_slot) port_arms_fired();
+        }
 #endif
         return 0;
     }

@@ -5,6 +5,7 @@ Kentavra is a development fork of [Replica-/terranova-freefall](https://github.c
 - [Build the source](#building) or use the packaged Windows artifact from this fork's GitHub Actions. The executable is still named `tnfree.exe`.
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
+- [Add pilots, weapons, projectiles, MIDI, FLAC and animated suits or edit menus and RES archives](docs/modding/MOD-STUDIO.md) with [Kentavra Mod Studio](tools/modstudio). Use `--mod NAME` or `--mod off` to select a resource folder for one run.
 
 **Development status.** Replay physics can diverge on some missions. The viewer logs mismatches and uses recorded scene corrections. The performance comparisons and original-game verification described below are from upstream.
 
@@ -113,7 +114,7 @@ Freefall is not an emulator and does not need DOSBox. The game's program was tur
 - **Picture:** widescreen with 16:9 cockpits and goggles for every suit, sharp 3D up to 6 times the original resolution, up to 144 game frames a second, longer terrain and object distances, true colour sky and fog, water reflection and ripples, sharp maps, a science-fiction infrared view, screen filters (smooth edges, CRT, scanlines).
 - **Controls:** mouse look, a second controls style with its own key bindings, auto-aim, keys you can rebind, a new help screen.
 - **Optional Freefall Mod Pack:** new cockpits with a helmet that moves as you turn, your suit's arms, new explosions and effects, trees, bushes and rocks. Every mod is one zip file in the `Mods` folder, and you can make your own: [docs/modding/](docs/modding/).
-- **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG or MP3 packs play too.
+- **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG, FLAC or MP3 packs play too.
 - **Menus and tools:** an options screen in the game's own style, a Mission Selector, a built-in benchmark, movies smoothed to 30 pictures a second. [Replays and filming](#replays-and-filming) lets you play back a mission, fly the camera and save 1080p clips.
 - **48 bugs of the original game fixed**, each one documented: [docs/BUGS.md](docs/BUGS.md).
 

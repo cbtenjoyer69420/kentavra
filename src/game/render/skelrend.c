@@ -31,6 +31,8 @@
 #ifndef TN_WATCOM_ABI
 #include "fxpack.h"
 #include "pba_pose.h"
+#include "additions.h"
+#include "weapon_mount.h"
 #include "game.h"
 #endif
 
@@ -231,7 +233,7 @@ static void draw_bm(grs_bitmap *bm, grs_vertex **vp)
  * mapped here to (y, -z, x). Limb swings retain the body's facing. */
 static const PbaView *pba_view(const Skel *sk, PbaView *v)
 {
-    if (!port_s3d_on || (!port_pba_loaded() && !pba_any(&port_pba_active)) ||
+    if (!port_s3d_on || (!port_pba_loaded() && !pba_any(&port_pba_active) && !arsenal_has_poses()) ||
         sk->type != 2 || sk->nseg != PBA_SEGMENTS || sk->njoint != PBA_JOINTS ||
         !sk->n3 || sk->seg[5].j0 != 9 || sk->seg[5].j1 != 8)
         return NULL;
@@ -256,6 +258,7 @@ static const PbaView *pba_view(const Skel *sk, PbaView *v)
         int slot = game_entities[id].slot;
         if ((unsigned)slot < GAME_MAX_PBA && (const uchar *)sk == (const uchar *)&game_pba[slot] + 0xEB) {
             v->member = i;
+            v->slot = slot;
             break;
         }
     }
@@ -489,7 +492,29 @@ void skel_2F74F0(Skel *sk, long mode)
     PbaView facing;
     const PbaView *view = pba_view(sk, &facing);
     PbaPose pose;
-    if (view && view->member >= 0 && port_pba_pose(&pose, sk, &port_pba_active.member[view->member]))
+    const ExtraWeapon *equipped=view ? arsenal_equipped(view->member) : NULL;
+    const WeaponMount *mount=equipped ? equipped->mount : NULL;
+    unsigned pose_clock=game_time;
+    const PbaRig *rig=NULL, *arms=NULL;
+    unsigned arm_clock=game_time;
+    if (view && view->member>=0) {
+        int member=view->member;
+        const unsigned char *bp=(const unsigned char *)&game_pba[view->slot]+0xDE;
+        int state=pba_motion_state(bp);
+        rig=port_pba_reaction(member,game_time,&pose_clock);
+        if (!rig && member==0) rig=port_pba_gesture(game_time,&pose_clock);
+        if (!rig) {
+            rig=port_pba_motion(member,state,game_time,&pose_clock);
+            arms=arsenal_pose(member,&arm_clock);
+            if (!rig) {
+                rig=arms ? arms : port_pba_rig(member);
+                if (arms) pose_clock=arm_clock;
+                arms=NULL;
+            }
+        }
+    }
+    int rigged=rig && port_pba_layers(&pose,sk,rig,pose_clock,arms,arm_clock);
+    if (rigged || (view && view->member >= 0 && port_pba_pose(&pose, sk, &port_pba_active.member[view->member])))
         sk = &pose.sk;
 #endif
     g3s_phandle *pts = temp_malloc(sk->njoint * 4);
@@ -567,6 +592,10 @@ void skel_2F74F0(Skel *sk, long mode)
             pb = pts[s->j1];
 #ifndef TN_WATCOM_ABI
             if (sk == &pose.sk && k >= PBA_SEGMENTS) {
+                if (mount && mount->joint==s->j1) {
+                    weapon_mount_draw(mount,sk);
+                    mount=NULL;
+                }
                 draw_segment(s, a, b, up, pa, pb, view, pose.art_joint[k]);
                 continue;
             }
@@ -597,7 +626,12 @@ void skel_2F74F0(Skel *sk, long mode)
                 }
             }
 #ifndef TN_WATCOM_ABI
-            draw_segment(s, a, b, up, pa, pb, view, s->j0);
+            /* The native joints still service the game's callback slots. */
+            if (!rigged && mount && (mount->joint==s->j1 || mount->joint==s->j0)) {
+                weapon_mount_draw(mount,sk);
+                mount=NULL;
+            }
+            if (!rigged) draw_segment(s, a, b, up, pa, pb, view, s->j0);
 #else
             skel_2F6C50(s, a, b, up, pa, pb);
 #endif
@@ -616,6 +650,10 @@ void skel_2F74F0(Skel *sk, long mode)
         }
         break;
     }
+#ifndef TN_WATCOM_ABI
+    /* Invisible helper joints have no segment of their own. */
+    if (mount) weapon_mount_draw(mount,sk);
+#endif
     g3_free_list(sk->njoint, pts);
     temp_free(order);
     temp_free(pts);

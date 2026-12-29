@@ -67,11 +67,15 @@ short demo_spawn_seed(short seed)
     return seed;
 }
 
+#include "additions.h"
 void demo_setup(void)
 {
+    arsenal_reset();
+    port_pba_reset_motion();
     memset(port_pba_entity, 0, sizeof port_pba_entity);
     port_pba_active = (PbaLoadout){0};
     if (port_lockstep) {
+        mod_additions_reset();
         const char *path = SDL_getenv("FREEFALL_DEMO");
         if (!replay_viewer_map() || !path) return;
         if (!replay_load(&demo_movie,path) || !demo_movie.tape.info.steps ||

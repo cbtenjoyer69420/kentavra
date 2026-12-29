@@ -1,3 +1,6 @@
+#ifndef TN_WATCOM_ABI
+#include "additions.h"
+#endif
 /* Replay library and playback transport. Window thread only, including camera
  * input. While open, the game thread waits in port_frame_limit. */
 #include <SDL3/SDL.h>
@@ -22,6 +25,7 @@ void port_options_render(SDL_Renderer *r, const SDL_FRect *view);
 #define KEY_NAME(k) replay_key_name(SDL_SCANCODE_##k)
 extern int port_menu_replays, port_missions_open, port_ms_fading, port_game_typing;
 extern unsigned char game_in_mission;
+extern short shell_screen;
 extern volatile int port_audio_mute;
 #define ROWS 7
 #define CLIP_W RP_WIDTH
@@ -662,7 +666,7 @@ static void prepare(void)
         else port_log("Replay audio: %s\n",SDL_GetError());
     }
     playing = 1;
-    hidden = 1;
+    hidden = 0; /* Playback starts with clickable transport. H still hides it. */
     paused = drag = loop = marker_in = 0;
     marker_out = movie.head.frames-1;
     speed = 2;
@@ -903,7 +907,9 @@ int replay_event(const SDL_Event *e)
             if (!e->key.repeat) enter_photo();
             return 1;
         }
-        if (hotkey && (game_in_mission || port_menu_replays)) {
+        int debrief = !game_in_mission && port_video.w==640 && port_video.h==480 &&
+                      shell_screen>=21 && shell_screen<=24;
+        if (hotkey && (game_in_mission || port_menu_replays || debrief)) {
             if (!e->key.repeat) show_library();
             return 1;
         }
@@ -949,6 +955,7 @@ int replay_event(const SDL_Event *e)
         if (key && (playing || photo)) {
             if (e->type==SDL_EVENT_MOUSE_BUTTON_DOWN) action(replay_keys_translate(key));
         } else if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) drag = 0;
+        else if (playing && hidden && e->button.button==SDL_BUTTON_LEFT) hidden=0;
         else if (photo) drag = 1;
         else if (e->button.button == SDL_BUTTON_LEFT) click();
         else if (e->button.button == SDL_BUTTON_RIGHT && playing) drag = 1;
@@ -1453,7 +1460,7 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
     k = SDL_min(w/960.f,h/640.f);
     left = (w-960*k)/2;
     top = (h-640*k)/2;
-    entry = (SDL_FRect){view->x+324*view->w/640,view->y+440*view->h/480,144*view->w/640,24*view->h/480};
+    entry = (SDL_FRect){view->x+mod_buttons[2].x*view->w/640,view->y+mod_buttons[2].y*view->h/480,144*view->w/640,24*view->h/480};
     int state = replay_status();
     if (state != last_status) {
         last_status = state;

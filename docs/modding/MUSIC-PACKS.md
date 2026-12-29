@@ -1,6 +1,6 @@
 # Music packs
 
-Terra Nova: Freefall can play OGG or MP3 files in place of the game's FM or General MIDI music. It is off unless you choose a pack.
+Terra Nova: Freefall can play OGG, FLAC or MP3 files in place of the game's FM or General MIDI music. It is off unless you choose a pack.
 
 ## Using a pack
 
@@ -8,7 +8,7 @@ Terra Nova: Freefall can play OGG or MP3 files in place of the game's FM or Gene
 2. Put each pack in its own folder inside it, for example `Music\Remastered\`, or put the pack's zip file there as it is, for example `Music\Remastered.zip` (no need to unzip it).
 3. In a mission press **Alt+O** and change **Music pack** to the pack's name (the folder's, or the zip's without `.zip`). Or write `music_pack=Remastered` in `tnfree.ini`. **Off** plays the game's own music.
 
-A zipped pack has its music files at the zip's top or in one folder in it (a zipped folder: `Remastered/track01.ogg`); files deeper down are not used. Zip it with no compression (7-Zip's "Store", `zip -0`): OGG and MP3 files hardly get smaller, and each piece then starts without unpacking (deflated files work too; unpacking a 6 MB file takes about 40 ms when its piece starts). When a folder and a zip have the same name, the folder is used.
+A zipped pack has its music files at the zip's top or in one folder in it (a zipped folder: `Remastered/track01.ogg`); files deeper down are not used. Zip it with no compression (7-Zip's "Store", `zip -0`): OGG, FLAC and MP3 files hardly get smaller, and each piece then starts without unpacking (deflated files work too; unpacking a 6 MB file takes about 40 ms when its piece starts). When a folder and a zip have the same name, the folder is used.
 
 The new choice applies at once: the music playing switches to the pack's file, at the point the piece has reached. Choosing **Off** switches back to the game's own music the same way.
 
@@ -28,7 +28,7 @@ A piece with no file in the pack plays the original music, so a pack can replace
 
 ## Making a pack
 
-- Name each file after its track, `track01` to `track46`, or after the composer's MIDI soundtrack file (the **Soundtrack name** column, as in the Database Viewer's music page), ending in `.ogg` or `.mp3`. Upper and lower case, spaces, `-` and `_` do not matter, so `nh7vict.mp3` and `NH5 battle peril trans.ogg` work too.
+- Name each file after its track, `track01` to `track46`, or after the composer's MIDI soundtrack file (the **Soundtrack name** column, as in the Database Viewer's music page), ending in `.ogg`, `.flac` or `.mp3`. Upper and lower case, spaces, `-` and `_` do not matter, so `nh7vict.mp3` and `NH5 battle peril trans.ogg` work too.
 - The NH set's soundtrack files are numbered differently from the other sets (`NH1explor`, `Nh2peril`); the regular spelling (`NH2explor`, `NH3peril`) works as well.
 - `NH1night` is the Explore piece of the night missions (it has no track number). Without it, the pack's `track08` / `NH1explor` file plays there.
 - Mono or stereo, any sample rate (44100 Hz is best).
