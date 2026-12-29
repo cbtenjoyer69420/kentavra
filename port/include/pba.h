@@ -149,6 +149,13 @@ static inline int pba_motion_state(const unsigned char *bp)
     if (bp[4] == 1) return PBA_LAND;
     return bp[0x2E6] == 2 ? PBA_RUN : bp[0x2E6] == 1 ? PBA_WALK : PBA_IDLE;
 }
+/* Studio requests a single deterministic series of world-space poses.
+ * Each row contains the motion state, left step timestamp and 16 xyz joints. */
+enum { PBA_SAMPLE_COUNT = 160, PBA_SAMPLE_FIELDS = 50 };
+typedef struct {
+    int model, size, action, height, width, length[6];
+} PbaSampleRequest;
+int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS]);
 extern int port_pba_entity[PBA_MEMBERS];
 void port_pba_scale(unsigned char *record, int member);
 int port_pba_read(const char *name, PbaSpec *out);

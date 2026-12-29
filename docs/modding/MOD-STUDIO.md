@@ -33,9 +33,21 @@ Connect to a mod before using these tools. **Activate mod** selects its resource
 
 ## Weapon Studio and Projectile Studio
 
+### Create a weapon with a custom projectile
+
+1. In **Weapons**, choose **New weapon** and name it. Empty slots start with neutral settings. Starter presets are optional.
+2. Choose **New projectile...**, set its name, flight mode and payload, then open **Flight and artwork...**. **Edit projectile...** opens the current link or unsaved draft. A shared projectile defaults to **Use a separate copy**. Clear that option only if you want the other weapons to change too.
+3. **In flight** and **Impact** each hold up to eight 32 × 32 transparent frames. Use **Paint new...** or **Import PNGs...**. Imports are sorted by filename, fitted to the square and mapped to game colors. Use **Edit pixels...**, **Duplicate** and the ordering buttons to animate them. Flight loops while the round travels. Impact plays once over its duration. Removing every frame restores the built-in effect.
+4. Choose **Apply to draft** in both dialogs, then **Save to mod** in the weapon. This writes the projectile and the weapon link together. **Projectile library...** edits saved files directly. Select **Link selected to weapon** to assign one to your draft.
+5. Activate the resource mod and equip the weapon in Mission Outfitting. The matching Kentavra build reads older KPR1 files and new KPR2 files with embedded artwork and flight settings.
+
+The preview simulates a level, unlocked shot over the weapon’s range. Standalone Projectile Studio uses 100 m. It shows flight time, forward distance and vertical drop. The mission also applies target lead, collisions, and any active lock. **Tracking** limits steering in degrees per second. **Acceleration** adds speed in m/s² up to 4,000 m/s. **Airburst fuse** counts from launch after the delay. Zero turns off each of these options. A contact or range limit ends travel early.
+
+**Collision radius** sets the EDMS hit test in millimeters. **Blast radius** sets the area affected in meters. **Trail length** is in meters, independent of the sprite size in screen pixels. **Reduce damage over distance** uses the original ray damage curve beyond a quarter of the weapon range. **Impact sound** selects a stock sound for the player’s shots.
+
 **Try a relay.** Pick an empty slot in **Weapons**, choose **Orbital relay**, click **Use preset**, then **Save to mod**. The **+ Create** choice writes a new projectile alongside the weapon. Activate the mod and select the relay in Mission Outfitting. Aim at the ground near a target and fire. A marker appears before the descending strike. The default delay is 1.5 seconds. The strike stays on the designated point if the target moves.
 
-**Design a projectile.** In **Projectiles**, choose a free slot and name it. Pick a flight mode and payload independently. **Hitscan** traces to the first contact immediately after the configured delay. **Moving projectile** advances at the chosen velocity with gravity in tenths of m/s². **Orbital strike** marks the first contact, using the aim point within range on a miss. **Self pulse** starts at the shooter. Set a blast radius for area effects. The diagrams illustrate the parameters and use the first planet's palette.
+**Design a projectile.** In **Projectiles**, choose a free slot and name it. Pick a flight mode and payload independently. **Hitscan** traces to the first contact immediately after the configured delay. **Moving projectile** advances at the chosen velocity with gravity in tenths of m/s². **Orbital strike** marks the first contact, using the aim point within range on a miss. **Self pulse** starts at the shooter. Set a blast radius for area effects. The preview uses the first planet’s palette.
 
 - **Damage** subtracts HP directly, bypassing armor. **Heal HP** restores living units up to maximum health. **Repair parts** restores armor and subsystems up to their limits. Each projectile applies its own points. Full direct hits and optional linear area falloff apply to all three payloads.
 - Choose **Everyone**, **Squad only** or **Outside squad**. This controls who receives the effect. Bodies and terrain still intercept shots. Area effects use distance without testing cover. **Outside squad** includes neutral objects.
@@ -106,9 +118,32 @@ For indexed images, export the PNG first and keep the dimensions. Import maps pi
 
 ## Pose a suit
 
-**Suit setup** previews the mod’s model and movement. You can change the base, sprite model, native limb counts, speed, armor and energy. An assigned animation supplies its own attachment tree. The native gait preview is an approximation.
+**Suit setup** previews the mod’s model and movement. You can change the base, sprite model, native limb counts, speed, armor and energy. An assigned animation supplies its own attachment tree. With a matching engine, **Game walk** samples the original two-arm, two-leg motion. Extra limb pairs in Suit setup are approximations.
 
-Connect the game and open **PBA pose editor**. The default Walk preview starts playing immediately. The original game calculates gait in `BipedIdleTurn` and `BipedComputePose`. The editable examples approximate that motion with KRG keys. **Stand pose** starts with the normal suit. Toggle sprites and joints to examine the native art. **New walker** gives you a multi-leg starting point. Select a different base model in the lower right.
+Connect the game and open **PBA pose editor**. **Game - Walk** starts with editable keys sampled from Kentavra. **Example** entries are hand-built presets. If Studio cannot sample the game, the status bar identifies the example fallback. **Stand pose** starts with the normal suit. **New walker** gives you a multi-leg starting point.
+
+### Paint animated suit lights
+
+In **Suit art** choose a part, direction and PNG frame, then **Paint animated lights...**. Select a palette color. Left-drag to paint and right-drag to erase. **Dim base** only changes the editing view. Add a blank frame to blink, or duplicate a frame and recolor the lights. Set the frame time from 20 to 10,000 ms and press **Play**. Each PNG can have up to eight light frames.
+
+**Save to mod** writes a matching `.kgl` file in the mod’s `PBA` folder. Starting from a native template asks to create its PNG too. For an animated base sprite, paint each PNG that needs lights. Erased pixels show the normal shaded art. Lights use the scene palette and render at full brightness in the regular sharp view. Infrared uses the normal thermal rendering. Keep light layers within eight megapixels total per suit. Remove the light layer before resizing its PNG.
+
+### Replay screenshots
+
+Press **F12** during replay playback, while paused, or in Photo mode to save a 1920 × 1080 PNG without replay controls under `Replays/photo-0001.png` and the next available number. Enter and keypad Enter remain photo shortcuts. Open **F2** to rebind **Save screenshot (PNG)**. An existing replay assignment to F12 takes priority.
+
+### Capture game motion
+
+Keep the matching `tnfree.exe` beside `ModStudio.exe`. The worker reads your game image and uses the selected model’s segment dimensions and suit height. It runs `BipedIdleTurn` and `BipedComputePose` at 20 ms intervals with controlled movement on flat ground, normal gravity and no weapon aiming. It does not record a mission, apply your assigned clips or start a game session.
+
+1. Pick the sprite model at the lower right, then click **Game motion...**. Choose standing, walking, running, strafing, backpedaling, crouching or jumping. The player crouch and squad crouch use different game routines. Body size defaults to 11 and is fixed for clones.
+2. **Show original game frames** displays the sampled joints with their vertical movement. Drag the slider to pause and inspect a frame. Clear the checkbox to compare the editable version. KRG uses local offsets rounded to one percent of shoulder span. The pelvis follows the player in the running game.
+3. Choose a section such as **Falling** or **Hard landing**, or set the first and last frames. Increase **Key interval** to fit longer takes within the 64-key limit. The total time stays the same.
+4. **Use editable keys** opens a new unsaved clip. Save a named copy in **Animations and slots** to keep existing assignments intact. To bring just one limb into your own rig, use **Copy motion...** and choose a **Game** source instead.
+
+Scout, Standard and Heavy lights use palette entry 252. Studio reads its three blue shades from the game image and cycles them about every 250 ms, independently of key timing. In **Suit art**, use **Play / stop** on a native body template to see the effect. A PNG captures one phase. Custom PNG sequences have their own frame timing.
+
+### Edit the pose
 
 1. Select a joint. **Add child** attaches a new segment there. **+ Root** starts another branch at the pelvis. **Attach to** lists earlier joints to keep the tree acyclic. Choose **Anchor (hidden)** to move a branch without drawing a segment.
 2. Drag in Front, Side or Top. Drag in Orbit to rotate and scroll to zoom. Coordinates are percentages of shoulder width relative to the parent. X points right, Y forward and Z up.
@@ -154,7 +189,7 @@ These clips animate the entire suit in the sharp third-person view. They take pr
 
 ### Copy movement between limbs
 
-1. Select a joint and open **Copy motion** (Ctrl+M). Choose the current timeline, a preset, a saved clip, an assigned state, or browse for a KRG file.
+1. Select a joint and open **Copy motion** (Ctrl+M). Choose the current timeline, game motion, an example, a saved clip, an assigned state, or browse for a KRG file.
 2. Choose the source and destination joints. For example, start with **New walker**, select **Rear L socket**, choose **Example - Walk**, then pick **Left hip** as the source. The preview highlights the destination branch in orange.
 3. Children pair in list order. Use **Only this joint** when the branches have different shapes. Relative movement keeps the destination’s first pose as the reference. Clear that option for exact local offsets. You can mirror the X axis or start on a different source key.
 4. **Combine both** keeps the current duration and adds the source key times proportionally. **Use current keys** samples motion at the existing keys. **Use source keys** replaces the timeline timing and resamples the other limbs. This can lose detail, especially with a short source clip.
@@ -170,4 +205,4 @@ The renderer loops the pose using game time. It keeps native collision, weapon s
 
 ## Check a source build
 
-Run `tools\modstudio\tests\Check.cmd "D:\Games\TNOVA"` from the checkout. The harness writes test mods and local previews under the ignored build directory. Run `ctest --test-dir build -R pba-pose --output-on-failure` after building the native test target. The game and studio do not bundle game resources.
+Build the current engine in `build` first. Run `tools\modstudio\tests\Check.cmd "D:\Games\TNOVA"` from the checkout. The harness writes test mods and local previews under the ignored build directory. Run `ctest --test-dir build -R pba-pose --output-on-failure` after building the native test target. The game and studio do not bundle game resources.

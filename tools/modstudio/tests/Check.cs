@@ -45,6 +45,199 @@ class Check
         }
     }
 
+    static void CheckCustomArt(Workspace w)
+    {
+        Console.WriteLine("Custom art " + w.mod);
+        var colors = Arsenal.Palette(w);
+        var style = new RoundStyle();
+        style.V = new[]
+        {
+            150,
+            750,
+            85,
+            20,
+            6,
+            18,
+            320,
+            65,
+            1,
+            3
+        };
+        using (var bitmap = new Bitmap(32, 32))
+        {
+            using (var g = Graphics.FromImage(bitmap))
+                g.FillEllipse(Brushes.Yellow, 6, 6, 20, 20);
+            var pixels = RoundStyle.Import(bitmap, colors);
+            style.Art[0].Add(pixels);
+            style.Art[1].Add(pixels);
+            style.Art[1].Add(pixels.Select(v => (byte)(v == 0 ? 0 : 32)).ToArray());
+            using (var editor = new RoundEditor(w, style, 1, colors))
+                Screen(editor, "round-art");
+            string png = Path.Combine(w.mod, "PBA", "body-front.png");
+            ToolPanel.SaveAsset(w, png, SpriteEditor.Encode(bitmap));
+            new SuitSpec().Save(w, null);
+            using (var lights = new SuitLights(bitmap, colors))
+            {
+                lights.Frames[0][16 * 32 + 16] = 29;
+                lights.Frames.Add(new byte[1024]);
+                lights.Interval = 125;
+                lights.Save(w, png);
+                using (var editor = new LightEditor(bitmap, lights, colors, "body-front.png"))
+                    Screen(editor, "paint-lights");
+            }
+
+            using (var lights = SuitLights.Read(png, bitmap, colors))
+            {
+                Assert(lights.At(0).GetPixel(16, 16).A != 0 && lights.At(125).GetPixel(16, 16).A == 0 && lights.At(250) == lights.At(0), "lighting animation");
+            }
+
+            using (var atlas = new SuitSprites(w, 4, null))
+                Assert(atlas.HasLights, "custom suit lights loaded");
+        }
+
+        byte[] round = RoundStyle.Encode("Test bolt", Arsenal.Ammo[2], style);
+        var copy = RoundStyle.Read(round);
+        Assert(copy.V.SequenceEqual(style.V) && copy.Art[1][1].SequenceEqual(style.Art[1][1]), "projectile sprites");
+        Reject(() => Arsenal.Decode(round.Take(round.Length - 1).ToArray(), true));
+        var corrupt = (byte[])round.Clone();
+        corrupt[80] = 9;
+        Reject(() => Arsenal.Decode(corrupt, true));
+        using (var editor = new ProjectileEditor(w, -1, 0, round, 0, 125))
+        {
+            Screen(editor, "round-draft");
+            editor.Controls.OfType<TextBox>().Single().Text = "Custom bolt";
+            editor.Controls.OfType<Button>().Single(b => b.Text == "Apply to draft").PerformClick();
+            Assert(editor.Draft != null && editor.Separate && !File.Exists(Arsenal.PathOf(w, true, 0)), "stage projectile");
+            round = editor.Draft;
+        }
+
+        using (var gun = new WeaponEditor(w, 4))
+        {
+            gun.SetRound(round, -1, null);
+            Screen(gun, "weapon-draft");
+            gun.Controls.OfType<Button>().Single(b => b.Text == "Save to mod").PerformClick();
+        }
+
+        var launcher = File.ReadAllBytes(Arsenal.PathOf(w, false, 0));
+        Assert(Arsenal.Decode(launcher, false)[0] == 1 && File.ReadAllBytes(Arsenal.PathOf(w, true, 0)).SequenceEqual(round), "weapon linked to draft");
+        Arsenal.SavePair(w, 1, launcher, null, null);
+        using (var editor = new ProjectileEditor(w, 0, 0, round, 0))
+        {
+            Screen(editor, "round-shared");
+            var controls = editor.Controls.OfType<CheckBox>();
+            Assert(controls.Single(c => c.Text == "Use a separate copy").Checked, "shared defaults to copy");
+            Assert(!controls.Single(c => c.Text == "Preview at 1/4 speed").Checked, "preview starts at real time");
+        }
+
+        Reject(() => Arsenal.SavePair(w, 0, launcher, round, ProjectileEditor.Blank()));
+        using (var editor = new ProjectileEditor(w, 0))
+        {
+            Screen(editor, "round-library");
+            editor.Controls.OfType<Button>().Single(b => b.Text == "New projectile").PerformClick();
+            editor.Controls.OfType<Button>().Single(b => b.Text == "Save to mod").PerformClick();
+            Assert(editor.Saved == 1 && RoundStyle.Read(File.ReadAllBytes(Arsenal.PathOf(w, true, 1))) != null, "new blank projectile");
+        }
+
+        Console.WriteLine("Custom art OK");
+    }
+
+    static void CheckGameMotion(Workspace w)
+    {
+        var archive = new Archive(w.Source("DATA/RESTNOBJ.RES"), null);
+        int[] states =
+        {
+            1,
+            2,
+            3,
+            2,
+            2,
+            2,
+            4,
+            5,
+            6,
+            4
+        };
+        var cycle = NativeMotion.Lights(w);
+        Assert(cycle.Length == 3 && cycle.Distinct().Count() == 3, "native palette cycle");
+        for (int model = 0; model <= 3; model++)
+            using (var sprites = new SuitSprites(w, model, archive))
+            {
+                int lit = 0;
+                for (int view = 0; view < 8; view++)
+                    using (var a = sprites.Template(0, 0, view, 0))
+                    using (var b = sprites.Template(0, 0, view, 1))
+                    using (var c = sprites.Template(0, 0, view, 2))
+                        for (int y = 0; y < a.Height; y++)
+                            for (int x = 0; x < a.Width; x++)
+                            {
+                                Color first = a.GetPixel(x, y);
+                                if (first == b.GetPixel(x, y) && first == c.GetPixel(x, y))
+                                    continue;
+                                Assert(first == cycle[0] && b.GetPixel(x, y) == cycle[1] && c.GetPixel(x, y) == cycle[2], "only palette lights change");
+                                lit++;
+                            }
+
+                Assert((model < 3) == (lit > 0), "vanilla torso lighting");
+            }
+
+        for (int model = 0; model < SuitSpec.Models.Length; model++)
+            for (int action = 0; action < NativeMotion.Actions.Length; action++)
+            {
+                var take = new NativeMotion(w, archive, model, action);
+                var clip = take.Capture();
+                var data = clip.Encode();
+                Assert(data.SequenceEqual(Rig.Decode(data).Encode()), "game motion round trip");
+                Assert(take.Frames.Any(f => f[0] == states[action]), "game motion state");
+                Assert(clip.Period == (take.End - take.First) * 20 && take.Capture(3).Period == clip.Period, "capture timing");
+                var native = take.Preview();
+                for (int k = 0; k < native.Length; k++)
+                {
+                    var points = clip.Sample(20 * k);
+                    for (int j = 1; j < points.Length; j++)
+                        for (int axis = 0; axis < 3; axis++)
+                        {
+                            int parent = clip.Nodes[j - 1].Parent;
+                            double raw = native[k][j][axis] - native[k][parent][axis];
+                            Assert(Math.Abs(raw - points[j][axis] + points[parent][axis]) <= .50001, "native joint mismatch");
+                        }
+                }
+
+                if (action == 8)
+                {
+                    Assert(take.Phase(7) && take.Phase(8), "fall and landing");
+                    Assert(take.Capture().Keys.Count > 1, "landing keys");
+                }
+
+                if (model == 1 && action == 1)
+                {
+                    Assert(!data.SequenceEqual(Rig.Gait(false).Encode()), "example substituted for game gait");
+                    Assert(clip.Keys[0].Offsets[6][0] == -50 && clip.Keys[0].Offsets[13][0] == 50, "shoulder mapping");
+                    take.First = 0;
+                    take.End = 65;
+                    Reject(() => take.Capture());
+                }
+            }
+
+        using (var art = new SuitSprites(w, 1, null))
+        using (var dialog = new GameMotionDialog(w, archive, 1, art))
+        {
+            Screen(dialog, "game-motion");
+            var boxes = dialog.Controls.OfType<ComboBox>().OrderBy(c => c.Top).ToArray();
+            boxes[0].SelectedItem = "Jump and land";
+            boxes[1].SelectedItem = "Hard landing";
+            var preview = dialog.Controls.OfType<RigPreview>().Single();
+            Assert(preview.GameFrames.Length == dialog.Result.Keys.Count && dialog.Result.Keys.Count < 20, "game phase");
+            int period = dialog.Result.Period;
+            boxes[2].SelectedIndex = 2;
+            Assert(dialog.Result.Period == period && dialog.Result.Keys.Count < preview.GameFrames.Length, "thin keys");
+            dialog.Controls.OfType<CheckBox>().Single().Checked = false;
+            Assert(preview.GameFrames == null, "toggle raw poses");
+            Screen(dialog, "game-landing");
+        }
+
+        Console.WriteLine("Game motion OK");
+    }
+
     static void CheckAdditions(Workspace w)
     {
         var testMotion = Motion.Starter(0);
@@ -189,6 +382,7 @@ class Check
             Screen(f, "pilot-extra");
         }
 
+        CheckGameMotion(w);
         using (var f = new PoseEditor(w))
             Screen(f, "pose-extra");
         using (var f = new WeaponEditor(w, 4))
@@ -243,6 +437,7 @@ class Check
         Directory.CreateDirectory(output);
         var w = new Workspace(args[0], Path.Combine(output, Guid.NewGuid().ToString("N"), "Mods", Guid.NewGuid().ToString("N")));
         Console.WriteLine("Test folder " + w.dest);
+        CheckCustomArt(new Workspace(w.root, Path.Combine(Path.GetDirectoryName(w.mod), "LightTest")));
         Reject(() => new Workspace(w.root, w.root));
         Reject(() => new Workspace(w.root, Path.Combine(w.root, "Mods", "Bad")));
         Reject(() => new Workspace(w.root, Path.Combine(output, "Mods", "Bad", "Resources")));
@@ -646,12 +841,15 @@ partial class PoseEditor
 {
     public void VerifySize()
     {
-        Res.Check(view.Width == 813 && view.Height == 620 && strip.Width == 813 && tree.Height == 452, "resizable posture workspace");
+        Res.Check(view.Width == 813 && view.Height == 620 && strip.Width == 813 && tree.Height == 411, "resizable posture workspace");
     }
 
     public void VerifyTimeline()
     {
         Res.Check(timer.Enabled && rig.Keys.Count > 1, "Animation did not start");
+        Res.Check(preset.StartsWith("Game - Walk") && rig.Keys.Count > 12, "Expected the game walk on open");
+        rig = Rig.Gait(false);
+        ResetRig();
         ghost.Checked = true;
         Stop();
         Seek(250);

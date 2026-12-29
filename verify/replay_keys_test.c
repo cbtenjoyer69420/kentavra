@@ -63,6 +63,11 @@ int main(void)
     CHECK(plus_pitch(80,-200)==-120);
     int pause=index_of(SDL_SCANCODE_SPACE), video=index_of(SDL_SCANCODE_V), fly=index_of(SDL_SCANCODE_W);
     CHECK(pause>=0 && video>=0 && fly>=0);
+    int png=index_of(SDL_SCANCODE_F12);
+    CHECK(png>=0 && replay_keys_translate(SDL_SCANCODE_F12)==SDL_SCANCODE_F12);
+    CHECK(replay_keys_translate(SDL_SCANCODE_KP_ENTER)==SDL_SCANCODE_RETURN);
+    CHECK(replay_keys_set(png,0,SDL_SCANCODE_F9)==-1);
+    CHECK(!replay_keys_translate(SDL_SCANCODE_F12));
     int mission=port_keys_bound("forward",0);
     CHECK(replay_keys_set(video,0,SDL_SCANCODE_SPACE)==pause);
     CHECK(replay_keys_translate(SDL_SCANCODE_V)==SDL_SCANCODE_SPACE);
@@ -87,6 +92,7 @@ int main(void)
     CHECK(port_keys_translate(SDL_SCANCODE_J)==PORT_KEY_GESTURE8);
     CHECK(replay_keys_translate(SDL_SCANCODE_SPACE)==SDL_SCANCODE_V);
     CHECK(replay_keys_translate(SDL_SCANCODE_P)==0);
+    CHECK(replay_keys_translate(SDL_SCANCODE_F9)==SDL_SCANCODE_F12);
     CHECK(replay_keys_translate(SDL_SCANCODE_PAUSE)==SDL_SCANCODE_SPACE);
     CHECK(replay_keys_translate(SDL_SCANCODE_COMMA)==SDL_SCANCODE_W);
     CHECK(replay_keys_translate(PORT_KEY_MOUSE_4)==SDL_SCANCODE_W);

@@ -19,7 +19,8 @@ ExtraWeapon extra_weapons[ADD_LIMIT], *chosen_weapon[4][4];
 int extra_weapon_count=1;
 static uchar parts[7],systems[10];
 static int calls,cost;
-static fix last_z,last_y;
+static fix last_z,last_y,last_radius,last_range;
+static int open_air;
 EDMS_ObjState edms_S[EDMS_MAX_OBJ];
 Q edms_I[EDMS_MAX_OBJ][EDMS_DOF_MAX];
 object_number edms_ph2on[EDMS_MAX_OBJ];
@@ -51,6 +52,12 @@ int EDMS_cast_projectile(fix x[3],fix d[3],fix speed,fix mass,fix size,fix range
 {
     calls++;
     last_z=d[2]; last_y=d[1];
+    last_radius=size; last_range=range;
+    if (open_air) {
+        *hit=0;
+        for (int i=0;i<3;i++) x[i]+=(fix)(((long long)d[i]*range)>>16);
+        return -1;
+    }
     *hit=1;
     return 2;
 }
@@ -132,5 +139,37 @@ int main(void)
     CHECK(z>view.z && x>0);
     arsenal_pointer(&view,&cam,160,150,&x,&y,&z);
     CHECK(z<view.z && x>0);
+
+    /* Exercise an unobstructed accelerated bolt through its fuse, including
+     * the actual indexed renderer, then steer it toward a moving lock. */
+    arsenal_reset();
+    static RoundStyle style={.radius_mm=150,.fuse=50,.boost=200,.size=10,
+                             .duration=200,.interval=20,.flight=2,.impact=2};
+    for (int i=0; i<4*ROUND_PIXELS; i++) style.art[i]=40+i/ROUND_PIXELS;
+    p.style=&style; p.gravity=0; p.effect=0; p.filter=2;
+    w.cost=0; w.pose=NULL;
+    open_air=1; calls=0; view.z=0;
+    uchar pixels[64*64]={0};
+    CHECK(!trigger(&w,record,1));
+    arsenal_tick(25);
+    CHECK(calls==1 && last_range==172032 && last_radius==9830);
+    arsenal_draw(&view,pixels,64,64,64,NULL,NULL);
+    CHECK(pixels[32*64+32]==41);
+    arsenal_tick(25);
+    CHECK(calls==2 && last_range==180224);
+    arsenal_draw(&view,pixels,64,64,64,NULL,NULL);
+    CHECK(pixels[32*64+32]==42);
+    arsenal_tick(100);
+    arsenal_draw(&view,pixels,64,64,64,NULL,NULL);
+    CHECK(calls==2 && pixels[32*64+32]==43);
+    arsenal_tick(100);
+    pixels[32*64+32]=0;
+    arsenal_draw(&view,pixels,64,64,64,NULL,NULL);
+    CHECK(!pixels[32*64+32]);
+    style.turn=360; style.fuse=0; style.boost=0;
+    CHECK(!arsenal_fire(&w,record,NULL,1,0,0,0,0,0,0,2,1));
+    edms_S[2][1][0]=-50*65536;
+    arsenal_tick(25);
+    CHECK(last_y<0 && last_y>-11000);
     return 0;
 }

@@ -11,13 +11,34 @@ class SuitSprites : IDisposable
     class Sprite
     {
         public Bitmap Image;
+        public Bitmap[] Lights;
+        public Bitmap At(int phase)
+        {
+            return Lights == null || phase < 0 ? Image : Lights[phase % 3];
+        }
+
         public float X, Y, Length;
     }
 
+    // helmet.c installs a REAL_TIME palette cycle at 0xFC. Unlike custom
+    // frame sequences it continues across the end of a motion clip.
+    static readonly System.Diagnostics.Stopwatch paletteClock = System.Diagnostics.Stopwatch.StartNew();
+    public static int LightPhase
+    {
+        get
+        {
+            return (int)(paletteClock.ElapsedMilliseconds / 250 % 3);
+        }
+    }
+
+    public bool HasLights { get; private set; }
+
     Dictionary<int, Sprite[]> slots = new Dictionary<int, Sprite[]>();
     readonly Dictionary<string, Bitmap> custom = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
-    Bitmap Artwork(int art, double yaw, int time, ref bool mirror)
+    readonly Dictionary<string, SuitLights> glow = new Dictionary<string, SuitLights>(StringComparer.OrdinalIgnoreCase);
+    Bitmap Artwork(int art, double yaw, int time, ref bool mirror, out Bitmap overlay)
     {
+        overlay = null;
         if (custom.Count == 0)
             return null;
         int joint = art & 15, part = joint == 9 ? 0 : joint < 8 ? joint / 2 : joint / 2 - 1;
@@ -43,7 +64,11 @@ class SuitSprites : IDisposable
                 int count = 1;
                 while (count < 8 && custom.ContainsKey(SpriteEditor.FileName(part, extra + side, angle, count + 1)))
                     count++;
-                return custom[SpriteEditor.FileName(part, extra + side, angle, 1 + (time / 100) % count)];
+                string name = SpriteEditor.FileName(part, extra + side, angle, 1 + (time / 100) % count);
+                SuitLights lights;
+                if (glow.TryGetValue(name, out lights))
+                    overlay = lights.At(paletteClock.ElapsedMilliseconds);
+                return custom[name];
             }
 
         return null;
@@ -54,19 +79,31 @@ class SuitSprites : IDisposable
         string folder = Path.Combine(ws.mod, "PBA");
         if (Directory.Exists(folder))
         {
-            long total = 0;
+            long total = 0, lightBytes = 0;
+            Color[] palette = Arsenal.Palette(ws);
             foreach (string path in Directory.GetFiles(folder, "*.png"))
                 using (var b = new Bitmap(path))
                 {
                     total += (long)b.Width * b.Height;
                     if (b.Width <= 1024 && b.Height <= 1024 && total <= 8388608)
-                        custom[Path.GetFileName(path)] = new Bitmap(b);
+                    {
+                        string file = Path.GetFileName(path);
+                        custom[file] = new Bitmap(b);
+                        string mask = SuitLights.PathFor(path);
+                        if (File.Exists(mask) && (lightBytes += new FileInfo(mask).Length - 12) <= SuitLights.Budget)
+                        {
+                            glow[file] = SuitLights.Read(path, b, palette);
+                            HasLights = true;
+                        }
+                    }
                 }
         }
 
         const string name = "DATA/RESTNOBJ.RES";
         var a = staged != null && staged.Name == "RESTNOBJ" ? staged : new Archive(ws.Source(name), null);
         var colors = new PaletteSet(ws, a, 0);
+        Color[] cycle = null;
+        bool queried = false;
         var skeleton = a.FileData.Raw(model == 6 || model == 7 || model == 9 ? 885 : 884);
         for (int j = 0; j < skeleton[1]; j++)
         {
@@ -91,6 +128,30 @@ class SuitSprites : IDisposable
                     Y = data[pos + 17],
                     Length = Math.Max(1, data[pos + 19] - data[pos + 17])
                 };
+                if (Array.IndexOf(pic.Pixels, (byte)0xFC) < 0)
+                    continue;
+                if (!queried)
+                {
+                    queried = true;
+                    try
+                    {
+                        cycle = NativeMotion.Lights(ws);
+                    }
+                    catch (Exception)
+                    { /* Older standalone studios can still show the static palette. */
+                    }
+                }
+
+                if (cycle == null)
+                    continue;
+                HasLights = true;
+                var palette = (Color[])colors.Colors.Clone();
+                bank[k].Lights = new Bitmap[3];
+                for (int n = 0; n < 3; n++)
+                {
+                    palette[0xFC] = cycle[n];
+                    bank[k].Lights[n] = pic.Render(palette);
+                }
             }
         }
     }
@@ -111,7 +172,7 @@ class SuitSprites : IDisposable
         return bank[k];
     }
 
-    public Bitmap Template(int part, int side, int angle)
+    public Bitmap Template(int part, int side, int angle, int phase = -1)
     {
         bool left = side == 1 || side == 4;
         int art = new[]
@@ -127,7 +188,7 @@ class SuitSprites : IDisposable
             art--;
         bool mirror;
         var frame = Native(art, angle * Math.PI / 4, out mirror);
-        var image = new Bitmap(frame.Image);
+        var image = new Bitmap(frame.At(phase));
         if (mirror)
             image.RotateFlip(RotateFlipType.RotateNoneFlipX);
         return image;
@@ -139,7 +200,8 @@ class SuitSprites : IDisposable
             return false;
         bool mirror;
         var frame = Native(art, yaw, out mirror);
-        var img = Artwork(art, yaw, time, ref mirror) ?? frame.Image;
+        Bitmap overlay;
+        var img = Artwork(art, yaw, time, ref mirror, out overlay) ?? frame.At(LightPhase);
         float dx = b.X - a.X, dy = b.Y - a.Y;
         float distance = (float)Math.Sqrt(dx * dx + dy * dy);
         if (distance < 1)
@@ -150,16 +212,31 @@ class SuitSprites : IDisposable
         PointF origin = new PointF(a.X - u.X * frame.X - v.X * frame.Y, a.Y - u.Y * frame.X - v.Y * frame.Y);
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
         g.PixelOffsetMode = PixelOffsetMode.Half;
-        g.DrawImage(img, new[] { origin, new PointF(origin.X + frame.Image.Width * u.X, origin.Y + frame.Image.Width * u.Y), new PointF(origin.X + frame.Image.Height * v.X, origin.Y + frame.Image.Height * v.Y) });
+        var quad = new[]
+        {
+            origin,
+            new PointF(origin.X + frame.Image.Width * u.X, origin.Y + frame.Image.Width * u.Y),
+            new PointF(origin.X + frame.Image.Height * v.X, origin.Y + frame.Image.Height * v.Y)
+        };
+        g.DrawImage(img, quad);
+        if (overlay != null)
+            g.DrawImage(overlay, quad);
         return true;
     }
 
     public void Dispose()
     {
+        foreach (var layer in glow.Values)
+            layer.Dispose();
         foreach (var b in custom.Values)
             b.Dispose();
         foreach (var bank in slots.Values)
             foreach (var sprite in bank)
+            {
                 sprite.Image.Dispose();
+                if (sprite.Lights != null)
+                    foreach (var image in sprite.Lights)
+                        image.Dispose();
+            }
     }
 }

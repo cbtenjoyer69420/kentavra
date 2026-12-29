@@ -75,7 +75,30 @@ class SpriteEditor : ToolPanel
         var frame = Choice(Enumerable.Range(1, 8).Select(i => "Frame " + i).ToArray(), 496, 54, 142);
         var pic = Put(new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = CanvasColor }, 18, 104, 460, 395);
         var label = LabelAt("", 487, 99, 304, 76);
-        LabelAt("Use transparent PNGs. Frame 1 starts each loop. Add frames in order. Kentavra uses native sprites for missing directions.", 487, 190, 304, 120);
+        LabelAt("Add PNGs in order. Paint lights on each sprite or start with a game template.", 487, 176, 304, 84);
+        var palette = Arsenal.Palette(w);
+        SuitLights overlay = null;
+        var lightClock = System.Diagnostics.Stopwatch.StartNew();
+        pic.Paint += (s, e) =>
+        {
+            if (overlay == null || pic.Image == null)
+                return;
+            float fit = Math.Min((float)pic.Width / pic.Image.Width, (float)pic.Height / pic.Image.Height);
+            int width = (int)(pic.Image.Width * fit), height = (int)(pic.Image.Height * fit);
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            e.Graphics.DrawImage(overlay.At(lightClock.ElapsedMilliseconds), (pic.Width - width) / 2, (pic.Height - height) / 2, width, height);
+        };
+        var repaint = new Timer
+        {
+            Interval = 32,
+            Enabled = true
+        };
+        repaint.Tick += delegate
+        {
+            if (overlay != null && overlay.Frames.Count > 1)
+                pic.Invalidate();
+        };
         var timer = new Timer
         {
             Interval = 100
@@ -91,19 +114,29 @@ class SpriteEditor : ToolPanel
                 pic.Image = null;
             }
 
+            if (overlay != null)
+                overlay.Dispose();
+            overlay = null;
             string p = path();
             if (File.Exists(p))
             {
                 using (var b = new Bitmap(p))
                     pic.Image = new Bitmap(b);
                 label.Text = Path.GetFileName(p) + "\n" + pic.Image.Width + " × " + pic.Image.Height;
+                if (File.Exists(SuitLights.PathFor(p)))
+                {
+                    overlay = SuitLights.Read(p, pic.Image, palette);
+                    label.Text += "\n" + overlay.Frames.Count + " light frames, " + overlay.Interval + " ms";
+                }
             }
             else
             {
                 if (frame.SelectedIndex == 0)
                 {
-                    pic.Image = sprites.Template(part.SelectedIndex, side.SelectedIndex, view.SelectedIndex);
+                    pic.Image = sprites.Template(part.SelectedIndex, side.SelectedIndex, view.SelectedIndex, timer.Enabled ? SuitSprites.LightPhase : -1);
                     label.Text = Path.GetFileName(p) + "\n" + model.Text + " template (unsaved)";
+                    if (sprites.HasLights && part.SelectedIndex == 0)
+                        label.Text += "\nPlay previews lights. PNG saves one frame.";
                 }
                 else
                     label.Text = Path.GetFileName(p) + "\nEmpty";
@@ -132,6 +165,54 @@ class SpriteEditor : ToolPanel
                 show();
             });
         };
+        Put(ActionButton("Paint animated lights...", () =>
+        {
+            timer.Stop();
+            string png = path(), mask = SuitLights.PathFor(png);
+            Res.Check(pic.Image != null, "Choose a saved sprite or a frame 1 template first.");
+            bool create = !File.Exists(png);
+            using (var lights = SuitLights.Read(png, pic.Image, palette))
+            using (var editor = new LightEditor(pic.Image, lights, palette, Path.GetFileName(png)))
+            {
+                if (editor.ShowDialog(this) != DialogResult.OK)
+                    return;
+                if (editor.Remove)
+                {
+                    if (File.Exists(mask))
+                        Retire(w, mask);
+                }
+                else
+                {
+                    if (create)
+                    {
+                        if (!Yes("Create " + Path.GetFileName(png) + " from this template in your mod and save the lights?"))
+                            return;
+                        Workspace.CheckPath(dir);
+                        Directory.CreateDirectory(dir);
+                        long total = Directory.GetFiles(dir, "*.png").Sum(f =>
+                        {
+                            using (var b = new Bitmap(f))
+                                return (long)b.Width * b.Height;
+                        });
+                        Res.Check(total + pic.Image.Width * pic.Image.Height <= 8388608, "This suit exceeds the 8 megapixel budget.");
+                        Archive.NewFile(png, Encode((Bitmap)pic.Image));
+                    }
+
+                    try
+                    {
+                        lights.Save(w, png);
+                    }
+                    catch
+                    {
+                        if (create)
+                            Retire(w, png);
+                        throw;
+                    }
+                }
+            }
+
+            show();
+        }), 496, 266, 275);
         Put(ActionButton("Edit pixels...", () =>
         {
             timer.Stop();
@@ -169,6 +250,12 @@ class SpriteEditor : ToolPanel
         }), 652, 50, 142);
         timer.Tick += delegate
         {
+            if (frame.SelectedIndex == 0 && !File.Exists(file(1)) && sprites.HasLights)
+            {
+                Guard(show);
+                return;
+            }
+
             frame.SelectedIndex = frame.SelectedIndex == 7 || !File.Exists(file(frame.SelectedIndex + 2)) ? 0 : frame.SelectedIndex + 1;
         };
         Put(ActionButton("Add PNG frames", () =>
@@ -225,6 +312,7 @@ class SpriteEditor : ToolPanel
                         return (long)old.Width * old.Height;
                 });
                 Res.Check(pixels + (long)b.Width * b.Height <= 8 * 1024 * 1024, "This suit exceeds the 8 megapixel budget.");
+                Res.Check(!File.Exists(SuitLights.PathFor(path())) || b.Size == pic.Image.Size, "Remove the lights before changing sprite dimensions.");
                 SaveAsset(w, path(), Encode(b));
             }
 
@@ -236,6 +324,9 @@ class SpriteEditor : ToolPanel
             int last = Enumerable.Range(1, 8).LastOrDefault(i => File.Exists(file(i)));
             if (last > 0 && Yes("Back up and remove " + Path.GetFileName(file(last)) + "?"))
             {
+                string mask = SuitLights.PathFor(file(last));
+                if (File.Exists(mask))
+                    Retire(w, mask);
                 Retire(w, file(last));
                 frame.SelectedIndex = Math.Max(0, last - 2);
                 show();
@@ -244,6 +335,9 @@ class SpriteEditor : ToolPanel
         LabelAt("Export a suit from the PBA pose editor to this mod to use these frames in Mission Outfitting.", 14, 510, 778, 48);
         FormClosed += delegate
         {
+            repaint.Dispose();
+            if (overlay != null)
+                overlay.Dispose();
             timer.Dispose();
             sprites.Dispose();
             if (pic.Image != null)

@@ -760,7 +760,7 @@ static void enter_photo(void)
 static void action(SDL_Scancode sc)
 {
     if (sc == SDL_SCANCODE_ESCAPE) { back(); return; }
-    if ((playing || photo) && (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) {
+    if ((playing || photo) && (sc == SDL_SCANCODE_F12 || sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) {
         snapshot = 1;
         return;
     }
@@ -1195,7 +1195,7 @@ static void library(void)
     if (movie.file && movie.head.magic[6]<'4')
         label(550,548,16,GOLD,"Older file. Use 6 / 7 for recorded effects.");
     snprintf(text,sizeof text,"%.12s  Pause     %.12s  Orbit     %.12s  Fly     %.12s  Video     %.12s  Photo",
-             KEY_NAME(SPACE),KEY_NAME(4),KEY_NAME(5),KEY_NAME(V),KEY_NAME(RETURN));
+             KEY_NAME(SPACE),KEY_NAME(4),KEY_NAME(5),KEY_NAME(V),KEY_NAME(F12));
     label(44,592,18,message[0] ? GOLD : MUTED,message[0] ? message : text);
     button(793,566,123,"Esc    Back",0);
 }
@@ -1236,9 +1236,9 @@ static void transport(void)
     button(681,532,107,"Hide",0);
     button(794,532,122,"Esc    Back",0);
     if (!recording()) button(806,578,110,"F2   Keys",0);
-    snprintf(text,sizeof text,"%.10s  Play / pause     %.8s / %.8s  Step     %.8s / %.8s  Seek     %.8s / %.8s  Mark     %.8s  Hide",
+    snprintf(text,sizeof text,"%.10s  Play / pause     %.8s / %.8s  Step     %.8s / %.8s  Seek     %.8s / %.8s  Mark     %.8s  PNG",
              KEY_NAME(SPACE),KEY_NAME(COMMA),KEY_NAME(PERIOD),KEY_NAME(LEFT),KEY_NAME(RIGHT),
-             KEY_NAME(I),KEY_NAME(O),KEY_NAME(H));
+             KEY_NAME(I),KEY_NAME(O),KEY_NAME(F12));
     label(44,594,16,WHITE,text);
     snprintf(text,sizeof text,"%.7s %.7s %.7s %.7s  %s     %.7s / %.7s  %s     %.7s  Camera     %.7s  Reset",
              KEY_NAME(W),KEY_NAME(A),KEY_NAME(S),KEY_NAME(D),
@@ -1423,15 +1423,25 @@ static void playback(void)
         }
         if (target && target!=stage) SDL_DestroyTexture(target);
         snapshot = 0;
-        if (shot) {
+        int saved = 0;
+        if (shot && SDL_CreateDirectory(dir)) {
             for (int i=1; i<=9999; i++) {
                 snprintf(path,sizeof path,"%s/photo-%04d.png",dir,i);
                 if (SDL_GetPathInfo(path,&info)) continue;
-                if (SDL_SavePNG(shot,path)) port_log("Saved photo: %s\n",path);
+                if (SDL_SavePNG(shot,path)) {
+                    port_log("Saved photo: %s\n",path);
+                    snprintf(video_notice,sizeof video_notice,"Saved Replays/photo-%04d.png",i);
+                    saved = 1;
+                }
                 break;
             }
-            SDL_DestroySurface(shot);
         }
+        if (shot) SDL_DestroySurface(shot);
+        if (!saved) {
+            snprintf(video_notice,sizeof video_notice,"Could not save screenshot");
+            port_log("Screenshot failed in %s: %s\n",dir,SDL_GetError());
+        }
+        video_notice_until = port_now_us()+2200000;
     }
     if (capture && recording()) camera = next_camera;
     if (!hidden && !photo) transport();
@@ -1442,7 +1452,7 @@ static void playback(void)
                  KEY_NAME(W),KEY_NAME(A),KEY_NAME(S),KEY_NAME(D),KEY_NAME(X),KEY_NAME(LCTRL),KEY_NAME(Q),KEY_NAME(E),KEY_NAME(Z),KEY_NAME(C));
         label(44,570,17,ACCENT,line);
         snprintf(line,sizeof line,"%.10s  Save PNG     %.10s  Video     %.10s  Reset     %.10s  Hide     F2  Keys     Esc  Return",
-                 KEY_NAME(RETURN),KEY_NAME(V),KEY_NAME(R),KEY_NAME(H));
+                 KEY_NAME(F12),KEY_NAME(V),KEY_NAME(R),KEY_NAME(H));
         label(44,602,17,WHITE,line);
     }
     if (!hidden && !recording() && us < video_notice_until) {

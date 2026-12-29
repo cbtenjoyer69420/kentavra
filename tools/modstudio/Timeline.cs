@@ -70,7 +70,9 @@ partial class PoseEditor
     void Timeline()
     {
         var clips = Choice();
-        clips.Items.AddRange(Rig.Examples);
+        if (ws != null) clips.Items.Add("Game - Walk");
+        clips.Items.AddRange(Rig.Examples.Select(s => "Example - " + s).ToArray());
+        clips.DropDownWidth = 230;
         clips.Items.Add("Current mod");
         clips.SelectedIndex = 0;
         Put(clips, 873, 480, 155);
@@ -80,7 +82,9 @@ partial class PoseEditor
             string path = fromMod && ws != null ? Path.Combine(ws.mod, "PBA", "pose.krg") : null;
             Res.Check(!fromMod || File.Exists(path), "The connected mod has no PBA\\pose.krg.");
             byte[] data = path == null ? null : File.ReadAllBytes(path);
-            var next = fromMod ? Rig.Decode(data) : Rig.Preset(clips.Text);
+            var next = fromMod ? Rig.Decode(data) : clips.Text == "Game - Walk"
+                ? new NativeMotion(ws, motionArchive, suit.SelectedIndex, 1).Capture()
+                : Rig.Preset(clips.Text.Substring("Example - ".Length));
             if (!Discard())
                 return;
             rig = next;

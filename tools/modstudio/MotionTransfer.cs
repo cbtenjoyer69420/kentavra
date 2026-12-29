@@ -118,7 +118,7 @@ class MotionTransfer : ToolPanel
     RigPreview view;
     List<Func<Rig>> readers = new List<Func<Rig>>();
     bool loading;
-    public MotionTransfer(Workspace ws, Rig current, int selected, SuitSprites sprites) : base("Copy motion to this animation", 888, 477)
+    public MotionTransfer(Workspace ws, Rig current, int selected, SuitSprites sprites, int model = 1, Archive staged = null) : base("Copy motion to this animation", 888, 477)
     {
         target = current;
         LabelAt("Source animation", 10, 5, 300);
@@ -132,6 +132,11 @@ class MotionTransfer : ToolPanel
 
         if (ws != null)
         {
+            for (int i = 0; i < NativeMotion.Actions.Length; i++)
+            {
+                int action = i;
+                AddSource("Game - " + NativeMotion.Actions[i], () => new NativeMotion(ws, staged, model, action).Capture());
+            }
             string folder = Path.Combine(ws.mod, "PBA", "Clips");
             if (Directory.Exists(folder))
                 foreach (var path in Directory.GetFiles(folder, "*.krg").OrderBy(f => f))
@@ -282,7 +287,7 @@ partial class PoseEditor
     void CopyMotion()
     {
         Stop();
-        using (var panel = new MotionTransfer(ws, rig, joint, showArt.Checked ? sprites : null))
+        using (var panel = new MotionTransfer(ws, rig, joint, showArt.Checked ? sprites : null, suit.SelectedIndex, motionArchive))
         {
             if (panel.ShowDialog(this) != DialogResult.OK)
                 return;

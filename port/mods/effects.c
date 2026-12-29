@@ -460,9 +460,9 @@ int port_fx_blit(const uchar *bits, long x0, long y0, long w, long h, const ucha
 }
 
 /* Reuse the effects palette cache for the external suit's PNGs. */
-const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror)
+const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror, unsigned char **lights)
 {
-    FxPic *p = port_pba_part(view, joint, mirror);
+    FxPic *p = port_pba_part(view, joint, mirror, lights);
     ulong key;
     if (!p || !(key = pal_key()))
         return NULL;

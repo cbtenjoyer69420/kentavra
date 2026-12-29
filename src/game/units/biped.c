@@ -23,6 +23,14 @@
 #include "g7_b.h"     /* added at the G5-G8 merge */
 #include "g8_a.h"     /* added at the G5-G8 merge */
 
+#ifndef TN_WATCOM_ABI
+#include "pba.h"
+static int studio_pose;
+static long studio_parts[6][3];
+#else
+#define studio_pose 0
+#endif
+
 /* ------------------------------------------------------------------ module statics */
 #ifndef TN_LINK_ORIGINAL_DATA
 fix bp_cs[2];            /* 0x3924B0 cos, sin of the heading */
@@ -173,7 +181,7 @@ uchar biped_27E514(uchar *st, long now, long leg)
             b = bp_cur;
             if (game_player_entity == BP_ENT(b)) {
                 game_441361++;
-                snd_play_step(leg, BP_B(LEG(b, leg), 0x17), BP_L(b, 0x2EA));
+                if (!studio_pose) snd_play_step(leg, BP_B(LEG(b, leg), 0x17), BP_L(b, 0x2EA));
                 b = bp_cur;
                 if (BP_L(b, 0x2EA) >= BP_L(b, 0x207) && BP_B(LEG(b, leg), 0x17) == 3)
                     sfx_28DC50(ST_TGT(st), 0);
@@ -812,7 +820,8 @@ void biped_2800BC(fix *pos, fix *dur, long leg)
     if (BP_L(b, 5) > 4 || game_player_entity == BP_ENT(b)) {
         for (i = 0; i < 6; i++) {
             tff.caller = BP_ENT(bp_cur);
-            FF_terrain(MUL6(pos[0]), MUL6(pos[1]), MUL6(J(8)[2]), 0, &tff);
+            if (studio_pose) tff.g_height = 0;
+            else FF_terrain(MUL6(pos[0]), MUL6(pos[1]), MUL6(J(8)[2]), 0, &tff);
             h = tff.g_height / 6;
             a = h - BP_L(bp_cur, 0x2D2);
             if (a < 0)
@@ -836,7 +845,7 @@ void biped_2800BC(fix *pos, fix *dur, long leg)
         pos[2] = h;
     } else
         pos[2] = BP_L(b, 0x2D2);
-    if (game_player_entity == BP_ENT(bp_cur))
+    if (!studio_pose && game_player_entity == BP_ENT(bp_cur))
         BP_B(LEG(bp_cur, leg), 0x17) = biped_27E250(pos[0], pos[1], pos[2], &tff);
 }
 
@@ -931,7 +940,7 @@ void biped_280544(void)
 /* shoulders, elbows and hands; the arms swing against the opposite foot */
 void biped_28059C(void)
 {
-    uchar inhelm = helm_263410(J(8)[0], J(8)[1]);
+    uchar inhelm = studio_pose ? 0 : helm_263410(J(8)[0], J(8)[1]);
     fix o[3], up[3], tmp[3], *sh, *el, *hd, *v, *f, dxy, s1;
     ushort a, a2;
     long i, r;
@@ -1077,7 +1086,8 @@ void BipedIdleTurn(short ent, fix dt, long now)
 
     /* pelvis height */
     tff.caller = ent;
-    FF_terrain(MUL6(e->x), MUL6(e->y), MUL6(e->z), 0, &tff);
+    if (studio_pose) tff.g_height = 0;
+    else FF_terrain(MUL6(e->x), MUL6(e->y), MUL6(e->z), 0, &tff);
     g = tff.g_height / 6;
     BP_L(b, 0x2D2) = g;
     top = e->z - g - 0xE60;
@@ -1104,7 +1114,7 @@ void BipedIdleTurn(short ent, fix dt, long now)
     if (BP_L(b, 0x2CA) - g > BP_L(bp_cur, 0x2F6))
         BP_B(bp_cur, 4) = 2;                  /* in the air */
     else if (BP_B(bp_cur, 4) == 2) {
-        if (ent == game_player_entity && BP_L(bp_cur, 0x2D6) < 0)
+        if (!studio_pose && ent == game_player_entity && BP_L(bp_cur, 0x2D6) < 0)
             snd_play_step(2, biped_27E250(e->x, e->y, e->z, 0), -BP_L(bp_cur, 0x2D6));
         if (BP_L(bp_cur, 0x2D6) < -0x20000)
             BP_B(bp_cur, 4) = 1;              /* hard landing */
@@ -1273,6 +1283,10 @@ void biped_2814E4(short ent, fix dt, long now)
  * +8 pointer to the 16-byte segment entries (Ref at +4) */
 static uchar *bp_seg(void *skel, long seg)
 {
+#ifndef TN_WATCOM_ABI
+    if (studio_pose && (unsigned long)seg < 6)
+        return (uchar *)studio_parts[seg];
+#endif
     return RefGet(*(Ref *)(*(uchar **)((uchar *)skel + 8) + 16 * seg + 4));
 }
 
@@ -1496,3 +1510,66 @@ void biped_28213C(short ent, short *box)
     box[2] = (short)((hi + sz) >> 16);
     g3_free_point(p);
 }
+
+#ifndef TN_WATCOM_ABI
+/* Only the isolated Studio worker calls this. Supply the entity trajectory,
+ * flat floor and sprite metrics, leaving gait, step and IK to the game. */
+int port_sample_biped(const PbaSampleRequest *req, int out[][PBA_SAMPLE_FIELDS])
+{
+    enum { STAND, WALK, RUN, LEFT, RIGHT, BACK, CROUCH, LOW, JUMP, SQUAD_CROUCH };
+    short ent = 1;
+    GameEntity *e = &G3B_ENT(ent);
+    uchar *b;
+    int action = req->action;
+    long speed, dx = 0, dy = 0;
+    if (req->model < 0 || req->model > 10 || req->size < 6 || req->size > 17 ||
+        action < STAND || action > SQUAD_CROUCH || req->height < 1 || req->height > 655360 ||
+        req->width < 128 || req->width > 512) return 0;
+    for (int i = 0; i < 6; ++i) {
+        if (req->length[i] < 1024 || req->length[i] > 24000) return 0;
+        studio_parts[i][1] = req->width;
+        studio_parts[i][2] = req->length[i];
+    }
+    studio_pose = 1;
+    game_low_mem = 0;
+    game_player_entity = ent;
+    game_442439 = 0x10000;
+    memset(e, 0, sizeof *e);
+    e->slot = 1;
+    e->type = 15;
+    e->z = req->height / 6;
+    e->x = e->y = 0x100000;
+    PBAT_L(e->type, 0x22) = req->height;
+    memset(&game_pba[1], 0, sizeof game_pba[1]);
+    b = BIPED_OF(ent);
+    BP_L(b, 0) = req->model;
+    BP_W(b, 0x21B) = ent;
+    biped_2817B0(b, req->size);
+    biped_27EE34(ent);
+    speed = BP_L(b, 0x20B) * (action == RUN ? 17 : 7) / 10;
+    if (action == WALK || action == RUN) dx = speed;
+    if (action == BACK) dx = -speed;
+    if (action == LEFT || action == RIGHT) dy = action == LEFT ? -speed : speed;
+    for (int i = -100; i < PBA_SAMPLE_COUNT; ++i) {
+        e->x += dx / 50;
+        e->y += dy / 50;
+        if (action == CROUCH || action == LOW || action == SQUAD_CROUCH) {
+            if (i == 3) {
+                /* Player toggle in playkey.c and the squad stance in aiperc.c. */
+                if (action == CROUCH) biped_27E8FC(ent, 0xCCC, 0x8000);
+                else biped_27E99C(ent, action == LOW);
+            }
+            if (i == 34) biped_27EA60(ent);
+        }
+        if (action == JUMP && i >= 3 && i <= 43)
+            e->z = req->height / 6 + (i - 3) * (43 - i) * 90;
+        biped_2814E4(ent, 65536 / 50, (i + 101) * 20 * 66);
+        BipedComputePose(b, 100);
+        if (i < 0) continue;
+        out[i][0] = pba_motion_state(b);
+        out[i][1] = BP_L(STEP(b, 0), ST_START);
+        for (int j = 0; j < 48; ++j) out[i][2 + j] = bp_joints[j];
+    }
+    return 1;
+}
+#endif

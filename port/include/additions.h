@@ -10,9 +10,16 @@ typedef struct {
 } ExtraPilot;
 enum { ROUND_LIMIT = 32, ART_W = 160, ART_H = 96 };
 enum { ROUND_RAY, ROUND_BOLT, ROUND_ORBIT, ROUND_PULSE };
+enum { ROUND_SIDE = 32, ROUND_PIXELS = ROUND_SIDE * ROUND_SIDE };
+typedef struct {
+    unsigned radius_mm, fuse, turn, boost, trail, size, duration, interval;
+    unsigned attenuate, sound, flight, impact;
+    unsigned char art[16 * ROUND_PIXELS];
+} RoundStyle;
 typedef struct {
     char name[32];
     unsigned mode, effect, power, speed, gravity, radius, wait, color, width, falloff, filter, impulse;
+    const RoundStyle *style;
 } ModRound;
 extern ModRound mod_rounds[ROUND_LIMIT];
 

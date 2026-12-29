@@ -13,6 +13,7 @@ class SuitEditor : ToolPanel
     bool dirty, loading = true;
     Label note, stats;
     Button play;
+    readonly ToolTip tips = new ToolTip();
     public SuitEditor(Workspace w) : base("Suit setup - " + Path.GetFileName(w.mod), 940, 452)
     {
         ws = w;
@@ -23,7 +24,7 @@ class SuitEditor : ToolPanel
         LabelAt("Preview", 10, 8, 77);
         var clips = new[]
         {
-            "Native gait (approx.)",
+            "Game walk",
             "Fallback pose"
         }.Concat(ClipLibrary.Titles).ToArray();
         animation = Choice(clips, 94, 13, 237);
@@ -96,6 +97,7 @@ class SuitEditor : ToolPanel
 
     void LoadClip()
     {
+        tips.SetToolTip(stats, "");
         Rig rig;
         int id = animation.SelectedIndex;
         string path = id == 0 ? null : id == 1 ? Path.Combine(ws.mod, "PBA", "pose.krg") : ClipLibrary.Binding(ws, id - 2);
@@ -108,9 +110,27 @@ class SuitEditor : ToolPanel
 
         if (!File.Exists(path))
         {
-            if (id > 0)
-                title = animation.Text + " unassigned, native preview";
-            rig = SuitSpec.NativePreview(arms.SelectedIndex == 1, legs.SelectedIndex == 1);
+            int state = id >= 2 ? id - 1 : 2;
+            int action = new[] { 0, 0, 1, 2, 6, 7, 8, 8, 8 }[state];
+            title = "Game - " + ClipLibrary.Titles[state - 1];
+            try
+            {
+                var take = new NativeMotion(ws, null, model.SelectedIndex, action, 11, basis.SelectedIndex);
+                if (state >= 4)
+                    Res.Check(take.Phase(state), "Missing game state.");
+                rig = take.Capture();
+            }
+            catch (Exception ex)
+            {
+                title = "Example - Walk (game motion unavailable)";
+                tips.SetToolTip(stats, ex.Message);
+                rig = Rig.Gait(false);
+            }
+            if (arms.SelectedIndex == 1 || legs.SelectedIndex == 1)
+            {
+                rig = SuitSpec.NativePreview(arms.SelectedIndex == 1, legs.SelectedIndex == 1, rig);
+                title += " (extra limbs approximate)";
+            }
         }
         else
             rig = Rig.Decode(File.ReadAllBytes(path));
@@ -134,7 +154,7 @@ class SuitEditor : ToolPanel
                 view.Invalidate();
             }
 
-            if (sender == arms || sender == legs)
+            if (sender == arms || sender == legs || sender == model || sender == basis)
                 LoadClip();
         });
     }
@@ -158,6 +178,8 @@ class SuitEditor : ToolPanel
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+            tips.Dispose();
         if (disposing && view.Art != null)
             view.Art.Dispose();
         base.Dispose(disposing);

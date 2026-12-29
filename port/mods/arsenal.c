@@ -17,6 +17,8 @@ typedef struct {
     int owner, body, wait, after;
     double reach, pending;
     Vec pos, dir, from;
+    int target, target_body;
+    double age;
 } Shot;
 enum { CAPACITY=256 };
 static Shot shots[CAPACITY];
@@ -103,13 +105,14 @@ int arsenal_ready(const ExtraWeapon *w, uchar *record, void *store)
 }
 
 /* A nonzero return is a collision. -1 includes terrain and map boundaries. */
-static int cast(Vec *start,Vec direction,double meters,int body)
+static int cast(Vec *start,Vec direction,double meters,int body,const ModRound *round)
 {
     fix x[3]={start->x*65536,start->y*65536,start->z*65536};
     fix d[3]={direction.x*65536,direction.y*65536,direction.z*65536};
     long ground=0,wall=0;
     bool hit=0;
-    int r=EDMS_cast_projectile(x,d,0x640000,0,0x1000,(fix)(meters*65536),
+    fix size=round->style ? (fix)(round->style->radius_mm*65536/1000) : 0x1000;
+    int r=EDMS_cast_projectile(x,d,0x640000,0,size,(fix)(meters*65536),
                                body,body,&ground,&wall,&hit);
     Vec end=mul((Vec){x[0],x[1],x[2]},1./65536);
     if (!hit && r<1) {
@@ -160,15 +163,44 @@ static void impact(Shot *s,int direct)
 {
     const ModRound *p=s->weapon->round;
     if (trace) port_log("Impact %s entity %d at %.1f %.1f %.1f\n",p->name,direct,s->pos.x,s->pos.y,s->pos.z);
-    if (direct>0) apply(s,direct,p->power);
+    unsigned power=p->power;
+    /* Same distance curve as weapphys_2D9540, applied to damage only. */
+    if (p->style && p->style->attenuate && p->effect==0 &&
+        (p->mode==ROUND_RAY || p->mode==ROUND_BOLT)) {
+        int pct=100-(int)(100*s->reach/s->weapon->meters);
+        if (pct>25) power=power*(116-pct*2/3)/100;
+    }
+    if (direct>0) apply(s,direct,power);
     if (p->radius) {
         for (int e=game_entities[0].f05; e; e=ENT(e)->f07) {
             if (e==direct || ENT(e)->cls<1 || ENT(e)->cls>4) continue;
             double d=length(sub(center(e),s->pos));
-            if (d<=p->radius) apply(s,e,p->falloff ? (unsigned)(p->power*(1-d/p->radius)+.5) : p->power);
+            if (d<=p->radius) apply(s,e,p->falloff ? (unsigned)(power*(1-d/p->radius)+.5) : power);
         }
     }
-    s->after=p->mode==ROUND_ORBIT ? 330 : 140;
+    s->after=p->style ? p->style->duration : p->mode==ROUND_ORBIT ? 330 : 140;
+    if (p->style && p->style->sound && s->owner==game_player_entity)
+        SndPlay(U16(WT(p->style->sound),0x16),0,0xff,1,-1,128,0);
+}
+
+static Vec aim_center(int target,Vec fallback);
+static Vec steer(Shot *s,const RoundStyle *style,double t)
+{
+    double speed=length(s->dir);
+    Vec forward=unit(s->dir);
+    if (style->turn && alive(s->target) && ENT(s->target)->body==s->target_body) {
+        Vec desired=unit(sub(aim_center(s->target,center(s->target)),s->pos));
+        double dot=forward.x*desired.x+forward.y*desired.y+forward.z*desired.z;
+        double angle=acos(fmax(-1.,fmin(1.,dot))), limit=style->turn*.01745329252*t;
+        if (angle<=limit) forward=desired;
+        else {
+            Vec normal=sub(desired,mul(forward,dot));
+            if (length(normal)<.00001)
+                normal=fabs(forward.z)<.9 ? (Vec){-forward.y,forward.x,0} : (Vec){forward.z,0,-forward.x};
+            forward=add(mul(forward,cos(limit)),mul(unit(normal),sin(limit)));
+        }
+    }
+    return mul(forward,fmin(4000.,speed+style->boost*t));
 }
 
 static void advance(Shot *s,int ms)
@@ -190,28 +222,40 @@ static void advance(Shot *s,int ms)
         s->dir=unit((Vec){.005,0,-1});
         s->from=sub(s->pos,mul(s->dir,120));
         Vec end=s->from;
-        int e=cast(&end,s->dir,124,s->body);
+        int e=cast(&end,s->dir,124,s->body,p);
         if (e) s->pos=end;
         impact(s,e);
     } else if (p->mode==ROUND_RAY) {
-        int e=cast(&s->pos,s->dir,s->reach,s->body);
+        int e=cast(&s->pos,s->dir,s->reach,s->body,p);
+        s->reach=fmax(0.,s->reach-length(sub(s->pos,s->from)));
         impact(s,e);
     } else {
         s->pending+=ms*.001;
         s->from=s->pos;
         while (s->pending>0) {
             double t=fmin(s->pending,.025);
-            Vec step=mul(s->dir,t);
+            const RoundStyle *style=p->style;
+            double fuse=style && style->fuse ? style->fuse*.001 : 0;
+            if (fuse) t=fmin(t,fmax(0.,fuse-s->age));
+            int expires=fuse && s->age+t>=fuse-1e-9;
+            Vec velocity=style && (style->turn || style->boost) ? steer(s,style,t) : s->dir;
+            Vec step=mul(velocity,t);
             step.z-=p->gravity*.05*t*t;
             double n=length(step);
-            if (n<.11 && t<.025) break;
+            if (!expires && n<.11 && t<.025) break;
+            s->age+=t;
+            s->dir=velocity;
             s->pending-=t;
             s->dir.z-=p->gravity*.1*t;
-            if (n<.1) continue;
+            if (n<.1) {
+                if (expires) { impact(s,0); break; }
+                continue;
+            }
             n=fmin(n,s->reach);
-            int e=cast(&s->pos,unit(step),n,s->body);
-            s->reach-=n;
-            if (e || s->reach<.1) { impact(s,e); break; }
+            Vec old=s->pos;
+            int e=cast(&s->pos,unit(step),n,s->body,p);
+            s->reach-=fmin(n,length(sub(s->pos,old)));
+            if (e || expires || s->reach<.1) { impact(s,e); break; }
         }
     }
 }
@@ -225,9 +269,9 @@ void arsenal_tick(ulong dt)
 
 /* Aim at the same sphere EDMS tests, then lead a moving lock and compensate
  * gravity over the flight time. An orbital designation stays fixed on the terrain. */
-static Vec locked_direction(Vec origin,int target,const ModRound *p,Vec fallback)
+static Vec aim_center(int target,Vec fallback)
 {
-    fix a[3],vx,vy,vz;
+    fix a[3];
     int body=ENT(target)->body;
     int i=body>0 && body<EDMS_MAX_OBJ ? edms_ph2on[body] : -1;
     Vec pos;
@@ -238,18 +282,31 @@ static Vec locked_direction(Vec origin,int target,const ModRound *p,Vec fallback
         if (!interact_298864(target,a)) return fallback;
         pos=world(a[0],a[1],a[2]+biped_27ED34(target));
     }
-    Vec delta=sub(pos,origin);
+    return pos;
+}
+
+static Vec locked_direction(Vec origin,int target,const ModRound *p,Vec fallback)
+{
+    fix vx,vy,vz;
+    Vec delta=sub(aim_center(target,add(origin,fallback)),origin);
     if (p->mode==ROUND_ORBIT || (p->mode==ROUND_RAY && !p->wait)) return delta;
     physics_2D3E74(target,&vx,&vy,&vz);
     Vec velocity=world(vx,vy,vz);
     delta=add(delta,mul(velocity,p->wait*.001));
     if (p->mode!=ROUND_BOLT) return delta;
     double t=length(delta)/p->speed;
+    double accel=p->style ? p->style->boost : 0;
     Vec aim=delta;
     for (int k=0;k<12;k++) {
         Vec next=add(delta,mul(velocity,t));
         next.z+=.05*p->gravity*t*t;
         double flight=length(next)/p->speed;
+        if (accel) {
+            double limit=(4000.-p->speed)/accel;
+            double dist=(p->speed+4000.)*.5*limit;
+            flight=length(next)>dist ? limit+(length(next)-dist)/4000. :
+                   (sqrt((double)p->speed*p->speed+2*accel*length(next))-p->speed)/accel;
+        }
         if (flight>300 || flight>t*2+.01) break;
         aim=next;
         if (fabs(flight-t)<.0001) break;
@@ -298,10 +355,11 @@ int arsenal_fire(const ExtraWeapon *w,uchar *record,void *store,int owner,
         double a=w->spread*.00174532925*(w->count==1 ? 0 : sqrt(j/(w->count-1.)));
         Vec radial=add(mul(side,cos(angle)),mul(up,sin(angle)));
         Vec dir=unit(add(mul(axis,cos(a)),mul(radial,sin(a))));
-        *s=(Shot){w,owner,ENT(owner)->body,p->wait,0,w->meters,0,origin,dir,origin};
+        *s=(Shot){w,owner,ENT(owner)->body,p->wait,0,w->meters,0,origin,dir,origin,0,0,0};
+        if (alive(target)) { s->target=target; s->target_body=ENT(target)->body; }
         if (p->mode==ROUND_BOLT) s->dir=mul(dir,p->speed);
         if (p->mode==ROUND_ORBIT) {
-            if (!cast(&s->pos,dir,s->reach,s->body))
+            if (!cast(&s->pos,dir,s->reach,s->body,p))
                 s->pos=add(origin,mul(dir,fmin(length(delta),s->reach)));
         }
         advance(s,0);
@@ -353,6 +411,17 @@ static int project(Surface *f,Vec point,int *x,int *y)
     return 1;
 }
 
+static void round_sprite(Surface *f,int x,int y,const uchar *pixels,int size)
+{
+    for (int j=0; j<size; ++j) {
+        int sy=j*ROUND_SIDE/size;
+        for (int i=0; i<size; ++i) {
+            int c=pixels[sy*ROUND_SIDE+i*ROUND_SIDE/size];
+            if (c) pixel(f,x+i-size/2,y+j-size/2,c);
+        }
+    }
+}
+
 void arsenal_draw(void *view,uchar *bits,int stride,int width,int height,unsigned *tc,const uchar *rows)
 {
     if (!extra_weapon_count || !bits || width<=0 || height<=0 || stride<width) return;
@@ -389,12 +458,42 @@ void arsenal_draw(void *view,uchar *bits,int stride,int width,int height,unsigne
         if (!project(&f,s->pos,&x,&y)) continue;
         int size=p->width*scale;
         if (!s->wait && p->mode!=ROUND_PULSE) {
-            int visible=project(&f,s->from,&a,&b);
+            Vec start=s->from;
+            if (p->style && p->mode==ROUND_BOLT) {
+                double trail=fmin(p->style->trail,s->weapon->meters-s->reach);
+                start=sub(s->pos,mul(unit(s->dir),trail));
+            }
+            int visible=project(&f,start,&a,&b);
             if (held && w==s->weapon && p->mode==ROUND_RAY && s->owner==game_player_entity) {
                 a=mx; b=my; visible=1;
             }
-            if (visible) line(&f,a,b,x,y,p->color,size);
+            if (visible && !(p->mode==ROUND_BOLT && p->style && !p->style->trail))
+                line(&f,a,b,x,y,p->color,size);
             else if (p->mode==ROUND_ORBIT) line(&f,x,0,x,y,p->color,size);
+        }
+        if (p->style && !s->wait) {
+            const RoundStyle *v=p->style;
+            int diameter=v->size*scale;
+            if (p->mode==ROUND_PULSE) { x=width/2; y=height/2; }
+            if (s->after && v->impact) {
+                unsigned k=(v->duration-s->after)*v->impact/v->duration;
+                round_sprite(&f,x,y,v->art+(v->flight+k)*ROUND_PIXELS,diameter);
+                continue;
+            }
+            if (!s->after && v->flight) {
+                unsigned k=((unsigned)(s->age*1000+.5)/v->interval)%v->flight;
+                round_sprite(&f,x,y,v->art+k*ROUND_PIXELS,diameter);
+                continue;
+            }
+            if (s->after) {
+                double t=1.-(double)s->after/v->duration;
+                int radius=(int)((.25+t)*diameter);
+                for (int j=0; j<32; j++) {
+                    double u=j*.19634954,v2=(j+1)*.19634954;
+                    line(&f,x+cos(u)*radius,y+sin(u)*radius,x+cos(v2)*radius,y+sin(v2)*radius,p->color,scale);
+                }
+                continue;
+            }
         }
         int r=s->wait ? scale*(6+s->wait/150%6) : s->after ? size+scale*4 : size;
         if (p->mode==ROUND_PULSE) { x=width/2; y=height/2; r=scale*(150-s->after)/3; }

@@ -40,8 +40,8 @@ FxAnim *port_obj_set(unsigned short res);   /* the objects pack's frames of res 
 typedef struct { int suit, angle, member, slot; unsigned tick; } PbaView;
 extern int port_pba_replay_player;
 int port_pba_loaded(void);
-FxPic *port_pba_part(const PbaView *view, int joint, int *mirror);
-const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror);
+FxPic *port_pba_part(const PbaView *view, int joint, int *mirror, unsigned char **lights);
+const FxPic *port_pba_sprite(const PbaView *view, int joint, int *mirror, unsigned char **lights);
 int port_obj_loaded(void);                  /* resources in the loaded objects pack */
 unsigned char *port_png_indexed(const char *path, int *w, int *h);  /* an indexed PNG's colour
                                              * numbers, w * h (malloc'd), or NULL */

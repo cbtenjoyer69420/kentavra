@@ -10,6 +10,19 @@ class RigPreview : PictureBox
     public SuitSprites Art;
     public Rig Clip { get; private set; }
 
+    // The game preview can show unrounded joint positions and vertical travel.
+    public double[][][] GameFrames;
+    public Action<int> PositionChanged;
+    int offset;
+    public void Seek(int ms)
+    {
+        offset = ms;
+        clock.Reset();
+        if (timer.Enabled)
+            clock.Start();
+        Invalidate();
+    }
+
     float zoom = 1, fit = 1;
     double angle = -.72;
     int last, selected;
@@ -43,12 +56,21 @@ class RigPreview : PictureBox
 
     public void SetClip(Rig clip, int highlight = -1)
     {
+        offset = 0;
+        GameFrames = null;
         Clip = clip;
         selected = highlight;
         fit = clip == null ? 1 : clip.FitScale(ClientSize, 1);
         clock.Reset();
         if (timer.Enabled)
             clock.Start();
+        Invalidate();
+    }
+
+    public void ShowFrames(double[][][] frames)
+    {
+        GameFrames = frames;
+        fit = frames == null ? Clip.FitScale(ClientSize, 1) : Rig.FitPoints(frames.SelectMany(frame => frame), ClientSize, 1);
         Invalidate();
     }
 
@@ -65,8 +87,13 @@ class RigPreview : PictureBox
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (Clip != null)
-            Clip.DrawPreview(e.Graphics, Art, ClientSize, angle, fit * zoom, (int)(clock.ElapsedMilliseconds % Clip.Period), selected);
+        if (Clip == null)
+            return;
+        int ms = (int)((offset + clock.ElapsedMilliseconds) % Clip.Period);
+        if (PositionChanged != null)
+            PositionChanged(ms);
+        var points = GameFrames == null ? null : GameFrames[ms / 20];
+        Clip.DrawPreview(e.Graphics, Art, ClientSize, angle, fit * zoom, ms, selected, points);
     }
 
     protected override void Dispose(bool disposing)
@@ -83,26 +110,32 @@ partial class Rig
     // and every key once so cycling the clip never pumps the camera zoom.
     public float FitScale(Size size, float maximum)
     {
-        double width = 1, height = 1;
         int ms = 0;
+        var poses = new System.Collections.Generic.List<double[]>();
         foreach (var key in Keys)
         {
-            foreach (var p in Sample(ms))
-            {
-                double r = Math.Sqrt(p[0] * p[0] + p[1] * p[1]);
-                width = Math.Max(width, r);
-                height = Math.Max(height, Math.Abs(p[2]) + .28 * r);
-            }
-
+            poses.AddRange(Sample(ms));
             ms += key.Ms;
         }
-
-        return (float)Math.Min(maximum, Math.Min(size.Width / (2 * (width + 24)), size.Height / (2 * (height + 24))));
+        return FitPoints(poses, size, maximum);
     }
 
-    public void DrawPreview(Graphics g, SuitSprites sprites, Size size, double angle, float zoom, int ms, int selected)
+    public static float FitPoints(System.Collections.Generic.IEnumerable<double[]> poses, Size size, float maximum)
     {
-        var p = Sample(ms);
+        double width = 1, height = 1;
+        foreach (var p in poses)
+        {
+            double r = Math.Sqrt(p[0] * p[0] + p[1] * p[1]);
+            width = Math.Max(width, r);
+            height = Math.Max(height, Math.Abs(p[2]) + .28 * r);
+        }
+
+        return (float)Math.Min(maximum, Math.Min(size.Width / (2 * (width + 24)), size.Height / (2 * (height + 68))));
+    }
+
+    public void DrawPreview(Graphics g, SuitSprites sprites, Size size, double angle, float zoom, int ms, int selected, double[][] points = null)
+    {
+        var p = points ?? Sample(ms);
         double c = Math.Cos(angle), s = Math.Sin(angle);
         Func<double[], PointF> project = q => new PointF((float)(size.Width / 2 + zoom * (c * q[0] - s * q[1])), (float)(size.Height / 2 - zoom * (q[2] * .97 - .24 * (s * q[0] + c * q[1]))));
         Func<double[], double> depth = q => s * q[0] + c * q[1] + .24 * q[2];

@@ -35,7 +35,7 @@ partial class PoseEditor : StudioForm
     {
         Text = "Onion skin"
     };
-    string preset = "Walk";
+    string preset = "Example - Walk";
     View view = new View();
     ListBox tree = new ListBox
     {
@@ -55,6 +55,7 @@ partial class PoseEditor : StudioForm
         Interval = 20
     };
     Stopwatch clock = new Stopwatch();
+    Timer lights = new Timer { Interval = 125 };
     int joint, frame, start;
     bool busy, dirty, drag;
     float zoom = 1, scale;
@@ -101,6 +102,7 @@ partial class PoseEditor : StudioForm
     public PoseEditor(Workspace workspace, Archive staged = null, Rig weapon = null)
     {
         ws = workspace;
+        motionArchive = staged;
         mods = ws == null ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Mods") : Path.GetDirectoryName(ws.mod);
         Text = "PBA Posture and Animation - Kentavra Mod Studio";
         ClientSize = new Size(1150, 714);
@@ -177,7 +179,8 @@ partial class PoseEditor : StudioForm
         camera.SelectedIndex = 0;
         Put(camera, 873, 15, 254);
         LabelAt("Attachments", 10, 65, 105);
-        Put(tree, 16, 97, 213, 356);
+        Put(tree, 16, 97, 213, 315);
+        Put(ActionButton("Game motion...", OpenNative), 16, 424, 213);
         Put(ActionButton("New animation...", NewAnimation), 16, 465, 213);
         Put(ActionButton("Animations and slots...", OpenLibrary), 16, 506, 213);
         Put(ActionButton("Add child", () => AddNode(joint + 1)), 16, 554, 103);
@@ -302,6 +305,12 @@ partial class PoseEditor : StudioForm
                 Change();
             }
         };
+        lights.Tick += delegate
+        {
+            if (!timer.Enabled && sprites != null && sprites.HasLights && showArt.Checked)
+                view.Invalidate();
+        };
+        lights.Start();
         timer.Tick += delegate
         {
             double elapsed = clock.ElapsedMilliseconds * rate;
@@ -325,11 +334,24 @@ partial class PoseEditor : StudioForm
                 c.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             else if (c.Left >= 866)
                 c.Anchor = AnchorStyles.Right | (c.Top >= 600 ? AnchorStyles.Bottom : AnchorStyles.Top);
-            else if (c.Top >= 465)
+            else if (c.Top >= 424)
                 c.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
         }
         view.Resize += delegate { view.Invalidate(); };
         strip.Resize += delegate { strip.Invalidate(); };
+        if (weapon == null && ws != null)
+        {
+            try
+            {
+                rig = new NativeMotion(ws, staged, suit.SelectedIndex, 1).Capture();
+                preset = "Game - Walk (" + suit.Text + ")";
+            }
+            catch (Exception ex)
+            {
+                preset = "Example - Walk (game motion unavailable)";
+                tips.SetToolTip(state, ex.Message);
+            }
+        }
         ResetRig();
     }
 
@@ -337,6 +359,7 @@ partial class PoseEditor : StudioForm
     {
         if (disposing)
         {
+            lights.Dispose();
             timer.Dispose();
             tips.Dispose();
             if (tree.ContextMenuStrip != null)

@@ -205,7 +205,7 @@ class Arsenal
     public static int[] Decode(byte[] b, bool ammo)
     {
         int n = ammo ? 12 : 14;
-        Res.Check(b.Length >= 36 + n * 2 && Encoding.ASCII.GetString(b, 0, 4) == (ammo ? "KPR1" : "KWP2"), "Invalid profile format.");
+        Res.Check(b.Length >= 36 + n * 2 && (Encoding.ASCII.GetString(b, 0, 4) == (ammo ? "KPR1" : "KWP2") || ammo && Encoding.ASCII.GetString(b, 0, 4) == "KPR2"), "Invalid profile format.");
         var v = Enumerable.Range(0, n).Select(i => (int)Res.U(b, 36 + i * 2)).ToArray();
         int[] min = ammo ? new[]
         {
@@ -273,8 +273,10 @@ class Arsenal
             100,
             100
         };
-        Res.Check((ammo ? b.Length == 60 : b.Length >= 64 + v[8] * 160 * 96) && Enumerable.Range(0, n).All(i => v[i] >= min[i] && v[i] <= max[i]), "Invalid profile values or artwork.");
-        if (!ammo)
+        Res.Check((ammo || b.Length >= 64 + v[8] * 160 * 96) && Enumerable.Range(0, n).All(i => v[i] >= min[i] && v[i] <= max[i]), "Invalid profile values or artwork.");
+        if (ammo)
+            RoundStyle.Read(b);
+        else
             Motion.Read(b, v[8]);
         return v;
     }
@@ -299,13 +301,58 @@ class Arsenal
         }
     }
 
-    public static string Users(Workspace w, int id)
+    public static string Users(Workspace w, int id, int except = -1)
     {
-        return String.Join(", ", Enumerable.Range(0, 8).Select(i => PathOf(w, false, i)).Where(File.Exists).Where(f =>
+        return String.Join(", ", Enumerable.Range(0, 8).Where(i => i != except).Select(i => PathOf(w, false, i)).Where(File.Exists).Where(f =>
         {
             byte[] b = File.ReadAllBytes(f);
             return b.Length >= 64 && Encoding.ASCII.GetString(b, 0, 4) == "KWP2" && Res.U(b, 36) == id + 1;
         }).Select(Title));
+    }
+
+    // The two files are one edit. Validate both before writing and undo the
+    // projectile write if the weapon cannot be committed.
+    public static void SavePair(Workspace w, int slot, byte[] weapon, byte[] round, byte[] original)
+    {
+        int link = Decode(weapon, false)[0] - 1;
+        string path = PathOf(w, true, link), target = PathOf(w, false, slot);
+        Workspace.CheckPath(target);
+        if (round == null)
+        {
+            Decode(File.ReadAllBytes(path), true);
+            ToolPanel.SaveAsset(w, target, weapon);
+            return;
+        }
+
+        Decode(round, true);
+        Workspace.CheckPath(path);
+        if (original == null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            Archive.NewFile(path, round);
+        }
+        else
+        {
+            Res.Check(File.Exists(path) && original.SequenceEqual(File.ReadAllBytes(path)), "The linked projectile changed on disk. Reload it before saving.");
+            ToolPanel.SaveAsset(w, path, round);
+        }
+
+        try
+        {
+            ToolPanel.SaveAsset(w, target, weapon);
+        }
+        catch
+        {
+            if (File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(round))
+            {
+                if (original == null)
+                    File.Delete(path);
+                else
+                    Workspace.Write(path, original);
+            }
+
+            throw;
+        }
     }
 
     public static Color[] Palette(Workspace w)
@@ -464,20 +511,25 @@ abstract class ArsenalPanel : ToolPanel
                 ((CheckBox)c).CheckedChanged += Changed;
         }
 
-        RefreshList(id >= 0 ? id : Math.Max(0, Arsenal.Free(ws, ammo)));
+        if (list != null)
+            RefreshList(id >= 0 ? id : Math.Max(0, Arsenal.Free(ws, ammo)));
     }
 
-    protected ArsenalPanel(Workspace w, bool isAmmo) : base((isAmmo ? "Projectile Studio" : "Weapon Studio") + "   /   " + Path.GetFileName(w.mod), 986, 616)
+    protected ArsenalPanel(Workspace w, bool isAmmo, bool draft = false) : base((isAmmo ? "Projectile Studio" : "Weapon Studio") + "   /   " + Path.GetFileName(w.mod), 986, 616)
     {
         ws = w;
         ammo = isAmmo;
         palette = Arsenal.Palette(w);
-        Put(Caption(ammo ? "PROJECTILES   /   32" : "WEAPONS   /   08", true), 12, 10, 222);
-        list = Put(new ListBox { IntegralHeight = false, HorizontalScrollbar = true, BackColor = PanelColor, ForeColor = Light, BorderStyle = BorderStyle.Fixed3D }, 18, 54, 211, 474);
-        list.SelectedIndexChanged += delegate
+        if (!draft)
         {
-            Guard(() => SelectSlot(list.SelectedIndex));
-        };
+            Put(Caption(ammo ? "PROJECTILES   /   32" : "WEAPONS   /   08", true), 12, 10, 222);
+            list = Put(new ListBox { IntegralHeight = false, HorizontalScrollbar = true, BackColor = PanelColor, ForeColor = Light, BorderStyle = BorderStyle.Fixed3D }, 18, 54, 211, 474);
+            list.SelectedIndexChanged += delegate
+            {
+                Guard(() => SelectSlot(list.SelectedIndex));
+            };
+        }
+
         LabelAt("Profile name", 246, 10, 300);
         title = Put(Input(""), 252, 54, 306);
         title.MaxLength = 31;
@@ -493,6 +545,8 @@ abstract class ArsenalPanel : ToolPanel
         }), 825, 51, 142);
         screen = Put(new PictureBox { BackColor = CanvasColor }, 639, 111, 328, 198);
         note = LabelAt("", 246, 467, 717, 76);
+        if (draft)
+            return;
         Put(ActionButton("Remove", () =>
         {
             int i = list.SelectedIndex;

@@ -13,12 +13,18 @@ class WeaponEditor : ArsenalPanel
     byte[] art, stock;
     Bitmap sprite;
     int pair;
+    bool blank;
+    byte[] draftRound, originalRound;
+    int draftLink;
+    Button createRound, editRound;
     Motion motion;
     bool legacy;
     public WeaponEditor(Workspace w, int initial) : base(w, false)
     {
         stock = Arsenal.DefaultArt(palette);
-        LabelAt("Linked projectile", 246, 100, 173);
+        LabelAt("Projectile", 246, 96, 96);
+        createRound = Put(ActionButton("New projectile...", () => EditRound(true)), 340, 95, 126, 32);
+        editRound = Put(ActionButton("Edit projectile...", () => EditRound(false)), 472, 95, 131, 32);
         ammo = Put(new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 315 }, 252, 139, 351);
         count = Field("Projectiles per shot", 2, 1, 32, 1);
         spread = Field("Cone   /   0.1 degrees", 3, 0, 900, 0);
@@ -69,22 +75,33 @@ class WeaponEditor : ArsenalPanel
             dirty = false;
             RefreshList(i);
         }), 251, 560, 171);
-        Put(ActionButton("Projectile Studio", () =>
+        Put(ActionButton("Projectile library...", () =>
         {
-            int original = Link(), current = original;
-            using (var f = new ProjectileEditor(ws, current, pair))
+            if (draftRound != null && !Yes("Discard the projectile draft and open the saved library?"))
+                return;
+            int old = Link();
+            int selected = old;
+            using (var f = new ProjectileEditor(ws, old, pair, null, list.SelectedIndex, (int)reach.Value))
             {
                 f.ShowDialog(this);
-                if (f.Saved >= 0)
-                    current = f.Saved;
+                if (f.Chosen >= 0)
+                    selected = f.Chosen;
             }
 
-            bool wasDirty = dirty;
+            bool changed = dirty || old != selected;
+            draftRound = originalRound = null;
             loading = true;
-            Links(current);
-            loading = false;
-            dirty = wasDirty || current != original;
-        }, 190, true), 438, 560, 195);
+            try
+            {
+                Links(selected);
+            }
+            finally
+            {
+                loading = false;
+            }
+
+            dirty = changed;
+        }), 438, 560, 195);
         Put(ActionButton("Animation", () =>
         {
             using (var editor = new MotionEditor(ws, motion, sprite))
@@ -96,7 +113,20 @@ class WeaponEditor : ArsenalPanel
                 note.Text = "Animation attached to this draft. Save to mod to export the weapon.";
             }
         }), 646, 560, 143);
-        list.Height = 235;
+        list.Height = 198;
+        Put(ActionButton("New weapon", () =>
+        {
+            int free = Arsenal.Free(ws, false);
+            Res.Check(free >= 0, "All eight weapon slots are occupied.");
+            if (dirty && !Yes("Discard the current draft and start a new weapon?"))
+                return;
+            dirty = false;
+            list.SelectedIndex = free;
+            BlankWeapon();
+            dirty = true;
+            title.Focus();
+            title.SelectAll();
+        }), 18, 260, 211);
         Put(ActionButton("Third person...", () =>
         {
             using (var editor = new MountEditor(ws, motion, palette))
@@ -133,13 +163,79 @@ class WeaponEditor : ArsenalPanel
         };
         ammo.SelectedIndexChanged += delegate
         {
+            if (!loading && draftRound != null && ammo.SelectedIndex != ammo.Items.Count - 1)
+            {
+                loading = true;
+                if (!Yes("Discard the unsaved projectile and switch links?"))
+                {
+                    ammo.SelectedIndex = ammo.Items.Count - 1;
+                    loading = false;
+                    return;
+                }
+
+                draftRound = originalRound = null;
+                ammo.Items.RemoveAt(ammo.Items.Count - 1);
+                loading = false;
+            }
+
             Describe();
         };
         Start(-1);
     }
 
+    byte[] StarterRound()
+    {
+        return blank ? ProjectileEditor.Blank() : Arsenal.Encode(Arsenal.Rounds[pair], true, Arsenal.Ammo[pair]);
+    }
+
+    void BlankWeapon()
+    {
+        draftRound = originalRound = null;
+        blank = true;
+        pair = 0;
+        createRound.Enabled = editRound.Enabled = true;
+        legacy = false;
+        motion = new Motion();
+        Fill("New weapon", new[] { 0, 1, 0, 400, 500, 0, 0, 0, 0, 54, 60, 38, 9, 17 }, stock);
+    }
+
+    void EditRound(bool fresh)
+    {
+        Res.Check(!legacy, "Choose a custom weapon or apply a starter first.");
+        int link = fresh ? -1 : Link();
+        Res.Check(link >= 0 || Arsenal.Free(ws, true) >= 0, "All projectile slots are full. Select an existing round to edit.");
+        byte[] original = link < 0 ? null : originalRound ?? File.ReadAllBytes(Arsenal.PathOf(ws, true, link));
+        byte[] source = fresh ? ProjectileEditor.Blank() : draftRound ?? original ?? StarterRound();
+        using (var editor = new ProjectileEditor(ws, link, pair, source, list.SelectedIndex, (int)reach.Value))
+        {
+            if (editor.ShowDialog(this) != DialogResult.OK)
+                return;
+            SetRound(editor.Draft, editor.Separate ? -1 : link, editor.Separate ? null : original);
+        }
+    }
+
+    internal void SetRound(byte[] bytes, int link, byte[] original)
+    {
+        draftRound = bytes;
+        originalRound = original;
+        draftLink = link;
+        loading = true;
+        try
+        {
+            Links(link);
+        }
+        finally
+        {
+            loading = false;
+        }
+
+        dirty = true;
+    }
+
     int Link()
     {
+        if (draftRound != null)
+            return draftLink;
         if (ammo.SelectedIndex <= 0)
             return -1;
         return Int32.Parse(ammo.Text.Substring(0, 2)) - 1;
@@ -148,7 +244,7 @@ class WeaponEditor : ArsenalPanel
     void Links(int id)
     {
         ammo.Items.Clear();
-        ammo.Items.Add("+ Create   /   " + Arsenal.Rounds[pair]);
+        ammo.Items.Add(blank ? "+ Create   /   New projectile" : "+ Create   /   " + Arsenal.Rounds[pair]);
         int selected = 0;
         for (int i = 0; i < 32; i++)
         {
@@ -160,6 +256,8 @@ class WeaponEditor : ArsenalPanel
                 selected = n;
         }
 
+        if (draftRound != null)
+            selected = ammo.Items.Add((draftLink < 0 ? "New" : (draftLink + 1).ToString("00")) + " (draft)   " + Studio.TextOf(Res.Cut(draftRound, 4, 32)));
         ammo.SelectedIndex = selected;
         if (id >= 0 && selected == 0)
         {
@@ -173,8 +271,8 @@ class WeaponEditor : ArsenalPanel
         if (ammo.SelectedIndex < 0)
             return;
         int i = Link();
-        int[] p = i < 0 ? Arsenal.Ammo[pair] : Arsenal.Decode(File.ReadAllBytes(Arsenal.PathOf(ws, true, i)), true);
-        note.Text = (i < 0 ? "Save creates a new projectile.  " : "") + Arsenal.Modes[p[0]] + "   /   " + Arsenal.Effects[p[1]] + " × " + p[2] + "   /   " + p[5] + " m radius.  Click the sprite to position its muzzle flash.";
+        int[] p = draftRound != null ? Arsenal.Decode(draftRound, true) : i < 0 ? Arsenal.Decode(StarterRound(), true) : Arsenal.Decode(File.ReadAllBytes(Arsenal.PathOf(ws, true, i)), true);
+        note.Text = (draftRound != null ? (i < 0 ? "New round. " : "Updating linked round. ") : i < 0 ? "Save creates a new projectile.  " : "") + Arsenal.Modes[p[0]] + "   /   " + Arsenal.Effects[p[1]] + " × " + p[2] + "   /   " + p[5] + " m radius.  Click the sprite to position its muzzle flash.";
     }
 
     void SetArt(byte[] data)
@@ -221,6 +319,9 @@ class WeaponEditor : ArsenalPanel
 
     protected override void ApplyPreset(int i)
     {
+        draftRound = originalRound = null;
+        createRound.Enabled = editRound.Enabled = true;
+        blank = false;
         pair = i;
         legacy = false;
         motion = Motion.Starter(i);
@@ -251,13 +352,18 @@ class WeaponEditor : ArsenalPanel
     protected override void LoadSlot(int id)
     {
         string path = FileFor(id);
-        ApplyPreset(preset.SelectedIndex);
         if (!File.Exists(path))
+        {
+            BlankWeapon();
             return;
+        }
+
+        ApplyPreset(preset.SelectedIndex);
         var b = File.ReadAllBytes(path);
         if (b.Length == 45)
         {
             legacy = true;
+            createRound.Enabled = editRound.Enabled = false;
             title.Text = Arsenal.Title(path);
             note.Text = "This is a legacy weapon. Open Legacy variants to edit it or use a preset to replace it.";
             return;
@@ -295,11 +401,15 @@ class WeaponEditor : ArsenalPanel
             (int)my.Value
         };
         byte[] b = Arsenal.Encode(title.Text, false, v, held.Checked ? art : null, motion);
-        string path = Arsenal.PathOf(ws, true, link);
-        if (create)
-            SaveAsset(ws, path, Arsenal.Encode(Arsenal.Rounds[pair], true, Arsenal.Ammo[pair]));
-        else
-            Arsenal.Decode(File.ReadAllBytes(path), true);
-        SaveAsset(ws, FileFor(id), b);
+        byte[] round = draftRound;
+        if (create && round == null)
+            round = StarterRound();
+        if (draftRound != null && !create)
+        {
+            string users = Arsenal.Users(ws, link, id);
+            Res.Check(users == "" || Yes("This updates the projectile for " + users + " too. Continue?"), "Save cancelled. Choose Use a separate copy to keep the other weapons unchanged.");
+        }
+
+        Arsenal.SavePair(ws, id, b, round, originalRound);
     }
 }

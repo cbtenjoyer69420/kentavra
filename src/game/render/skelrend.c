@@ -30,6 +30,7 @@
 #include "3d_c.h"
 #ifndef TN_WATCOM_ABI
 #include "fxpack.h"
+#include "sharp3d.h"
 #include "pba_pose.h"
 #include "additions.h"
 #include "weapon_mount.h"
@@ -250,7 +251,7 @@ static const PbaView *pba_view(const Skel *sk, PbaView *v)
                 a <= b * 0.41421356237 ? 2 : ahead > 0 ? 1 : 3;
     v->suit = id / 7;
     v->angle = side < 0 ? (8 - angle) & 7 : angle;
-    v->tick = game_time / 100;
+    v->tick = game_time;
     v->member = -1;
     for (int i = 0; i < PBA_MEMBERS; i++) {
         int id = !i && port_pba_replay_player >= 0 ? port_pba_replay_player : port_pba_entity[i];
@@ -283,6 +284,7 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
     uchar sym, flip;
 #ifndef TN_WATCOM_ABI
     grs_bitmap custom;
+    uchar *lights = NULL;
 #endif
 
     if (s->flags & 0x10)
@@ -372,7 +374,7 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
      * the texture and its UV range, never the locked model's bitmap. */
     if (view) {
         int mirror = 0;
-        const FxPic *pic = port_pba_sprite(view, art_joint, &mirror);
+        const FxPic *pic = port_pba_sprite(view, art_joint, &mirror, &lights);
         if (pic) {
             gr_init_bitmap(&custom, pic->pix, BMT_FLAT8, BMF_TRANS, (short)pic->w, (short)pic->h);
             bm = &custom;
@@ -425,6 +427,15 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
         draw_bm(bm, vp);
         grd_canvas->gc.fill_parm = save;
     }
+#ifndef TN_WATCOM_ABI
+    /* Paint before the next segment, using the same anchors and UVs.
+     * Keep the normal infrared treatment in thermal views. */
+    if (lights && bm == &custom && !port_ir_showing()) {
+        custom.bits = lights;
+        set_fill(0);
+        draw_bm(&custom, vp);
+    }
+#endif
     set_fill(old_ft);
 }
 

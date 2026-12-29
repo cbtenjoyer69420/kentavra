@@ -62,6 +62,7 @@ static int obj_count;
 enum { PBA_SUITS = 11, PBA_PARTS = 11, PBA_SIDES = 3, PBA_DIRS = 8, PBA_FRAMES = 8 };
 typedef struct {
     FxPic frame[PBA_FRAMES];
+    unsigned char *lights[PBA_FRAMES];
     int n;
 } PbaAnim;
 typedef struct { PbaAnim part[PBA_PARTS][PBA_SIDES][PBA_DIRS]; } PbaArt;
@@ -274,6 +275,7 @@ static void clear_pba(PbaArt *art)
                 for (int i = 0; i < a->n; i++) {
                     stbi_image_free(a->frame[i].rgba);
                     free(a->frame[i].pix);
+                    SDL_free(a->lights[i]);
                 }
             }
     memset(art, 0, sizeof *art);
@@ -436,13 +438,42 @@ static PbaAnim *pba_filename(PbaArt *art, const char *file, int *frame)
     return NULL;
 }
 
+/* Optional light animation next to each PNG. KGL1, four little-endian
+ * words (width, height, frames, milliseconds), then indexed overlays.
+ * Zero leaves the shaded base untouched. The overlay has its own clock. */
+static unsigned light_word(const unsigned char *p)
+{
+    return p[0] | (unsigned)p[1] << 8;
+}
+
+static unsigned char *load_lights(char *path, int w, int h, int *budget)
+{
+    size_t n;
+    strcpy(path + strlen(path) - 3, "kgl");
+    unsigned char *data = port_mod_load(path, &n);
+    if (!data) return NULL;
+    if (n >= 12 && !memcmp(data,"KGL1",4) &&
+        light_word(data+4)==(unsigned)w && light_word(data+6)==(unsigned)h) {
+        unsigned frames = light_word(data+8), ms = light_word(data+10);
+        if (frames && frames<=8 && ms>=20 && ms<=10000 &&
+            n==12 + (size_t)w*h*frames && n-12<=(unsigned)*budget) {
+            *budget -= (int)n-12;
+            port_log("PBA: loaded %s (%u light frames, %u ms)\n", path,frames,ms);
+            return data;
+        }
+    }
+    port_log("PBA: skipped invalid or oversized lights %s\n", path);
+    SDL_free(data);
+    return NULL;
+}
+
 /* Bound the decoded pixels per pack on 32-bit builds. */
 static int load_pba_art(const char *dir, PbaArt *art, int *budget)
 {
     static char list[2048][64];
     char path[1530];
     int n = list_dir(dir, 0, list, SDL_arraysize(list));
-    int pixels = *budget, count = 0;
+    int pixels = *budget, count = 0, light_budget = 8 * 1024 * 1024;
     for (int i = 0; i < n; i++) {
         size_t len;
         int w, h, k, frame;
@@ -472,6 +503,7 @@ static int load_pba_art(const char *dir, PbaArt *art, int *budget)
         pic->w = w;
         pic->h = h;
         pic->rgba = rgba;
+        a->lights[frame] = load_lights(path, w, h, &light_budget);
         pixels += w * h;
         if (a->n <= frame) a->n = frame + 1;
         count++;
@@ -496,8 +528,9 @@ int port_pba_loaded(void)
     return pba_count || player_count;
 }
 
-FxPic *port_pba_part(const PbaView *view, int joint, int *mirror)
+FxPic *port_pba_part(const PbaView *view, int joint, int *mirror, unsigned char **lights)
 {
+    *lights = NULL;
     int extra = joint >= 16;
     if (extra) joint -= 16;
     /* Paired joints 2/3, 4/5, 6/7, 10/11 and 12/13, with torso at 9. */
@@ -518,8 +551,15 @@ FxPic *port_pba_part(const PbaView *view, int joint, int *mirror)
                 *mirror = left;
             }
             if (a->frame[0].rgba) {
-                FxPic *pic = &a->frame[view->tick % a->n];
-                return pic->rgba ? pic : &a->frame[0];
+                int k = (view->tick / 100) % a->n;
+                if (!a->frame[k].rgba) k = 0;
+                FxPic *pic = &a->frame[k];
+                unsigned char *data = a->lights[k];
+                if (data) {
+                    unsigned frame = (view->tick / light_word(data+10)) % light_word(data+8);
+                    *lights = data + 12 + frame * pic->w * pic->h;
+                }
+                return pic;
             }
         }
     }

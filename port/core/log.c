@@ -7,12 +7,17 @@
 #include "port.h"
 
 static FILE *log_file;
+int port_studio_pipe;
 
 static void vlog(const char *fmt, va_list ap)
 {
     va_list ap2;
     va_copy(ap2, ap);
     vfprintf(stderr, fmt, ap);
+    if (port_studio_pipe) {
+        va_end(ap2);
+        return;
+    }
     if (!log_file) {
         char p[1100];
         const char *b = SDL_GetBasePath();

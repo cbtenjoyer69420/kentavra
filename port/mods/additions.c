@@ -74,10 +74,29 @@ static int values(const unsigned char *d, size_t n, const char *tag, unsigned *v
 static int projectile(const unsigned char *d, size_t n, int slot)
 {
     unsigned v[12];
-    if (n != 60 || !values(d,n,"KPR1",v,12) || v[0]>3 || v[1]>2 || !v[2] || v[2]>32767 ||
+    int enhanced = n >= 84 && !memcmp(d,"KPR2",4);
+    if ((!enhanced && n != 60) || !values(d,n,enhanced ? "KPR2" : "KPR1",v,12) || v[0]>3 || v[1]>2 || !v[2] || v[2]>32767 ||
         v[3]<10 || v[3]>2000 || v[4]>1000 || v[5]>250 || v[6]>30000 || !v[7] || v[7]>255 ||
         !v[8] || v[8]>8 || v[9]>1 || v[10]>2 || v[11]>100) return 0;
-    ModRound r = {{0},v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11]};
+    ModRound r = {{0},v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],NULL};
+    if (enhanced) {
+        static RoundStyle styles[ROUND_LIMIT];
+        RoundStyle *s = &styles[slot];
+        unsigned *fields[] = {&s->radius_mm,&s->fuse,&s->turn,&s->boost,&s->trail,&s->size,
+                              &s->duration,&s->interval,&s->attenuate,&s->sound,&s->flight,&s->impact};
+        static const unsigned lo[] = {50,0,0,0,0,1,40,20,0,0,0,0};
+        static const unsigned hi[] = {500,30000,720,2000,250,64,2000,2000,1,17,8,8};
+        for (int i=0; i<12; i++) {
+            unsigned value = word(d+60+2*i);
+            if (value<lo[i] || value>hi[i]) return 0;
+            *fields[i]=value;
+        }
+        if (n!=84+(s->flight+s->impact)*ROUND_PIXELS) return 0;
+        memcpy(s->art,d+84,n-84);
+        r.style=s;
+        port_log("Projectile %02d: %u flight / %u impact frames, %u mm radius, %u ms fuse\n",
+                 slot+1,s->flight,s->impact,s->radius_mm,s->fuse);
+    }
     memcpy(r.name,d+4,32);
     mod_rounds[slot] = r;
     return 1;

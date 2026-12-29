@@ -208,9 +208,9 @@ class SuitSpec
     }
 
     // Approximate the native extra pairs for a preview with no custom KRG.
-    public static Rig NativePreview(bool arms, bool legs)
+    public static Rig NativePreview(bool arms, bool legs, Rig motion = null)
     {
-        var r = Rig.Gait(false);
+        var r = motion ?? Rig.Gait(false);
         for (int j = 0; j < 2; j++)
         {
             int side = j == 0 ? -1 : 1;

@@ -270,6 +270,52 @@ static int folder_writable(const char *dir)
     return 1;
 }
 
+/* The sampler runs once in its own process, without launching a mission,
+ * touching the active mod or opening the normal session log. */
+static int studio_pose(const char *image, int lights)
+{
+    extern int port_studio_pipe;
+    static int frames[PBA_SAMPLE_COUNT][PBA_SAMPLE_FIELDS];
+    PbaSampleRequest req;
+    char orig[1100];
+    const char *err;
+    port_studio_pipe = 1;
+#ifdef _WIN32
+    _fmode = _O_BINARY;
+#endif
+    if (!lights) {
+        if (scanf("%d%d%d%d%d", &req.model, &req.size, &req.action, &req.height, &req.width) != 5)
+            return 2;
+        for (int i = 0; i < 6; ++i)
+            if (scanf("%d", &req.length[i]) != 1) return 2;
+    }
+    err = port_load_image(image);
+    if (err) {
+        snprintf(orig, sizeof orig, "%s.tnplus-original", image);
+        if (port_load_image(orig)) {
+            fprintf(stderr, "%s\n", err);
+            return 3;
+        }
+    }
+    if (lights) {
+        /* helmet.c cycles palette entry 0xFC through these three RGBs. */
+        extern unsigned char hud_pal_cycle[3][3];
+        puts("Kentavra-Lights-1");
+        for (int i = 0; i < 3; ++i)
+            printf("%u %u %u\n", hud_pal_cycle[i][0], hud_pal_cycle[i][1], hud_pal_cycle[i][2]);
+        return 0;
+    }
+    if (!port_sample_biped(&req, frames)) {
+        fprintf(stderr, "Unsupported PBA dimensions or motion.\n");
+        return 4;
+    }
+    puts("Kentavra-Pose-1");
+    for (int i = 0; i < PBA_SAMPLE_COUNT; ++i)
+        for (int j = 0; j < PBA_SAMPLE_FIELDS; ++j)
+            printf("%d%c", frames[i][j], j + 1 == PBA_SAMPLE_FIELDS ? '\n' : ' ');
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     char exe[1100], user[1024] = "", exe_dir[1024], own_dir[1024], cd_copy[1100];
@@ -280,6 +326,11 @@ int main(int argc, char **argv)
     const char *preset = NULL;
     const char *resource_mod = NULL;
     static char *gargv[32];
+
+    if (argc == 4 && !strcmp(argv[1], "--studio-pose") && !strcmp(argv[3], "--check"))
+        return studio_pose(argv[2], 0);
+    if (argc == 4 && !strcmp(argv[1], "--studio-lights") && !strcmp(argv[3], "--check"))
+        return studio_pose(argv[2], 1);
 
     port_log("Terra Nova: Freefall %s (commit %s)\n", FREEFALL_VERSION_FULL, FREEFALL_COMMIT);
 #ifdef _WIN32

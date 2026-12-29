@@ -319,7 +319,7 @@ typedef struct { const char *name, *label; int keys[2]; } ReplayBinding;
 static const ReplayBinding replay_default[] = {
     {"pause","Play / pause",{SDL_SCANCODE_SPACE,SDL_SCANCODE_P}},
     RK(video,"Start / stop video",V),
-    {"photo","Save screenshot",{SDL_SCANCODE_RETURN,SDL_SCANCODE_KP_ENTER}},
+    {"photo","Photo shortcut",{SDL_SCANCODE_RETURN,SDL_SCANCODE_KP_ENTER}},
     RK(hide,"Hide controls",H),
     RK(cycle,"Cycle cameras",F),
     RK(reset,"Reset camera",R),
@@ -352,7 +352,8 @@ static const ReplayBinding replay_default[] = {
     RK(orbit,"Orbit HD",4),
     RK(free,"Free camera",5),
     RK(classic,"Classic clean",6),
-    RK(classic_chase,"Classic chase",7)
+    RK(classic_chase,"Classic chase",7),
+    RK(screenshot,"Save screenshot (PNG)",F12)
 };
 #undef RK
 #define RP_KEYS ((int)SDL_arraysize(replay_default))
@@ -443,6 +444,11 @@ void port_keys_load(void (*get)(const char *key, char *out, int size))
             replay_bound[i][1]=b;
         }
     }
+    /* Existing replay bindings take precedence over the new shortcut. */
+    for (int i=0; i<RP_KEYS-1; i++)
+        for (int k=0; k<2; k++)
+            if (replay_bound[i][k]==SDL_SCANCODE_F12 && replay_bound[RP_KEYS-1][0]==SDL_SCANCODE_F12)
+                replay_bound[RP_KEYS-1][0]=NONE;
     for (st = 0; st < NSTYLE; st++)
         for (a = 0; a < NACT; a++) {
             char key[64], v[128] = "", *comma;
