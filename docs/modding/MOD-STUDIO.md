@@ -141,7 +141,9 @@ For indexed images, export the PNG first and keep the dimensions. Import maps pi
 
 **Suit setup** previews the mod’s model and movement. You can change the base, sprite model, native limb counts, speed, armor and energy. An assigned animation supplies its own attachment tree. With a matching engine, **Game walk** samples the original two-arm, two-leg motion. Extra limb pairs in Suit setup are approximations.
 
-Connect the game and open **PBA pose editor**. **Game - Walk** starts with editable keys sampled from Kentavra. **Example** entries are hand-built presets. If Studio cannot sample the game, the status bar identifies the example fallback. **Stand pose** starts with the normal suit. **New walker** gives you a multi-leg starting point.
+Connect the game and open **PBA pose editor**. **Game - Walk** starts with editable keys sampled from Kentavra. **Example** entries are hand-built presets. If Studio cannot sample the game, the status bar identifies the example fallback. The lower-right picker previews all 11 built-in sprite models and installed PBA folders. **Load suit...** opens another folder through its suit.txt, parts.ksp or a suit PNG. A parts atlas with different joints needs its companion pose.krg. Studio asks before switching rigs. Export still targets the active mod.
+
+Choose a **Game** action in the dropdown and click **Load** for editable keys. The list includes the ten game actions, five phase cuts, saved clips and examples. **Stand pose** uses the selected model. **New walker** gives you a multi-leg starting point.
 
 ### Paint animated suit lights
 
@@ -152,6 +154,15 @@ In **Suit art** choose a part, direction and PNG frame, then **Paint animated li
 ### Replay screenshots
 
 Press **F12** during replay playback, while paused, or in Photo mode to save a 1920 × 1080 PNG without replay controls under `Replays/photo-0001.png` and the next available number. Enter and keypad Enter remain photo shortcuts. Open **F2** to rebind **Save screenshot (PNG)**. An existing replay assignment to F12 takes priority.
+
+### Import a 3D body part
+
+Select a visible joint in **PBA pose editor**, then click **Import 3D part...** next to **Segment art**. For a shared left/right sprite, extra pair, or later animation frame, open **Suit art**, select the part, side and frame, then click **Import 3D part...** there.
+
+1. Open a **.blend**, **.obj**, **.fbx**, **.glb**, **.gltf**, **.ply** or **.stl** file. Keep any external textures, materials and buffers with the model. Studio uses Blender in the background. It looks in the standard Windows installation directory or uses `BLENDER_EXE`. You can also browse to blender.exe. Tested with Blender 4.4.
+2. Check the meshes that make up the part and choose a resolution. For a Blender scene, save the pose you want with those meshes visible and enabled for rendering. Studio starts with the saved selection when available.
+3. Click **Render 8 views**. Use **Model front** to assign the correct angle to the front sprite. Blender uses Z up. **Save to mod** writes eight transparent PNGs to the active mod’s PBA folder and backs up replaced views. The pose editor targets frame 1 and refreshes its preview.
+4. Animate the part with the existing rig. Each import captures one pose. A suit using a custom `parts.ksp` atlas needs its own atlas exporter. Each sprite slot is shared by all joints that use that part and side.
 
 ### Capture game motion
 
@@ -167,13 +178,17 @@ Scout, Standard and Heavy lights use palette entry 252. Studio reads its three b
 ### Edit the pose
 
 1. Select a joint. **Add child** attaches a new segment there. **+ Root** starts another branch at the pelvis. **Attach to** lists earlier joints to keep the tree acyclic. Choose **Anchor (hidden)** to move a branch without drawing a segment.
-2. Drag in Front, Side or Top. Drag in Orbit to rotate and scroll to zoom. Coordinates are percentages of shoulder width relative to the parent. X points right, Y forward and Z up.
-3. **Duplicate key**, move joints, adjust the duration and use **Play loop**. The tree and artwork apply to every key. Each key holds its own offsets and duration. A rig supports 63 nodes and 64 keys of 20–10000 ms each.
+2. Drag a joint to pose it. Choose **Left** or **Right** to face that side. **Flip 180°** swaps sides or turns the orbit camera halfway around. For overlapping handles select the joint in Attachments first. In Orbit, drag the background to turn the view. Right-drag to pan and scroll to zoom. Coordinates are percentages of shoulder width relative to the parent. X points right, Y forward and Z up.
+3. Use **New animation...** for a two-key clip. Pose the second key and press **Space** to preview. **Duplicate key** extends the clip. Scrub between keys and use **Insert key** to preserve timing. The tree and artwork apply to every key. Each key holds its own offsets and duration. A rig supports 63 nodes and 64 keys of 20–10000 ms each.
 4. **Save rig** keeps an editable KRG file. **Export suit to mod** writes `PBA\pose.krg` and creates or updates the model in `PBA\suit.txt`. Select the suit in **Mission Outfitting** and use the sharp view. Resource activation is separate from suit selection.
 
 ### Build and pose limbs
 
-* Select the top joint of a limb and choose **Branch**. Duplicate, mirror, or mirror with a half-cycle offset for alternating steps. The copy includes children and their animation across all keys. A plain copy starts on top of its source. Move the new root to separate it.
+* Turn on **Live L → R** beside **Auto key** to mirror edits as you make them. Drag a left joint, rotate a branch, use two-bone IK or type an offset. The paired right joints update on the same key. Changes on the right stay independent. Ctrl+Z undoes both sides of a drag together.
+* **Mirror... → Left to right · All keys** copies the left arm and leg animation onto the existing right joints. It reverses the local X offset and keeps Y, Z and key durations. **Right to left** copies in the other direction. Press **Ctrl+Z** once to undo the whole operation.
+* For a single arm, select **Left shoulder** and choose **Mirror... → Selected branch to opposite side · All keys**. For alternating steps, choose **Half-cycle offset**. For a single pose, choose **Current key**.
+* Mirror pairs joints by name, including **Left wrist** and **Right wrist**, **Front L knee** and **Front R knee**, and suffixes such as **.L** and **.R**. Unpaired joints stay unchanged. Use **Copy motion...** to pick joints manually on custom rigs.
+* To create an extra limb, select its top joint and choose **Branch... → Duplicate branch** or **Create mirrored branch**. The copy includes children and their animation across all keys. A plain copy starts on top of its source. Move the new root to separate it.
 * **Attach to** preserves each key’s world position when you change parents. **Remove whole branch** removes the selected joint and its children from every key.
 * In Front, Side or Top, Ctrl-drag a joint to rotate its branch around its parent. **Two-bone IK** bends a linked pair when you drag a wrist or ankle. Hold Shift to reverse the bend. Switch views if the limb points directly at the camera.
 * Right-drag to pan and double-click the viewport to fit the rig again. Maximize the window for a larger viewport and timeline. **Motion path** traces the selected joint through the loop.

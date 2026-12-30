@@ -287,7 +287,7 @@ partial class PoseEditor
     void CopyMotion()
     {
         Stop();
-        using (var panel = new MotionTransfer(ws, rig, joint, showArt.Checked ? sprites : null, suit.SelectedIndex, motionArchive))
+        using (var panel = new MotionTransfer(ws, rig, joint, showArt.Checked ? sprites : null, suitModel, motionArchive))
         {
             if (panel.ShowDialog(this) != DialogResult.OK)
                 return;

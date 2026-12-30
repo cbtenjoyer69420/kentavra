@@ -105,6 +105,95 @@ partial class PoseEditor : StudioForm
         return n;
     }
 
+    readonly System.Collections.Generic.List<string> suitFolders = new System.Collections.Generic.List<string>();
+    int suitModel = 1, selectedSuit = -1;
+    bool selectingSuit;
+
+    int AddSuitFolder(string folder)
+    {
+        int i = suitFolders.FindIndex(p => String.Equals(p, folder, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) return SuitSpec.Models.Length + i;
+        suitFolders.Add(folder);
+        return suit.Items.Add(Path.GetFileName(Path.GetDirectoryName(folder)) + " (mod)");
+    }
+
+    void BrowseSuit()
+    {
+        var path = OpenPath("Suit art|suit.txt;parts.ksp;*.png", mods);
+        if (path == null) return;
+        int index = AddSuitFolder(Path.GetDirectoryName(path));
+        if (suit.SelectedIndex == index) SelectSuit(index);
+        else suit.SelectedIndex = index;
+    }
+
+    void ImportPart()
+    {
+        Stop();
+        int code = rig.Nodes[joint].Art, slot = code & 15;
+        Res.Check(slot != 0, "Select a visible segment such as Body or Left forearm first.");
+        int part = slot == 9 ? 0 : slot < 8 ? slot / 2 : slot / 2 - 1;
+        int side = (code >= 16 ? 3 : 0) + ((slot & 1) == 0 ? 1 : 2);
+        if (!ModelPart.Import(this, ws, part, side, 1)) return;
+        int index = AddSuitFolder(Path.Combine(ws.mod, "PBA"));
+        SelectSuit(index, suitModel);
+        UpdateStatus();
+    }
+
+    void SelectSuit(int index, int fallbackModel = 1)
+    {
+        if (index < 0) return;
+        string folder = index < SuitSpec.Models.Length ? null : suitFolders[index - SuitSpec.Models.Length];
+        SuitSprites next = null;
+        try
+        {
+            int model = index;
+            if (folder != null)
+            {
+                string profile = Path.Combine(folder, "suit.txt");
+                model = File.Exists(profile) ? SuitSpec.Read(File.ReadAllBytes(profile)).Model : fallbackModel;
+            }
+            if (ws != null) next = new SuitSprites(ws, model, motionArchive, folder);
+            bool replace = state != null && next != null && next.Parts != null && !next.Parts.Matches(rig);
+            Rig matching = null;
+            if (replace)
+            {
+                if (!Yes("These parts use different joints. Open this suit's pose.krg with its sprites?") || !Discard()) return;
+                matching = Rig.Decode(File.ReadAllBytes(Path.Combine(folder, "pose.krg")));
+            }
+            if (sprites != null) sprites.Dispose();
+            sprites = next;
+            next = null;
+            selectedSuit = index;
+            suitModel = model;
+            if (state == null) return;
+            showArt.Checked = true;
+            ListMotions();
+            if (replace)
+            {
+                rig = matching;
+                // A borrowed rig starts as a copy. Save must not overwrite another mod.
+                preset = suit.Text;
+                file = null;
+                saved = null;
+                ResetRig();
+            }
+            else
+            {
+                SetLegs(null);
+                zoom = rig.FitScale(view.ClientSize, 1.2f, sprites) / 1.2f;
+                UpdateStatus();
+            }
+            view.Invalidate();
+        }
+        finally
+        {
+            if (next != null) next.Dispose();
+            selectingSuit = true;
+            suit.SelectedIndex = selectedSuit;
+            selectingSuit = false;
+        }
+    }
+
     public byte[] WeaponClip;
     public PoseEditor(Workspace workspace, Archive staged = null, Rig weapon = null)
     {
@@ -116,9 +205,11 @@ partial class PoseEditor : StudioForm
         MinimumSize = Size;
         Put(ActionButton("Stand pose", () =>
         {
-            if (Discard())
+            if (ws != null)
+                LoadMotion(new MotionChoice { Title = "Game - Stand", Action = 0 });
+            else if (Discard())
             {
-                preset = "Standard PBA";
+                preset = "Example - Standing pose";
                 rig = Rig.Standard();
                 file = null;
                 saved = null;
@@ -131,20 +222,28 @@ partial class PoseEditor : StudioForm
         {
             view.Invalidate();
         };
-        Put(showBones, 873, 610, 87);
-        Put(suit, 964, 610, 165);
-        suit.Items.AddRange(new[] { "Scout", "Standard", "Heavy", "Heg scout", "Heg normal", "Heg heavy", "Clone 1", "Clone 2", "Clone 3", "Pirate", "Alternate" });
-        suit.SelectedIndexChanged += delegate
-        {
-            if (sprites != null)
-                sprites.Dispose();
-            sprites = null;
-            if (ws != null)
-                Guard(() => sprites = new SuitSprites(ws, suit.SelectedIndex, staged));
-            if (legMotion != null) SetLegs(null);
-            view.Invalidate();
-        };
-        suit.SelectedIndex = SuitSpec.ModelFor(ws);
+        Put(showBones, 873, 610, 66);
+        Put(suit, 940, 610, 101);
+        suit.DropDownWidth = 268;
+        suit.MaxDropDownItems = 16;
+        suit.Items.AddRange(SuitSpec.Models);
+        int initial = SuitSpec.ModelFor(ws);
+        if (ws != null && Directory.Exists(mods))
+            foreach (string dir in Directory.GetDirectories(mods).OrderBy(Path.GetFileName))
+            {
+                string folder = Path.Combine(dir, "PBA");
+                if (!File.Exists(Path.Combine(folder, "suit.txt")) && !File.Exists(Path.Combine(folder, "parts.ksp")) &&
+                    !(Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*.png").Any())) continue;
+                int index = AddSuitFolder(folder);
+                if (String.Equals(dir, ws.mod, StringComparison.OrdinalIgnoreCase)) initial = index;
+            }
+        suit.SelectedIndexChanged += delegate { if (!selectingSuit) Guard(() => SelectSuit(suit.SelectedIndex)); };
+        suit.SelectedIndex = initial;
+        var loadSuit = ActionButton("Load suit...", BrowseSuit);
+        Put(loadSuit, 1046, 606, 83, 29);
+        loadSuit.Enabled = ws != null;
+        tips.SetToolTip(suit, "Preview a built-in model or another mod's PBA sprites on this rig.");
+        tips.SetToolTip(loadSuit, "Open a suit.txt or parts.ksp from another PBA folder. Your export destination stays the same.");
         showArt.Enabled = ws != null;
         showArt.CheckedChanged += delegate
         {
@@ -183,7 +282,7 @@ partial class PoseEditor : StudioForm
             }, 164, true), 691, 12, 164);
         }
 
-        camera.Items.AddRange(new[] { "Orbit · 3D", "Front · X / Z", "Side · Y / Z", "Top · X / Y" });
+        camera.Items.AddRange(new[] { "Orbit · 3D", "Front · X / Z", "Left · Y / Z", "Top · X / Y", "Right · Y / Z", "Back · X / Z" });
         camera.SelectedIndex = 0;
         Put(camera, 873, 15, 254);
         LabelAt("Attachments", 10, 65, 105);
@@ -225,7 +324,7 @@ partial class PoseEditor : StudioForm
         Put(view, 242, 64, 613, 524);
         view.Paint += Draw;
         view.MouseDown += Press;
-        view.MouseMove += MoveJoint;
+        view.MouseMove += (sender, e) => MoveJoint(e, ModifierKeys);
         view.MouseUp += delegate
         {
             FinishDrag();
@@ -239,12 +338,15 @@ partial class PoseEditor : StudioForm
         {
             view.Invalidate();
         };
-        LabelAt("Joint name", 866, 64);
+        Put(ActionButton("Flip 180°", FlipView), 1029, 50, 98, 32);
+        LabelAt("Joint name", 866, 64, 150);
         Put(name, 873, 94, 254);
         name.MaxLength = 24;
         LabelAt("Attach to", 866, 135);
         Put(parent, 873, 165, 254);
-        LabelAt("Segment art", 866, 205);
+        LabelAt("Segment art", 866, 205, 113);
+        if (ws != null && weapon == null)
+            Put(ActionButton("Import 3D part...", ImportPart), 981, 199, 146, 31);
         Put(art, 873, 235, 254);
         art.Items.AddRange(Rig.Parts);
         LabelAt("Local offset (% of shoulder span)", 866, 280, 265);
@@ -259,6 +361,7 @@ partial class PoseEditor : StudioForm
                 {
                     Stop();
                     rig.Keys[frame].Offsets[joint][axis] = (int)xyz[axis].Value;
+                    if (liveMirror.Checked) rig.MirrorLeftEdit(frame, new[] { joint });
                     Change();
                 }
             };
@@ -268,9 +371,13 @@ partial class PoseEditor : StudioForm
         LabelAt("Key duration (ms)", 866, 562, 150);
         duration = Number(1029, 562, 20, 10000);
         Put(play = ActionButton("Play loop", Toggle, 116, true), 242, 603, 116);
-        Put(key, 371, 607, 166);
-        Put(ActionButton("Duplicate key", Duplicate), 548, 603, 148);
-        Put(ActionButton("Remove key", DeleteKey), 706, 603, 149);
+        Put(key, 365, 607, 123);
+        var insert = ActionButton("Insert key", InsertAtCursor);
+        Put(insert, 495, 603, 110);
+        tips.SetToolTip(insert, "Split the current key at the playhead (Insert). Leave at least 20 ms on either side.");
+        tips.SetToolTip(play, "Space to play or pause. Shift+Space plays once.");
+        Put(ActionButton("Duplicate key", Duplicate), 612, 603, 124);
+        Put(ActionButton("Remove key", DeleteKey), 743, 603, 112);
         Put(state = Caption("", true), 11, 681, 1118, 26);
         state.BorderStyle = BorderStyle.Fixed3D;
         Timeline();
@@ -382,7 +489,7 @@ partial class PoseEditor : StudioForm
         {
             try
             {
-                rig = new NativeMotion(ws, staged, suit.SelectedIndex, 1).Capture();
+                rig = new NativeMotion(ws, staged, suitModel, 1).Capture();
                 preset = "Game - Walk (" + suit.Text + ")";
             }
             catch (Exception ex)
@@ -423,7 +530,7 @@ partial class PoseEditor : StudioForm
 
     void UpdateStatus()
     {
-        state.Text = (dirty ? "Unsaved    /    " : "") + (file ?? preset + (ws == null ? "    /    Connect game for sprites" : "")) + "    ·    " + rig.Nodes.Count + " attachments    ·    " + rig.Keys.Count + (rig.Keys.Count == 1 ? " key" : " keys") + "    ·    " + rig.Period + " ms";
+        state.Text = (sprites == null ? "" : "Art  " + suit.Text + "    /    ") + (dirty ? "Unsaved    /    " : "") + (file ?? preset + (ws == null ? "    /    Connect game for sprites" : "")) + "    ·    " + rig.Nodes.Count + " attachments    ·    " + rig.Keys.Count + (rig.Keys.Count == 1 ? " key" : " keys") + "    ·    " + rig.Period + " ms";
     }
 
     string Title(int i)
@@ -450,7 +557,7 @@ partial class PoseEditor : StudioForm
         pbaLegs.Visible = true;
         try
         {
-            legMotion = take ?? NativeMotion.CrabState(ws, motionArchive, suit.SelectedIndex, index+1);
+            legMotion = take ?? NativeMotion.CrabState(ws, motionArchive, suitModel, index+1);
             pbaLegs.Enabled = pbaLegs.Checked = true;
             tips.SetToolTip(pbaLegs, "Preview the game's four legs. Clear to view and edit the saved joint keys.");
         }
@@ -579,6 +686,22 @@ partial class PoseEditor : StudioForm
     }
 
     double yaw = -.74;
+    bool orbiting;
+    double orbit, tiltCos, tiltSin;
+    double[] depths;
+    void FlipView()
+    {
+        switch (camera.SelectedIndex)
+        {
+            case 0: yaw += Math.PI; view.Invalidate(); break;
+            case 1: camera.SelectedIndex = 5; break;
+            case 5: camera.SelectedIndex = 1; break;
+            case 2: camera.SelectedIndex = 4; break;
+            case 4: camera.SelectedIndex = 2; break;
+            default: camera.SelectedIndex = 0; break;
+        }
+    }
+
     Point last;
     void Press(object sender, MouseEventArgs e)
     {
@@ -593,19 +716,22 @@ partial class PoseEditor : StudioForm
 
         if (e.Button != MouseButtons.Left)
             return;
-        if (camera.SelectedIndex == 0)
+        orbiting = false;
+        if (!handlesVisible && camera.SelectedIndex == 0)
         {
-            drag = true;
+            orbiting = drag = true;
             return;
         }
 
-        Stop();
         int best = -1;
-        double min = 17 * 17;
+        double min = 12 * 12;
         for (int i = 1; i < screen.Length; i++)
         {
             double x = screen[i].X - e.X, y = screen[i].Y - e.Y;
-            if (x * x + y * y < min || (x * x + y * y == min && i == joint + 1))
+            // At overlapping handles prefer an explicit selection, then the nearer limb.
+            double distance = x * x + y * y;
+            if (distance < min || (distance == min && best != joint &&
+                (i == joint + 1 || best < 0 || depths[i] > depths[best + 1])))
             {
                 best = i - 1;
                 min = x * x + y * y;
@@ -614,14 +740,17 @@ partial class PoseEditor : StudioForm
 
         if (best >= 0)
         {
+            Stop();
             tree.SelectedIndex = best;
             pointerOffset = new PointF(e.X - screen[best + 1].X, e.Y - screen[best + 1].Y);
             dragStart = null;
             drag = true;
         }
+        else if (camera.SelectedIndex == 0)
+            orbiting = drag = true;
     }
 
-    void MoveJoint(object sender, MouseEventArgs e)
+    void MoveJoint(MouseEventArgs e, Keys modifiers)
     {
         if (panning && e.Button == MouseButtons.Right)
         {
@@ -634,7 +763,7 @@ partial class PoseEditor : StudioForm
 
         if (!drag || e.Button != MouseButtons.Left || e.Location == last)
             return;
-        if (camera.SelectedIndex == 0)
+        if (orbiting)
         {
             yaw += (e.X - last.X) * .012;
             last = e.Location;
@@ -643,9 +772,10 @@ partial class PoseEditor : StudioForm
         }
 
         last = e.Location;
-        EditDrag(e);
+        EditDrag(e, modifiers);
     }
 
+    bool handlesVisible;
     void Draw(object sender, PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -657,12 +787,16 @@ partial class PoseEditor : StudioForm
         scale = 1.20f * zoom;
         int mode = camera.SelectedIndex;
         bool parts = showArt.Checked && sprites != null && sprites.Parts != null && sprites.Parts.Matches(rig);
-        double orbit = parts ? Math.Round(yaw * 8 / Math.PI) * Math.PI / 8 : yaw;
+        orbit = mode == 0 ? (parts ? Math.Round(yaw * 8 / Math.PI) * Math.PI / 8 : yaw)
+            : mode == 2 ? -Math.PI / 2 : mode == 4 ? Math.PI / 2 : mode == 5 ? Math.PI : 0;
+        tiltCos = mode != 0 ? 1 : parts ? Math.Cos(Math.PI / 8) : .96;
+        tiltSin = mode != 0 ? 0 : parts ? Math.Sin(Math.PI / 8) : .28;
+        double cos = Math.Cos(orbit), sin = Math.Sin(orbit);
         Func<double[], PointF> project = p =>
         {
             double x = p[0], y = p[1], z = p[2];
-            double u = mode == 0 ? x * Math.Cos(orbit) - y * Math.Sin(orbit) : mode == 2 ? y : x;
-            double v = mode == 0 ? (parts ? .92388 : .96) * z - (parts ? .38268 : .28) * (y * Math.Cos(orbit) + x * Math.Sin(orbit)) : mode == 3 ? y : z;
+            double u = x * cos - y * sin;
+            double v = mode == 3 ? y : tiltCos * z - tiltSin * (y * cos + x * sin);
             return new PointF(view.Width / 2 + pan.X + (float)u * scale, view.Height / 2 - 9 + pan.Y - (float)v * scale);
         };
         screen = nodes.Select(project).ToArray();
@@ -684,9 +818,9 @@ partial class PoseEditor : StudioForm
             }
         }
 
-        double facing = mode == 0 ? yaw : mode == 2 ? -Math.PI / 2 : 0;
-        Func<double[], double> depth = p => mode == 3 ? p[2] : p[1] * Math.Cos(facing) + p[0] * Math.Sin(facing) + (mode == 0 ? p[2] * .29 : 0);
-        var order = Enumerable.Range(0, rig.Nodes.Count).OrderBy(i => depth(nodes[i + 1]) + depth(nodes[rig.Nodes[i].Parent]));
+        double facing = orbit;
+        depths = nodes.Select(p => mode == 3 ? p[2] : tiltCos * (p[1] * cos + p[0] * sin) + p[2] * tiltSin).ToArray();
+        var order = Enumerable.Range(0, rig.Nodes.Count).OrderBy(i => depths[i + 1] + depths[rig.Nodes[i].Parent]);
         if (ghost.Checked && rig.Keys.Count > 1)
         {
             int prior = (frame + rig.Keys.Count - 1) % rig.Keys.Count;
@@ -712,7 +846,8 @@ partial class PoseEditor : StudioForm
                 sprites.Draw(g, n.Art, facing, screen[n.Parent], screen[i + 1], scale, (int)at);
             }
 
-        if (!textured || showBones.Checked)
+        handlesVisible = !textured || showBones.Checked;
+        if (handlesVisible)
         {
             foreach (int i in order)
             {
@@ -740,6 +875,8 @@ partial class PoseEditor : StudioForm
         if (motionPath.Checked && rig.Keys.Count > 1)
             DrawPath(g, project);
         string native = NativeLegs ? "     PBA " + legMotion.Duration + " ms" : "";
+        if (mode == 0)
+            g.DrawString("Drag background to orbit   ·   Right-drag to pan", Font, Brushes.White, 12, view.Height - 29);
         g.DrawString(Title(joint) + "     " + at + " / " + rig.Period + " ms" + native, Font, Brushes.White, 12, 11);
         using (var pen = new Pen(SystemColors.Highlight, 4))
             g.DrawLine(pen, 0, view.Height - 3, (float)view.Width * at / rig.Period, view.Height - 3);
@@ -833,10 +970,10 @@ partial class PoseEditor : StudioForm
         }
 
         Directory.CreateDirectory(pba);
-        var profile = SuitProfile(suit, this.suit.SelectedIndex);
+        var profile = SuitProfile(suit, suitModel);
         if (File.Exists(suit) && !File.ReadAllBytes(suit).SequenceEqual(profile))
         {
-            if (!Yes("Update the model in suit.txt to " + this.suit.Text + "? All other settings will stay the same."))
+            if (!Yes("Update the model in suit.txt to " + SuitSpec.Models[suitModel] + "? All other settings will stay the same."))
                 return;
             Archive.NewFile(suit + "." + DateTime.Now.ToString("yyyyMMddHHmmssfffffff") + ".bak", File.ReadAllBytes(suit));
         }

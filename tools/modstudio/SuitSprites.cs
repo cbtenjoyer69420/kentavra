@@ -76,8 +76,12 @@ class SuitSprites : IDisposable
     }
 
     public SuitSprites(Workspace ws, int model, Archive staged)
+        : this(ws, model, staged, Path.Combine(ws.mod, "PBA")) { }
+
+    // The art source can differ from the editor's save destination.
+    // A null folder explicitly previews the game sprite bank alone.
+    public SuitSprites(Workspace ws, int model, Archive staged, string folder)
     {
-        string folder = Path.Combine(ws.mod, "PBA");
         if (Directory.Exists(folder))
         {
             long total = 0, lightBytes = 0;

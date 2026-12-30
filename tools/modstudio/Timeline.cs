@@ -67,42 +67,96 @@ partial class PoseEditor
         strip.Cursor = Cursors.Hand;
     }
 
+    sealed class MotionChoice
+    {
+        public string Title, Path;
+        public int Action = -1, Phase;
+        public override string ToString() { return Title; }
+    }
+
+    readonly ComboBox clips = Choice();
+    string SuitFolder
+    {
+        get { return selectedSuit < SuitSpec.Models.Length ? null : suitFolders[selectedSuit - SuitSpec.Models.Length]; }
+    }
+
+    void ListMotions()
+    {
+        string selected = clips.Text;
+        clips.BeginUpdate();
+        try
+        {
+            clips.Items.Clear();
+            if (ws != null)
+            {
+                for (int i = 0; i < NativeMotion.Actions.Length; ++i)
+                    clips.Items.Add(new MotionChoice { Title = "Game - " + NativeMotion.Actions[i], Action = i });
+                int[] source = { 6, 7, 8, 8, 8 };
+                for (int i = 0; i < source.Length; ++i)
+                    clips.Items.Add(new MotionChoice { Title = "Game - " + ClipLibrary.Titles[i+3], Action = source[i], Phase = i+4 });
+                string folder = SuitFolder ?? Path.Combine(ws.mod, "PBA");
+                foreach (string sub in new[] { "", "Animations", "Clips" })
+                {
+                    string dir = Path.Combine(folder, sub);
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (string path in Directory.GetFiles(dir, "*.krg").OrderBy(Path.GetFileName))
+                    {
+                        string title = sub == "Clips" ? "Clip - " : "Mod - ";
+                        clips.Items.Add(new MotionChoice { Title = title + Path.GetFileNameWithoutExtension(path), Path = path });
+                    }
+                }
+            }
+            clips.Items.AddRange(Rig.Examples.Select(s => "Example - " + s).ToArray());
+            int index = clips.FindStringExact(selected);
+            clips.SelectedIndex = index >= 0 ? index : ws == null ? 0 : 1;
+        }
+        finally { clips.EndUpdate(); }
+    }
+
+    void LoadMotion(MotionChoice choice)
+    {
+        NativeMotion legs = null;
+        Rig next;
+        string path = choice == null ? null : choice.Path;
+        byte[] data = null;
+        string title = choice == null ? clips.Text : choice.Title;
+        if (path != null)
+        {
+            data = File.ReadAllBytes(path);
+            next = Rig.Decode(data);
+            if (SuitFolder != null && !String.Equals(SuitFolder, Path.Combine(ws.mod, "PBA"), StringComparison.OrdinalIgnoreCase))
+            {
+                path = null;
+                data = null;
+            }
+        }
+        else if (choice != null)
+        {
+            bool walker = sprites != null && sprites.Parts != null && sprites.Parts.Walker;
+            var take = new NativeMotion(ws, motionArchive, suitModel, choice.Action, 11, -1, walker);
+            if (choice.Phase != 0) Res.Check(take.Phase(choice.Phase), "The selected motion has no such phase.");
+            int stride = (take.End - take.First + 63) / 64;
+            next = walker ? sprites.Parts.CaptureLegs(take, stride) : take.Capture(stride);
+            if (walker) legs = take;
+            title += " (" + suit.Text + ")";
+        }
+        else next = Rig.Preset(title.Substring("Example - ".Length));
+        if (!Discard()) return;
+        rig = next;
+        preset = title;
+        file = path;
+        saved = data;
+        ResetRig(legs);
+    }
+
     void Timeline()
     {
-        var clips = Choice();
-        if (ws != null) clips.Items.Add("Game - Walk");
-        clips.Items.AddRange(Rig.Examples.Select(s => "Example - " + s).ToArray());
-        clips.DropDownWidth = 230;
-        clips.Items.Add("Current mod");
-        clips.SelectedIndex = 0;
-        Put(clips, 873, 480, 155);
-        Put(ActionButton("Load", () =>
-        {
-            bool fromMod = clips.Text == "Current mod";
-            string path = fromMod && ws != null ? Path.Combine(ws.mod, "PBA", "pose.krg") : null;
-            Res.Check(!fromMod || File.Exists(path), "The connected mod has no PBA\\pose.krg.");
-            byte[] data = path == null ? null : File.ReadAllBytes(path);
-            NativeMotion take = null;
-            Rig next;
-            if (fromMod) next = Rig.Decode(data);
-            else if (clips.Text == "Game - Walk")
-            {
-                if (sprites != null && sprites.Parts != null && sprites.Parts.Walker)
-                {
-                    take = NativeMotion.CrabState(ws, motionArchive, suit.SelectedIndex, 2);
-                    next = sprites.Parts.CaptureLegs(take, 1);
-                }
-                else next = new NativeMotion(ws, motionArchive, suit.SelectedIndex, 1).Capture();
-            }
-            else next = Rig.Preset(clips.Text.Substring("Example - ".Length));
-            if (!Discard())
-                return;
-            rig = next;
-            preset = clips.Text;
-            file = path;
-            saved = data;
-            ResetRig(take);
-        }), 1035, 477, 92);
+        ListMotions();
+        clips.DropDownWidth = 310;
+        clips.MaxDropDownItems = 18;
+        clips.DropDown += delegate { Guard(ListMotions); };
+        Put(clips, 873, 480, 182);
+        Put(ActionButton("Load", () => LoadMotion(clips.SelectedItem as MotionChoice)), 1060, 477, 67);
         var speed = Choice();
         speed.Items.AddRange(new[] { "0.25x", "0.5x", "1x", "2x" });
         speed.SelectedIndex = 2;
@@ -118,9 +172,10 @@ partial class PoseEditor
             start = head;
             clock.Restart();
         };
-        Put(ActionButton("Copy motion...", CopyMotion), 873, 515, 144);
+        Put(ActionButton("Copy motion...", CopyMotion), 873, 515, 103);
+        MirrorTools();
         tips.SetToolTip(speed, "Preview speed");
-        Put(speed, 1029, 520, 98);
+        Put(speed, 1067, 520, 60);
         Put(strip, 242, 642, 613, 32);
         strip.Paint += (s, e) =>
         {

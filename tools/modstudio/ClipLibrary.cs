@@ -383,7 +383,7 @@ partial class PoseEditor
     {
         Stop();
         Res.Check(ws != null, "Connect the game and choose a mod first. You can still use Open rig and Save as offline.");
-        using (var editor = new ClipLibrary(ws, rig, file, saved, suit.SelectedIndex, file == null ? preset : Path.GetFileName(file), showArt.Checked ? sprites : null))
+        using (var editor = new ClipLibrary(ws, rig, file, saved, suitModel, file == null ? preset : Path.GetFileName(file), showArt.Checked ? sprites : null))
         {
             editor.ShowDialog(this);
             if (editor.RemovedCurrent)
@@ -426,8 +426,7 @@ partial class PoseEditor
         saved = null;
         ResetRig();
         Stop();
-        if (camera.SelectedIndex == 0)
-            camera.SelectedIndex = 1;
+        showBones.Checked = true;
         frame = 1;
         head = TimeAtKey();
         RefreshList();

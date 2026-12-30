@@ -45,6 +45,55 @@ class Check
         }
     }
 
+    // Optional third argument supplies a model for the installed Blender.
+    static void CheckPartImport(Workspace w, string source)
+    {
+        string blender = ModelPart.FindBlender();
+        Assert(blender != null, "Blender installation");
+        var paths = Enumerable.Range(0, 8).Select(i =>
+            Path.Combine(w.mod, "PBA", SpriteEditor.FileName(5, 1, i, 1))).ToArray();
+        using (var dialog = new ModelPart(w, Path.GetFullPath(source), blender, paths))
+        {
+            Screen(dialog, "model-loading");
+            Func<string, Button> button = title => dialog.Controls.OfType<Button>().Single(b => b.Text == title);
+            Action<string> click = title =>
+            {
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                while (!button(title).Enabled && wait.ElapsedMilliseconds < 90000)
+                {
+                    System.Threading.Thread.Sleep(40);
+                    Application.DoEvents();
+                }
+                Assert(button(title).Enabled, "waiting for " + title);
+                if (title == "Render 8 views") button("Select all").PerformClick();
+                button(title).PerformClick();
+            };
+            click("Render 8 views");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (!button("Save to mod").Enabled && clock.ElapsedMilliseconds < 90000)
+            {
+                System.Threading.Thread.Sleep(40);
+                Application.DoEvents();
+            }
+            Assert(button("Save to mod").Enabled && paths.All(p => !File.Exists(p)), "preview before saving");
+            var pics = dialog.Controls.OfType<PictureBox>().OrderBy(p => p.Top).ThenBy(p => p.Left).ToArray();
+            var right = pics[2].Image;
+            dialog.Controls.OfType<ComboBox>().Single(b => b.Items.Count == 4).SelectedIndex = 1;
+            Assert(pics[0].Image == right, "rotate view assignment");
+            Screen(dialog, "model-part");
+            click("Save to mod");
+        }
+        foreach (string file in paths)
+            using (var b = new Bitmap(file))
+                Assert(b.Width == 128 && b.Height == 128 && b.GetPixel(0, 0).A == 0, "transparent directional part");
+        using (var sprites = new SuitSprites(w, 1, null))
+        using (var b = new Bitmap(220, 220))
+        using (var g = Graphics.FromImage(b))
+            for (int i = 0; i < 8; i++)
+                Assert(sprites.Draw(g, 12, i * Math.PI / 4, new PointF(90, 60), new PointF(90, 140), 1, 0), "part on forearm");
+        Console.WriteLine("3D part OK");
+    }
+
     static void CheckCustomArt(Workspace w)
     {
         Console.WriteLine("Custom art " + w.mod);
@@ -442,6 +491,7 @@ class Check
         Directory.CreateDirectory(output);
         var w = new Workspace(args[0], Path.Combine(output, Guid.NewGuid().ToString("N"), "Mods", Guid.NewGuid().ToString("N")));
         Console.WriteLine("Test folder " + w.dest);
+        if (args.Length >= 3 && args[2].Length > 0) CheckPartImport(new Workspace(w.root, Path.Combine(Path.GetDirectoryName(w.mod), "PartTest")), args[2]);
         CheckCustomArt(new Workspace(w.root, Path.Combine(Path.GetDirectoryName(w.mod), "LightTest")));
         Reject(() => new Workspace(w.root, w.root));
         Reject(() => new Workspace(w.root, Path.Combine(w.root, "Mods", "Bad")));
@@ -474,6 +524,43 @@ class Check
         setup.Armor = 251;
         Reject(() => setup.Validate());
         Assert(SuitSpec.NativePreview(true, true).Nodes.Count == 30, "preview native limbs");
+        var mirrored = Rig.Gait(false);
+        mirrored.Keys[0].Ms = 120;
+        mirrored.Keys[3].Offsets[8] = new[] { -37, 77, -12 };
+        mirrored.Add("Left accessory", 9, 0, -4, 5, 8);
+        var originalMotion = mirrored.Copy();
+        Assert(mirrored.MirrorMotion(true, false) == 7, "seven existing pairs");
+        Assert(mirrored.Matches(originalMotion) && mirrored.Keys.Count == originalMotion.Keys.Count, "mirror preserves rig and key count");
+        for (int k = 0; k < mirrored.Keys.Count; k++)
+        {
+            var src = originalMotion.Keys[k];
+            var dst = mirrored.Keys[k];
+            Assert(src.Ms == dst.Ms, "mirror keeps durations");
+            for (int j = 0; j < mirrored.Nodes.Count; j++)
+            {
+                if (j >= 9 && j <= 15)
+                {
+                    var a = src.Offsets[j - 7];
+                    Assert(dst.Offsets[j].SequenceEqual(new[] { -a[0], a[1], a[2] }), "mirror only X on every key");
+                }
+                else Assert(dst.Offsets[j].SequenceEqual(src.Offsets[j]), "source, center and unmatched joints unchanged");
+            }
+        }
+        var oneKey = originalMotion.Copy();
+        oneKey.MirrorMotion(false, false, 3);
+        Assert(oneKey.Keys[3].Offsets[8][0] == -originalMotion.Keys[3].Offsets[15][0] &&
+            oneKey.Keys[2].Offsets[8].SequenceEqual(originalMotion.Keys[2].Offsets[8]), "reverse direction on current key");
+        var shifted = originalMotion.Copy();
+        Assert(shifted.MirrorMotion(true, true, root: 6) == 3, "arm branch only");
+        Assert(shifted.Keys[0].Offsets[15][1] == originalMotion.At(originalMotion.Period / 2).Offsets[8][1] &&
+            shifted.Keys[0].Offsets[10].SequenceEqual(originalMotion.Keys[0].Offsets[10]), "time-based phase, no leg change");
+        var fourLegs = Rig.Walker();
+        Assert(fourLegs.MirrorMotion(true, false) == 11, "front, rear and arms on walker");
+        var ambiguous = Rig.Standard();
+        ambiguous.Nodes[15].Name = "Right elbow";
+        var priorMirror = ambiguous.Encode();
+        Reject(() => ambiguous.MirrorMotion(true, false));
+        Assert(priorMirror.SequenceEqual(ambiguous.Encode()), "ambiguous mirror is atomic");
         var branch = Rig.Gait(false);
         var unmodified = branch.Encode();
         int branchId = branch.CopyBranch(2, true, true);
@@ -699,6 +786,7 @@ class Check
         using (var f = new PoseEditor(w))
         {
             Screen(f, "pose");
+            f.VerifySuitArt();
             f.VerifyTimeline();
             f.ClientSize = new Size(1350, 810);
             Screen(f, "posture-large");
@@ -858,6 +946,36 @@ partial class PoseEditor
         Res.Check(view.Width == 813 && view.Height == 620 && strip.Width == 813 && tree.Height == 411, "resizable posture workspace");
     }
 
+    public void VerifySuitArt()
+    {
+        int original = suit.SelectedIndex;
+        byte[] before = rig.Encode();
+        for (int i = 0; i < SuitSpec.Models.Length; i++)
+        {
+            suit.SelectedIndex = i;
+            Res.Check(suitModel == i && sprites != null && sprites.Parts == null, "stock suit selection");
+            using (var torso = sprites.Template(0, 0, 0))
+                Res.Check(torso.Width > 0, "stock torso");
+        }
+        int light = suit.FindStringExact("LightTest (mod)");
+        Res.Check(light >= 0, "sibling mod found");
+        suit.SelectedIndex = light;
+        Res.Check(sprites.HasLights && suitModel == 1, "mod lights");
+        suit.SelectedIndex = original;
+        Res.Check(before.SequenceEqual(rig.Encode()) && !dirty, "art change preserves rig");
+        var game = clips.Items.OfType<MotionChoice>().Where(c => c.Action >= 0).ToArray();
+        Res.Check(game.Length == NativeMotion.Actions.Length + 5, "game animations and phases");
+        var load = Controls.OfType<Button>().Single(b => b.Text == "Load");
+        foreach (var c in game)
+        {
+            clips.SelectedItem = c;
+            load.PerformClick();
+            Res.Check(preset.StartsWith(c.Title + " (") && rig.Keys.Count > 0 && rig.Keys.Count <= 64, c.Title);
+        }
+        clips.SelectedIndex = clips.FindStringExact("Game - Walk");
+        load.PerformClick();
+    }
+
     public void VerifyTimeline()
     {
         Res.Check(timer.Enabled && rig.Keys.Count > 1, "Animation did not start");
@@ -888,7 +1006,7 @@ partial class PoseEditor
         autoKey.Checked = solve.Checked = true;
         joint = 8;
         Press(view, new MouseEventArgs(MouseButtons.Left, 1, wrist.X, wrist.Y, 0));
-        MoveJoint(view, new MouseEventArgs(MouseButtons.Left, 1, wrist.X + 5, wrist.Y - 8, 0));
+        MoveJoint(new MouseEventArgs(MouseButtons.Left, 1, wrist.X + 5, wrist.Y - 8, 0), Keys.None);
         FinishDrag();
         Res.Check(rig.Keys.Count == 13 && frame == 1 && head == 42, "drag inserts one timed key");
         History(undo, redo);
@@ -916,8 +1034,86 @@ partial class PoseEditor
         dirty = false;
         NewAnimation();
         Res.Check(!timer.Enabled && frame == 1 && rig.Keys.Count == 2 && rig.Keys[0].Offsets[2].SequenceEqual(rig.Keys[1].Offsets[2]), "new animation");
-        rig.Keys[1].Offsets[8][1] += 30;
-        Change();
+        using (var before = new Bitmap(view.Width, view.Height))
+        using (var after = new Bitmap(view.Width, view.Height))
+        {
+            var other = rig.Keys[1].Offsets[15].ToArray();
+            foreach (int mode in new[] { 2, 4, 0 })
+            {
+                camera.SelectedIndex = mode;
+                tree.SelectedIndex = 8;
+                view.DrawToBitmap(before, view.ClientRectangle);
+                var a = screen[9];
+                Press(view, new MouseEventArgs(MouseButtons.Left, 1, (int)a.X, (int)a.Y, 0));
+                MoveJoint(new MouseEventArgs(MouseButtons.Left, 1, (int)a.X + 22, (int)a.Y - 14, 0), Keys.None);
+                FinishDrag();
+                view.DrawToBitmap(after, view.ClientRectangle);
+                Res.Check(joint == 8 && Math.Abs(screen[9].X - a.X - 22) < 2 && Math.Abs(screen[9].Y - a.Y + 14) < 2, "left wrist drag in view " + mode);
+                Res.Check(rig.Keys[1].Offsets[15].SequenceEqual(other), "right wrist stays put");
+                FlipView();
+                Res.Check(mode == 0 || camera.SelectedIndex == 6 - mode, "flip side");
+            }
+            showBones.Checked = ghost.Checked = motionPath.Checked = false;
+            Seek(0);
+            view.DrawToBitmap(before, view.ClientRectangle);
+            Seek(200);
+            view.DrawToBitmap(after, view.ClientRectangle);
+            int changed = 0;
+            for (int y = 40; y < view.Height - 40; y += 2)
+                for (int x1 = 0; x1 < view.Width; x1 += 2)
+                    if (before.GetPixel(x1, y) != after.GetPixel(x1, y)) changed++;
+            Res.Check(changed > 30, "animated sprite pixels without the skeleton");
+            showBones.Checked = true;
+        }
+        var beforeMirror = rig.Encode();
+        liveMirror.Checked = true;
+        xyz[0].Value = -22;
+        Res.Check(rig.Keys[1].Offsets[15][0] == 22, "live mirrored offset field");
+        History(undo, redo);
+        Res.Check(beforeMirror.SequenceEqual(rig.Encode()), "undo mirrored field");
+        camera.SelectedIndex = 2;
+        solve.Checked = true;
+        using (var image = new Bitmap(view.Width, view.Height))
+            view.DrawToBitmap(image, view.ClientRectangle);
+        wrist = Point.Round(screen[9]);
+        Press(view, new MouseEventArgs(MouseButtons.Left, 1, wrist.X, wrist.Y, 0));
+        MoveJoint(new MouseEventArgs(MouseButtons.Left, 1, wrist.X + 7, wrist.Y - 12, 0), Keys.None);
+        foreach (int i in new[] { 7, 8 })
+        {
+            var v = rig.Keys[1].Offsets[i];
+            Res.Check(rig.Keys[1].Offsets[i + 7].SequenceEqual(new[] { -v[0], v[1], v[2] }), "live mirrored IK");
+        }
+        FinishDrag();
+        History(undo, redo);
+        Res.Check(beforeMirror.SequenceEqual(rig.Encode()), "undo both IK chains together");
+        solve.Checked = false;
+        autoKey.Checked = true;
+        camera.SelectedIndex = 0;
+        tree.SelectedIndex = 7;
+        Seek(100);
+        using (var image = new Bitmap(view.Width, view.Height))
+            view.DrawToBitmap(image, view.ClientRectangle);
+        var elbow = Point.Round(screen[8]);
+        Press(view, new MouseEventArgs(MouseButtons.Left, 1, elbow.X, elbow.Y, 0));
+        MoveJoint(new MouseEventArgs(MouseButtons.Left, 1, elbow.X + 12, elbow.Y - 5, 0), Keys.Control);
+        FinishDrag();
+        Res.Check(rig.Keys.Count == 3 && head == 100 && frame == 1, "mirrored rotation adds a single auto key");
+        foreach (int i in new[] { 7, 8 })
+        {
+            var v = rig.Keys[1].Offsets[i];
+            Res.Check(rig.Keys[1].Offsets[i + 7].SequenceEqual(new[] { -v[0], v[1], v[2] }), "live mirrored branch rotation");
+        }
+        History(undo, redo);
+        Res.Check(beforeMirror.SequenceEqual(rig.Encode()), "undo live mirror and auto key together");
+        autoKey.Checked = liveMirror.Checked = false;
+        var mirror = Controls.OfType<Button>().Single(b => b.Text == "Mirror...");
+        mirror.ContextMenuStrip.Items[0].PerformClick();
+        var left = rig.Keys[1].Offsets[8];
+        Res.Check(rig.Keys[1].Offsets[15].SequenceEqual(new[] { -left[0], left[1], left[2] }) &&
+            !beforeMirror.SequenceEqual(rig.Encode()), "mirror menu updates the right wrist");
+        History(undo, redo);
+        Res.Check(beforeMirror.SequenceEqual(rig.Encode()), "undo the entire mirror in one step");
+        History(redo, undo);
         motionPath.Checked = true;
         tree.SelectedIndex = 8;
         PlayOnce();

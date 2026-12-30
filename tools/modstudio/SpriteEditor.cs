@@ -16,7 +16,7 @@ class SpriteEditor : ToolPanel
         "upper-arm",
         "forearm"
     };
-    static readonly string[] Views =
+    public static readonly string[] Views =
     {
         "front",
         "front-right",
@@ -75,7 +75,7 @@ class SpriteEditor : ToolPanel
         var frame = Choice(Enumerable.Range(1, 8).Select(i => "Frame " + i).ToArray(), 496, 54, 142);
         var pic = Put(new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = CanvasColor }, 18, 104, 460, 395);
         var label = LabelAt("", 487, 99, 304, 76);
-        LabelAt("Add PNGs in order. Paint lights on each sprite or start with a game template.", 487, 176, 304, 84);
+        LabelAt("Import a 3D part for all eight views or add PNG frames for one view.", 487, 168, 304, 48);
         var palette = Arsenal.Palette(w);
         SuitLights overlay = null;
         var lightClock = System.Diagnostics.Stopwatch.StartNew();
@@ -165,6 +165,12 @@ class SpriteEditor : ToolPanel
                 show();
             });
         };
+        Put(ActionButton("Import 3D part...", () =>
+        {
+            timer.Stop();
+            if (ModelPart.Import(this, w, part.SelectedIndex, side.SelectedIndex, frame.SelectedIndex + 1))
+                show();
+        }), 496, 220, 275);
         Put(ActionButton("Paint animated lights...", () =>
         {
             timer.Stop();

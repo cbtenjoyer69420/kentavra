@@ -35,7 +35,7 @@ cp -R "$root/examples/Mods/CrabTank" "$root/examples/Mods/CrabTank Low" "$out/Mo
 crlf "$root/examples/README.md" "$out/Docs/CRABTANK.md"
 # Include editor source only. Local settings, archives and backups stay private.
 mkdir -p "$out/ModStudio"
-cp "$root/tools/modstudio/"*.cs "$out/ModStudio/"
+cp "$root/tools/modstudio/"*.cs "$root/tools/modstudio/BlenderPart.py" "$out/ModStudio/"
 crlf "$root/tools/modstudio/Build.cmd" "$out/ModStudio/Build.cmd"
 crlf "$root/dist/Build-Mod-Studio.cmd" "$out/Build-Mod-Studio.cmd"
 crlf "$root/docs/modding/MOD-STUDIO.md" "$out/Docs/MOD-STUDIO.md"

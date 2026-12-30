@@ -450,7 +450,7 @@ partial class PoseEditor
         Res.Check(ws != null, "Connect the game to sample its motion.");
         bool resume = timer.Enabled;
         Stop();
-        using (var dialog = new GameMotionDialog(ws, motionArchive, suit.SelectedIndex, showArt.Checked ? sprites : null))
+        using (var dialog = new GameMotionDialog(ws, motionArchive, suitModel, showArt.Checked ? sprites : null))
         {
             if (dialog.ShowDialog(this) != DialogResult.OK || !Discard())
             {

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Drawing;
 
@@ -68,21 +69,23 @@ partial class Rig
         return Enumerable.Range(0, Nodes.Count).Where(i => inside[i + 1]).ToArray();
     }
 
+    // Match whole side labels, including walker joints like "Front L socket".
+    static readonly Regex sideLabel = new Regex(@"(?<![\p{L}\d])(Left|Right|L|R)(?![\p{L}\d])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static string OppositeName(string name, out bool left)
+    {
+        var label = sideLabel.Match(name);
+        left = label.Success && Char.ToUpperInvariant(label.Value[0]) == 'L';
+        if (!label.Success || label.NextMatch().Success) return null;
+        string other = label.Length == 1 ? (left ? "R" : "L") : (left ? "Right" : "Left");
+        return name.Substring(0, label.Index) + other + name.Substring(label.Index + label.Length);
+    }
+
     string BranchName(string name, bool mirror)
     {
-        string other = name;
-        if (mirror)
-        {
-            if (name.StartsWith("Left "))
-                other = "Right " + name.Substring(5);
-            else if (name.StartsWith("Right "))
-                other = "Left " + name.Substring(6);
-            else if (name.Contains(" L "))
-                other = name.Replace(" L ", " R ");
-            else if (name.Contains(" R "))
-                other = name.Replace(" R ", " L ");
-        }
-
+        bool left;
+        string other = mirror ? OppositeName(name, out left) ?? name : name;
         for (int i = 1;; i++)
         {
             string suffix = i == 1 ? "" : " " + i;
@@ -95,19 +98,74 @@ partial class Rig
         }
     }
 
-    public int CopyBranch(int root, bool mirror, bool oppositePhase)
+    Key[] BranchPoses(bool oppositePhase)
     {
-        var ids = Branch(root);
-        Res.Check(ids.Length + Nodes.Count <= 63, "This copy would exceed 63 attachments.");
-        var map = new int[Nodes.Count + 1];
         // Sample by elapsed time because key durations can differ.
         int at = 0;
-        var poses = Keys.Select(k =>
+        return Keys.Select(k =>
         {
             var value = oppositePhase ? At((at + Period / 2) % Period) : k;
             at += k.Ms;
             return value;
         }).ToArray();
+    }
+
+    static void MirrorOffset(Key source, int from, Key target, int to)
+    {
+        var v = source.Offsets[from];
+        target.Offsets[to] = new[] { -v[0], v[1], v[2] };
+    }
+
+    // Live edits affect just the manipulated links, including the IK parent
+    // or rotated descendants. Leave ambiguous or missing pairs alone.
+    public void MirrorLeftEdit(int frame, IEnumerable<int> changed)
+    {
+        var names = Enumerable.Range(0, Nodes.Count).ToLookup(i => Nodes[i].Name, StringComparer.OrdinalIgnoreCase);
+        foreach (int i in changed)
+        {
+            bool left;
+            string other = OppositeName(Nodes[i].Name, out left);
+            if (left && other != null && names[Nodes[i].Name].Count() == 1 && names[other].Count() == 1)
+                MirrorOffset(Keys[frame], i, Keys[frame], names[other].Single());
+        }
+    }
+
+    // Overwrite existing offsets only. Resolve all pairs before touching any key.
+    public int MirrorMotion(bool fromLeft, bool oppositePhase, int onlyKey = -1, int root = -1)
+    {
+        if (root >= 0)
+            Res.Check(OppositeName(Nodes[root].Name, out fromLeft) != null,
+                "Select a left or right joint, such as Left shoulder.");
+        var names = Enumerable.Range(0, Nodes.Count).ToLookup(i => Nodes[i].Name, StringComparer.OrdinalIgnoreCase);
+        var pairs = new Dictionary<int, int>();
+        var sources = root < 0 ? Enumerable.Range(0, Nodes.Count) : Branch(root);
+        foreach (int i in sources)
+        {
+            bool left;
+            string other = OppositeName(Nodes[i].Name, out left);
+            if (other == null || left != fromLeft) continue;
+            if (!names.Contains(other) && i != root) continue;
+            Res.Check(names[Nodes[i].Name].Count() == 1 && names[other].Count() == 1,
+                "Expected one matching pair for " + Nodes[i].Name + ". Check the joint names or use Copy motion.");
+            pairs.Add(i, names[other].Single());
+        }
+        Res.Check(pairs.Count > 0, "No matching left and right joints. Use names like Left wrist and Right wrist, or use Copy motion for custom names.");
+        var poses = BranchPoses(oppositePhase);
+        for (int k = 0; k < Keys.Count; k++)
+        {
+            if (onlyKey >= 0 && k != onlyKey) continue;
+            foreach (var pair in pairs)
+                MirrorOffset(poses[k], pair.Key, Keys[k], pair.Value);
+        }
+        return pairs.Count;
+    }
+
+    public int CopyBranch(int root, bool mirror, bool oppositePhase)
+    {
+        var ids = Branch(root);
+        Res.Check(ids.Length + Nodes.Count <= 63, "This copy would exceed 63 attachments.");
+        var map = new int[Nodes.Count + 1];
+        var poses = BranchPoses(oppositePhase);
         foreach (int i in ids)
         {
             var n = Nodes[i];
@@ -216,9 +274,10 @@ partial class Rig
 
 partial class PoseEditor
 {
+    readonly CheckBox liveMirror = new CheckBox { Text = "Live L → R" };
     CheckBox solve = new CheckBox
     {
-        Text = "Two-bone IK"
+        Text = "2-bone IK"
     };
     CheckBox autoKey = new CheckBox
     {
@@ -263,6 +322,42 @@ partial class PoseEditor
             g.FillRectangle(i == frame ? Brushes.OrangeRed : Brushes.Gold, points[i].X - 3, points[i].Y - 3, 6, 6);
     }
 
+    void MirrorMotion(bool fromLeft, bool halfCycle, bool current = false, bool selected = false)
+    {
+        Stop();
+        int count = rig.MirrorMotion(fromLeft, halfCycle, current ? frame : -1, selected ? joint : -1);
+        if (NativeLegs) pbaLegs.Checked = false;
+        Change();
+        RefreshFields();
+        state.Text = "Mirrored " + count + (count == 1 ? " joint" : " joints") +
+            (current ? " on key " + (frame + 1) : " across all keys") +
+            (halfCycle ? " with a half-cycle offset" : "") + ". Ctrl+Z to undo.";
+    }
+
+    void MirrorTools()
+    {
+        var menu = new ContextMenuStrip();
+        Action<string, Action> item = (label, action) => menu.Items.Add(label, null, (s, e) => Guard(action));
+        item("Left to right · All keys", () => MirrorMotion(true, false));
+        item("Right to left · All keys", () => MirrorMotion(false, false));
+        menu.Items.Add(new ToolStripSeparator());
+        item("Left to right · Half-cycle offset", () => MirrorMotion(true, true));
+        item("Right to left · Half-cycle offset", () => MirrorMotion(false, true));
+        menu.Items.Add(new ToolStripSeparator());
+        item("Left to right · Current key", () => MirrorMotion(true, false, true));
+        item("Right to left · Current key", () => MirrorMotion(false, false, true));
+        menu.Items.Add(new ToolStripSeparator());
+        item("Selected branch to opposite side · All keys", () => MirrorMotion(true, false, selected: true));
+        item("Selected branch to opposite side · Half-cycle offset", () => MirrorMotion(true, true, selected: true));
+
+        Button mirror = null;
+        mirror = ActionButton("Mirror...", () => menu.Show(mirror, 0, mirror.Height));
+        mirror.ContextMenuStrip = menu;
+        mirror.Disposed += delegate { menu.Dispose(); };
+        Put(mirror, 980, 515, 83);
+        tips.SetToolTip(mirror, "Replace motion on existing paired joints. Choose a half-cycle offset for alternating steps.");
+    }
+
     void BranchTools()
     {
         Put(motionPath, 116, 65, 114, 26);
@@ -271,18 +366,20 @@ partial class PoseEditor
             view.Invalidate();
         };
         tips.SetToolTip(motionPath, "Trace the selected joint through all keys, including the loop back to key 1.");
-        Put(solve, 873, 427, 133, 27);
-        Put(autoKey, 1010, 427, 112, 27);
+        Put(solve, 873, 427, 84, 27);
+        Put(autoKey, 959, 427, 75, 27);
+        Put(liveMirror, 1036, 427, 94, 27);
+        tips.SetToolTip(liveMirror, "Mirror left joint edits onto their right partners as you drag, rotate, use IK or type offsets. Existing keys stay unchanged until edited.");
         tips.SetToolTip(solve, "Drag a wrist or ankle to bend two linked segments. Hold Shift to reverse the bend.");
         tips.SetToolTip(autoKey, "Insert a key at the playhead when you drag a joint between keys.");
-        tips.SetToolTip(view, "Drag to turn in Orbit or edit joints in Front, Side and Top. Ctrl-drag rotates a branch about its parent. Right-drag to pan. Double-click to reset the view.");
-        Put(Caption("Ctrl-drag to rotate. Right-drag to pan."), 866, 452, 268, 22);
+        tips.SetToolTip(view, "Drag joints in any view. Drag the background in Orbit to turn. Ctrl-drag rotates a branch about its parent. Right-drag to pan. Double-click to reset the view.");
+        Put(Caption("Drag a joint to pose. Ctrl-drag to rotate."), 866, 452, 268, 22);
         var menu = new ContextMenuStrip();
         Action<string, Action> item = (label, action) => menu.Items.Add(label, null, (s, e) => Guard(action));
         item("Copy motion from animation...", CopyMotion);
         item("Duplicate branch", () => CloneBranch(false, false));
-        item("Mirror branch", () => CloneBranch(true, false));
-        item("Mirror with half-cycle offset", () => CloneBranch(true, true));
+        item("Create mirrored branch", () => CloneBranch(true, false));
+        item("Create mirrored branch with half-cycle offset", () => CloneBranch(true, true));
         menu.Items.Add(new ToolStripSeparator());
         item("Copy this branch pose to all keys", () =>
         {
@@ -346,11 +443,11 @@ partial class PoseEditor
 
     void FinishDrag()
     {
-        draggingEdit = drag = panning = false;
+        draggingEdit = drag = panning = orbiting = false;
         dragStart = null;
     }
 
-    void EditDrag(MouseEventArgs e)
+    void EditDrag(MouseEventArgs e, Keys modifiers)
     {
         var projected = screen;
         if (projected == null || projected.Length != rig.Nodes.Count + 1)
@@ -370,19 +467,37 @@ partial class PoseEditor
             }
 
             dragStart = rig.Keys[frame].Copy();
-            rotating = (ModifierKeys & Keys.Control) != 0;
+            rotating = (modifiers & Keys.Control) != 0;
         }
 
-        int u = camera.SelectedIndex == 2 ? 1 : 0, v = camera.SelectedIndex == 3 ? 1 : 2;
+        int mode = camera.SelectedIndex;
+        int u = mode == 2 || mode == 4 ? 1 : 0, v = mode == 3 ? 1 : 2;
         int mid = rig.Nodes[joint].Parent - 1;
         bool ik = !rotating && solve.Checked && mid >= 0 && rig.Nodes[mid].Art != 0 && rig.Nodes[joint].Art != 0;
         int origin = ik ? rig.Nodes[mid].Parent : mid + 1;
         var p = projected[origin];
         double x = (e.X - pointerOffset.X - p.X) / scale, y = (p.Y - e.Y + pointerOffset.Y) / scale;
-        var dst = rig.Keys[frame].Offsets;
+        if (mode == 4 || mode == 5) x = -x;
+        // In orbit, solve in camera coordinates and preserve each link's depth.
+        var initial = dragStart;
+        var target = rig.Keys[frame];
+        int[] affected = rotating ? rig.Branch(joint) : ik ? new[] { mid, joint } : new[] { joint };
+        double c = Math.Cos(orbit), s = Math.Sin(orbit);
+        if (mode == 0)
+        {
+            initial = dragStart.Copy();
+            foreach (int i in affected)
+            {
+                var a = dragStart.Offsets[i];
+                initial.Offsets[i][0] = (int)Math.Round(a[0] * c - a[1] * s);
+                initial.Offsets[i][2] = (int)Math.Round(a[2] * tiltCos - (a[1] * c + a[0] * s) * tiltSin);
+            }
+            target = initial.Copy();
+        }
+        var dst = target.Offsets;
         if (rotating)
         {
-            var a = dragStart.Offsets[joint];
+            var a = initial.Offsets[joint];
             if ((a[u] == 0 && a[v] == 0) || x * x + y * y < 1)
             {
                 state.Text = "Rotate in a view where the selected joint and its parent are separated.";
@@ -390,7 +505,7 @@ partial class PoseEditor
             }
 
             double turn = Math.Atan2(y, x) - Math.Atan2(a[v], a[u]);
-            if (!rig.RotateBranch(dragStart, rig.Keys[frame], joint, u, v, turn))
+            if (!rig.RotateBranch(initial, target, joint, u, v, turn))
             {
                 state.Text = "Rotation would move a joint beyond the allowed range.";
                 return;
@@ -398,7 +513,7 @@ partial class PoseEditor
         }
         else if (ik)
         {
-            if (!Rig.Bend(dragStart.Offsets[mid], dragStart.Offsets[joint], u, v, x, y, (ModifierKeys & Keys.Shift) != 0, dst[mid], dst[joint]))
+            if (!Rig.Bend(initial.Offsets[mid], initial.Offsets[joint], u, v, x, y, (modifiers & Keys.Shift) != 0, dst[mid], dst[joint]))
             {
                 state.Text = "The chain is edge-on or outside the allowed range. Try a different view or turn off IK.";
                 return;
@@ -410,6 +525,21 @@ partial class PoseEditor
             dst[joint][v] = (int)Math.Max(-400, Math.Min(400, Math.Round(y)));
         }
 
+        if (mode == 0)
+        {
+            foreach (int i in affected)
+            {
+                var a = dragStart.Offsets[i];
+                double dx = dst[i][0] - initial.Offsets[i][0], dy = dst[i][2] - initial.Offsets[i][2];
+                dst[i][0] = a[0] + (int)Math.Round(dx * c - dy * s * tiltSin);
+                dst[i][1] = a[1] + (int)Math.Round(-dx * s - dy * c * tiltSin);
+                dst[i][2] = a[2] + (int)Math.Round(dy * tiltCos);
+                if (dst[i].Any(value => Math.Abs(value) > 400)) return;
+            }
+            foreach (int i in affected)
+                Array.Copy(dst[i], rig.Keys[frame].Offsets[i], 3);
+        }
+        if (liveMirror.Checked) rig.MirrorLeftEdit(frame, affected);
         Change();
         busy = true;
         for (int d = 0; d < 3; d++)
