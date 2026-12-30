@@ -44,6 +44,9 @@
  *  - drawobj_29CCE0 passes the same pointer for the view x and y of drawobj_29DA60.
  */
 #include "g6_a.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 #include "g5_a.h"
 #include "g5_b.h"
 #include "g6_b.h"
@@ -81,8 +84,29 @@
 #endif
 
 /* (a << 16) / b and a * b / c with 64-bit dividends, as the asm's idiv */
-static fix fdiv(fix a, fix b) { return (fix)(((long long)a * 65536) / b); }
-static long muldiv(long a, long b, long c) { return (long)(((long long)a * b) / c); }
+static fix fdiv(fix a, fix b)
+{
+#ifndef TN_WATCOM_ABI
+    /* Beyond one square the projected coordinate always fits in a long.
+     * Use one hardware divide on the 32-bit port, retaining the wide
+     * quotient for near-plane clipping and other exceptional ranges. */
+    if (b >= 65536)
+        return fix_div(a, b);
+#endif
+    return (fix)(((long long)a * 65536) / b);
+}
+
+static long muldiv(long a, long b, long c)
+{
+    long long p = (long long)a * b;
+#ifndef TN_WATCOM_ABI
+    /* Sprite sizes normally have a positive product below c * 2^31. */
+    ulong hi = (ulong)(p >> 32);
+    if (c > 0 && hi < (ulong)c / 2)
+        return fix_idiv64(hi, (ulong)p, c);
+#endif
+    return (long)(p / c);
+}
 static long half(long a) { return a / 2; }               /* sar with rounding toward 0 */
 static long iabs(long a) { return a < 0 ? -a : a; }
 
@@ -156,6 +180,12 @@ uchar drawobj_29ACA8(GameEntity *e, uchar *buf)
         }
         break;
     case 1:
+#ifndef TN_WATCOM_ABI
+        if ((unsigned)e->slot<GAME_MAX_PBA && drive_passenger(game_pba[e->slot].f000 & 0x7fff)) {
+            d->draw = 0;
+            return 0;
+        }
+#endif
         d->ref = 1;
         d->draw = 1;
         return 1;
@@ -1126,9 +1156,11 @@ uchar drawobj_29CCE0(GameEntity *e, short *r)
     if (t == 2) {
         grs_bitmap *b;
         long w, h, x, y;
-        if (e->body)
+        /* Static scenery already has its projected position above. */
+        if (e->body) {
             z -= physics_2D45CC(ENT_INDEX(e));
-        drawobj_29DA60(e->x, e->y, z, &vxy, &vxy, &vz, &sx, &sy);
+            drawobj_29DA60(e->x, e->y, z, &vxy, &vxy, &vz, &sx, &sy);
+        }
         x = (short)(sx >> 16);
         y = sy >> 16;
         b = RefGet(d.ref);

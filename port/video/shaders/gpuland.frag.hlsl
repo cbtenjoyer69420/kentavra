@@ -26,6 +26,8 @@ VK(binding(1, 2)) Texture2DArray<float> ltabs : register(t1, space2);     /* 256
 VK(binding(2, 2)) Texture2D<float4> pal : register(t2, space2);           /* 256 x 1 */
 VK(binding(3, 2)) Texture2DArray<float4> colours : register(t3, space2);  /* the textures in colour, mipmapped */
 VK(binding(4, 2)) Texture2DArray<float4> fits : register(t4, space2);     /* 2 x 24: each row's a, b */
+VK(binding(10, 2)) Texture2D<float2> tilemap : register(t5, space2); /* layer, quarter turn / 255 */
+VK(binding(11, 2)) SamplerState s5 : register(s5, space2);
 VK(binding(5, 2)) SamplerState s0 : register(s0, space2);
 VK(binding(6, 2)) SamplerState s1 : register(s1, space2);
 VK(binding(7, 2)) SamplerState s2 : register(s2, space2);
@@ -98,18 +100,49 @@ float4 main(PSInput i) : SV_Target0
     float L = i.shade - 0.5;
     /* texels per pixel (before any branch: the derivatives need every pixel of the quad) */
     float2 dx = ddx(i.uv), dy = ddy(i.uv);
+    float2 uv = i.uv;
+    if (layer >= 256) {
+        /* Far patches retain a material for each map square. Take derivatives
+         * before reducing to local UVs, or a tile boundary looks 64 texels wide. */
+        int code = layer - 256;
+        int side = 1u << (code & 3);
+        int2 cell = clamp(int2(floor(uv / 64.0)), 0, side - 1);
+        int index = (code >> 2) + cell.y * side + cell.x;
+        int2 tile = int2(round(tilemap.Load(int3(index & 1023, index >> 10, 0)) * 255.0));
+        if (tile.y > 3)
+            discard;   /* water or missing texture */
+        layer = tile.x;
+        /* Match weather_2B12D0's 1/8 texel inset and clockwise turns. */
+        float scale = 63.75 / 64.0;
+        uv = (uv - cell * 64.0 - 32.0) * scale;
+        dx *= scale;
+        dy *= scale;
+        if (tile.y & 1) {
+            uv = float2(uv.y, -uv.x);
+            dx = float2(dx.y, -dx.x);
+            dy = float2(dy.y, -dy.x);
+        }
+        if (tile.y & 2) {
+            uv = -uv;
+            dx = -dx;
+            dy = -dy;
+        }
+        uv += 32.0;
+    }
     float tpp = sqrt(length(dx) * length(dy));      /* (a low angle stretches one way only) */
-    float2 fw = max(abs(dx) + abs(dy), 1e-4);
+    /* Wider than one texel, the two-tap transition would jump at every
+     * texel centre when the pair changes. Let the mip filter handle that. */
+    float2 fw = clamp(abs(dx) + abs(dy), 1e-4, 1.0);
     if (layer < 0)
         return float4(fogged(lit_colour(-1 - layer, L, lt), i.view), 1.0);
     if (params.x < 0.5)
-        return float4(fogged(lit_colour(colour_at(int2(floor(i.uv)), layer), L, lt), i.view), 1.0);
+        return float4(fogged(lit_colour(colour_at(int2(floor(uv)), layer), L, lt), i.view), 1.0);
 
     float3 nearc = 0, farc = 0;
     float far_k = saturate(log2(max(tpp, 1e-4)) + 0.5);     /* 0 up to 0.7 texels a pixel, 1 from 1.4 */
     if (far_k < 1.0) {
         /* crisp: the four texels around the point, the mix's step squeezed into one pixel */
-        float2 p = i.uv - 0.5;
+        float2 p = uv - 0.5;
         int2 t = int2(floor(p));
         float2 f = saturate((p - floor(p) - 0.5) / fw + 0.5);
         float3 c00 = lit_colour(colour_at(t, layer), L, lt);
@@ -119,6 +152,6 @@ float4 main(PSInput i) : SV_Target0
         nearc = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
     }
     if (far_k > 0.0)
-        farc = lit_fit(colours.SampleGrad(trilinear, float3(i.uv / 64.0, layer), dx / 64.0, dy / 64.0).rgb, L, lt);
+        farc = lit_fit(colours.SampleGrad(trilinear, float3(uv / 64.0, layer), dx / 64.0, dy / 64.0).rgb, L, lt);
     return float4(fogged(lerp(nearc, farc, far_k), i.view), 1.0);
 }

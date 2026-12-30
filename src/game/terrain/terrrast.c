@@ -79,7 +79,7 @@ typedef struct {
 /* one-pass widescreen (terrstrp.c): the main build marks its vertices; a turned build keeps
  * the marked cells' numbers and adds its vertices after the main ones */
 extern ushort port_tr_mark[0x10000], port_tr_gen;
-extern int port_tr_mark_on, port_tr_skip;
+extern int port_tr_skip;
 extern long port_tr_n;
 #endif
 
@@ -97,7 +97,7 @@ static void emit(Emit *e, uchar *cell, long row, long col, fix x, fix y, fix z)
 #ifdef TN_WATCOM_ABI
     tr_idx[((row & 0x3F) << 6) | (col & 0x3F)] = e->n;
 #else
-    if (port_tr_mark_on) {
+    {
         long key = TR_KEY(col, row);
         if (port_tr_skip && port_tr_mark[key] == port_tr_gen)
             return;                     /* the main build's vertex stays */
@@ -105,8 +105,7 @@ static void emit(Emit *e, uchar *cell, long row, long col, fix x, fix y, fix z)
             return;                     /* the buffer is full */
         port_tr_mark[key] = port_tr_gen;
         tr_idx[key] = e->n;
-    } else
-        tr_idx[TR_KEY(col, row)] = e->n;
+    }
 #endif
     v->variant = (uchar)((ushort)(w1 << 12) >> 14);
     v->shade = ((15 - ((*(ushort *)cell >> 6) & 0xE)) << 16) | 0x8000;
@@ -124,6 +123,34 @@ static void emit(Emit *e, uchar *cell, long row, long col, fix x, fix y, fix z)
     port_tr_n = e->n;
 #endif
 }
+
+#ifndef TN_WATCOM_ABI
+/* A span can end before the last ring, especially when a wide camera
+ * crosses an octant boundary. The index pool is reused without clearing.
+ * Build missing corners from their map coordinates before any bin uses it. */
+void port_complete_terrain(void)
+{
+    TerrBin *bins = (TerrBin *)strip_427DE0;
+    Emit e = { port_tr_n, tr_verts + port_tr_n, ff_cam.g_5c == 3 };
+    fix *m = ff_view.m;
+    for (int i = 0; i < strip_count; i++) {
+        TerrBin *b = &bins[i];
+        for (int j = 0; j < 4; j++) {
+            if (port_tr_mark[b->key[j]] == port_tr_gen) continue;
+            if ((e.n + 1) * sizeof(TrVert) > 0x7242 * PORT_S3D_MUL) {
+                strip_count = i; /* only complete bins can be projected */
+                return;
+            }
+            long col = b->x + (j == 1 || j == 2), row = b->y + (j >= 2);
+            fix dx = col * 65536 - ff_view.x, dy = row * 65536 - ff_view.y;
+            emit(&e, PF_CELL(col, row), row, col,
+                 fmul(dy, m[0]) + fmul(dx, m[2]) + ff_view.mz[0],
+                 fmul(dy, m[3]) + fmul(dx, m[5]) + ff_view.mz[1],
+                 fmul(dy, m[6]) + fmul(dx, m[8]) + ff_view.mz[2]);
+        }
+    }
+}
+#endif
 
 static long imin(long a, long b) { return a > b ? b : a; }
 static long imax(long a, long b) { return a > b ? a : b; }

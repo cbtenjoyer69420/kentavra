@@ -62,6 +62,9 @@
  * kinds read by physics_2D7178); 0x2D3690 is a bare ret used as the snooze callback.
  */
 #include "g3_a.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 #include "g4_a.h"      /* AI callees (owners g4a/g4b/g4c1/g4c2; G4 merge) */
 #include "g5_a.h"     /* added at the G5-G8 merge */
 #include "g9_b.h"     /* added at the G9/G10 merge */
@@ -196,6 +199,9 @@ void PhysicsFrame(void)
     phys_nhits = 0;
     phys_ntiles = 0;
     PhysicsSoliton((game_time << 8) / (ulong)(long)game_time_rate);
+#ifndef TN_WATCOM_ABI
+    drive_tick();
+#endif
     physics_2D3B54();
     physics_2D6578();
     physics_2D70C0();

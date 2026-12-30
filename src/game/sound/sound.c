@@ -45,7 +45,7 @@
 #include "g1_c.h"      /* music_*, replay_* (owner g1c) */
 #ifndef TN_WATCOM_ABI
 #include "t2_c.h"
-#include "replays.h"
+#include "drive.h"
 #endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
@@ -1373,6 +1373,11 @@ void snd_play_step(long kind, long n, fix speed)
         pan = 0x40;
         vol = (uchar)((SND_RES_VOL(id) * snd_sfx_vol) >> 7);
     }
+#ifndef TN_WATCOM_ABI
+    /* Moving the real suit with the car advances the gait. Keep the
+     * sound RNG in sync without playing the driver's steps or landings. */
+    if (drive_seated()) return;
+#endif
     if (vol != 0)
         SndPlay(id, SND_T_PLAIN, 4, 1, vol, pan, 0);
 }

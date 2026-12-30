@@ -42,16 +42,17 @@ static fixang ts_fov;
 void ts_setup(FfCamera *cam, FfView *view, TsRec *r);
 
 /* one-pass widescreen (TerrainStripBuild at the end): the squares of the turned sectors are
- * added to the main ones.  ts_mark: squares and vertices are marked (generation ts_gen) as
+ * added to the main ones. Squares and vertices are marked (generation ts_gen) as
  * they are emitted, with each square's ring; ts_extra: a turned build skips the squares and
  * vertices the main one made and adds its own after them */
-static int ts_mark, ts_extra;
+static int ts_extra;
+void port_complete_terrain(void);
 static ushort ts_gen;
 static long ts_ring;
 static ushort ts_have[PF_W][PF_W];     /* [y + PF_M][x + PF_M]: the land around the map too */
 static ushort ts_ringof[PORT_S3D_MUL_MAX * 0x3EC0 / 0x20];
 ushort port_tr_mark[0x10000];           /* terrrast.c: generation of a cell's vertex */
-int port_tr_mark_on, port_tr_skip;      /* mark the vertices / keep the marked ones' numbers */
+int port_tr_skip;                      /* keep the marked vertices' numbers */
 ushort port_tr_gen;
 long port_tr_n;                         /* vertices emitted so far */
 /* the squares given polygons in this drawing (generation port_poly_gen): "Terrain smoothing"
@@ -631,7 +632,7 @@ uchar terrstrip_2AA2B4(TsCtx *t)
         return 0;
 #endif
 #ifndef TN_WATCOM_ABI
-    if (ts_mark) {
+    {
         long k = t->bin - (TerrBin *)strip_427DE0;
         if (ts_extra && ts_have[y + PF_M][x + PF_M] == ts_gen)
             return 1;                   /* the main build has it */
@@ -906,21 +907,19 @@ void TerrainStripBuild(FfCamera *cam, FfView *view, void *strips)
         memset(port_poly_have, 0, sizeof port_poly_have);
         port_poly_gen = 1;
     }
-    if (!port_s3d_on || !port_s3d_fov_x || port_s3d_ts_turn) {
-        ts_build(cam, view, strips);
-        return;
-    }
     head = view->heading;
     if (++ts_gen == 0) {                /* the marks wrapped: clear them */
         memset(ts_have, 0, sizeof ts_have);
         memset(port_tr_mark, 0, sizeof port_tr_mark);
         ts_gen = 1;
     }
-    ts_mark = 1;
     port_tr_n = 0;
-    port_tr_mark_on = 1;
     port_tr_gen = ts_gen;
     ts_build(cam, view, strips);
+    if (!port_s3d_on || !port_s3d_fov_x || port_s3d_ts_turn) {
+        port_complete_terrain();
+        return;
+    }
     main = *(TsRec *)strips;
     for (side = -1; side <= 1; side += 2) {
         long room = port_ts_room(head, side);
@@ -935,8 +934,7 @@ void TerrainStripBuild(FfCamera *cam, FfView *view, void *strips)
         port_tr_skip = 0;
         extra = 1;
     }
-    ts_mark = 0;
-    port_tr_mark_on = 0;
+    port_complete_terrain();
     *(TsRec *)strips = main;
     if (!extra)
         return;

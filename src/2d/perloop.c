@@ -26,11 +26,8 @@
 #include "2d.h"
 
 #ifndef TN_WATCOM_ABI
-/* the GPU ground (port/video/gpuland.c): the terrain's pixels noted while it is drawn */
-extern unsigned short *port_gl_sh;
-extern const unsigned char *port_gl_sh_base;
-extern unsigned short port_gl_sh_val;   /* 0x100 the ground, 0x200 an object */
-#define GL_NOTE(q) do { if (port_gl_sh) port_gl_sh[(q) - port_gl_sh_base] = (unsigned short)(port_gl_sh_val | *(q)); } while (0)
+#include "gpuland.h"
+#define GL_NOTE(q) do { if (port_gl_sh) port_gl_cover((q), port_gl_sh_val | *(q)); } while (0)
 #else
 #define GL_NOTE(q) ((void)0)
 #endif

@@ -180,6 +180,39 @@ static void set_source(void)
 /* the pixel loop (0x32E120): cnt counts up to 0 from minus the span length */
 static void span(long cnt, u32 tex, u32 ufrac, u32 lfrac, u32 ecx, u32 edx, int cf)
 {
+#ifndef TN_WATCOM_ABI
+    /* Long lake spans usually never reach land. Step only the texture
+     * coordinates until the first lit texel, keeping reflection reads in
+     * raster order (the source and destination can share a row). */
+    if (cnt <= -16) {
+        long start = cnt;
+        do {
+            uchar texel = p_bits[tex & p_mask];
+            u32 off = (u32)p_tab[texel];
+            if ((uchar)off == 0x10) {
+                /* The low byte of ecx is the integral light step. The
+                 * v step has eight zero low bits, so this stays constant. */
+                u32 n = cnt - start;
+                u64 light = lfrac + (u64)n * p_ifrac;
+                lfrac = (u32)light;
+                edx = (edx & 0xffff0000) |
+                      ((u32)(uchar)((edx >> 8) + n * (uchar)ecx + (u32)(light >> 32)) << 8);
+                break;
+            }
+            if (p_mode_src) {
+                u32 s = cnt + off + p_src;
+                texel = *(uchar *)(s < p_cbits ? p_cbits : s);
+            }
+            *(uchar *)(p_dst + cnt) = p_clut[texel];
+            ufrac += p_ufrac;
+            tex = (tex & p_mask) + (cf ? p_step2 : p_step) + (ufrac < p_ufrac);
+            ecx += p_vstep;
+            cf = ecx < p_vstep;
+        } while (++cnt);
+        if (!cnt)
+            return;
+    }
+#endif
     for (;;) {
         u32 eax = cf ? p_step2 : p_step, c;
         u64 t;

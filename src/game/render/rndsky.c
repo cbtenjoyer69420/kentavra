@@ -33,6 +33,7 @@
 #include "3d_a.h"
 #ifndef TN_WATCOM_ABI
 #include <math.h>
+#include "gpuland.h"
 #endif
 
 static fix muldiv(fix a, fix b, fix c) { return (fix)(((long long)a * b) / c); }
@@ -1743,20 +1744,14 @@ static ulong wf_u[WF_ROWS], wf_v[WF_ROWS];
 static long wf_du[WF_ROWS], wf_dv[WF_ROWS], wf_sh[WF_ROWS];
 static long wf_r0, wf_r1, wf_cloud, wf_flat;
 static uchar *wf_lt, *wf_tex;
-static signed char wf_dy[0x100], wf_dx[0x100];
-static long wf_off[0x100];
 static long wf_top;                 /* the horizon's row, not clamped to the view */
 static uchar wf_tab[16][0x100];
 static ulong wf_tab_key;
-/* per row the next table down the ramp and how far toward it (0..16), mixed by a 4x4 dither so
- * the ramp has no band edges */
-static uchar *wf_tab2[WF_ROWS];
-static uchar wf_frac[WF_ROWS];
 /* ripples: each row's place on the ramp in 16ths, the water's height */
 static long wf_t16[WF_ROWS];
 static fix wf_wz;
 static double wf_fpx, wf_span;
-static int wf_wz_ok;
+static int wf_wz_ok, wf_sloped;
 static const uchar wf_bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
 /* the 16 sky colour tables as rndsky_2A83BC makes them, each blend matched to the water colours
@@ -1851,20 +1846,12 @@ static void water_full_setup(void)
         if (k >= WF_FLOOR)
             k = WF_FLOOR, t = WF_FLOOR;
         sky_refl_row[i] = wf_tab[k];
-        wf_tab2[i] = wf_tab[k < WF_FLOOR ? k + 1 : k];
-        wf_frac[i] = (uchar)((t - k) * 16.0);
         wf_t16[i] = (long)(t * 16.0);
     }
     wf_fpx = ff;
     wf_span = span;
-    /* no shimmer offsets: the original moves each water colour's reflection by a random row and
-     * column, new every frame, so the reflection jittered; fixed offsets still broke the
-     * mirrored land into specks where the water's colours change.  Ripples move it instead.
-     * (rndsky_2A84A4's random draws are still made, for the game's random numbers.) */
-    for (i = 0; i < 0x100; i++) {
-        wf_dy[i] = wf_dx[i] = 0;
-        wf_off[i] = 0;
-    }
+    /* Only ripples move this reflection. rndsky_2A84A4 still draws the
+     * original random offsets for the game's random sequence. */
     if (grd_canvas->gc.fill_type)
         wf_lt = grd_canvas->gc.fill_parm == (long)planet_tab3b ? planet_tab3c : planet_tab3f;
     else
@@ -1948,27 +1935,23 @@ static void water_full_setup(void)
     }
 }
 
-/* the sky the reflected rays of row r meet, columns -1 .. w (the canvas's colours) */
+/* the sky the reflected rays of row r meet, columns 0 .. w-1 (the canvas's colours) */
 static void water_full_row(uchar *out, long r, long w)
 {
     ulong u, v;
     long du, dv, x;
     uchar *sh, c;
-    if (r < wf_r0)
-        r = wf_r0;
-    if (r >= wf_r1)
-        r = wf_r1 - 1;
-    if (!wf_cloud || r < wf_r0 || (wf_du[r] == 0 && wf_dv[r] == 0)) {
-        c = (uchar)(!wf_cloud ? wf_flat : r < wf_r0 ? 0xA2 : wf_sh[r]);
-        memset(out, wf_cloud && wf_lt ? wf_lt[c] : c, w + 2);
+    if (!wf_cloud || (wf_du[r] == 0 && wf_dv[r] == 0)) {
+        c = (uchar)(wf_cloud ? wf_sh[r] : wf_flat);
+        memset(out, wf_cloud && wf_lt ? wf_lt[c] : c, w);
         return;
     }
     du = wf_du[r];
     dv = wf_dv[r];
-    u = wf_u[r] - du;
-    v = wf_v[r] - dv;
+    u = wf_u[r];
+    v = wf_v[r];
     sh = (uchar *)wf_sh[r];
-    for (x = 0; x < w + 2; x++, u += du, v += dv) {
+    for (x = 0; x < w; x++, u += du, v += dv) {
         uchar bu = (uchar)(u >> 16), bv = (uchar)(v >> 16);
         if (game_44243F)
             c = wf_tex[((uchar)(bv + sky_warp_b[bu]) << 8) | (uchar)(bu + sky_warp_a[bv])];
@@ -3409,9 +3392,9 @@ static struct {
     int rip, full, objs;
 } wp;
 
-/* each thread's rows of the reflected sky, wave field and traced places, its row's waves */
+/* each thread's row of the reflected sky, wave field and traced places, its row's waves */
 typedef struct {
-    uchar ring[3][4096 + 2];
+    uchar sky[4096];
     short fdx[2048 + 2], fd16[2048 + 2], frg[2048 + 2], ffo[2048 + 2];
     short rx[4096], ry[4096];
     float rd[4096];
@@ -3438,12 +3421,20 @@ static long first_water(const uchar *p, long r, long w, long x)
     return x;
 }
 
+/* The reflection can have the exact palette index the terrain wrote.
+ * Mark water explicitly before subsequent fog, effects and object passes. */
+static inline void water_pixel(uchar *p)
+{
+    if (port_gl_shc && wp.bits == port_gl_sh_base)
+        port_gl_cover(p, 0);
+}
+
 /* rows r0 .. r1 - 1, from the mirror's start (wf_r0) on: each reads only the rows above the
  * horizon (done first) and, in High, rows above it only where they show no water (which no row's
  * work changes), so the threads' rows don't depend on each other */
 static void water_rows(long r0, long r1, WaterTh *t)
 {
-    long w = wp.w, row = wp.row, fade = wp.fade, x, r, got = -0x10000, frow = -2;
+    long w = wp.w, row = wp.row, fade = wp.fade, x, r, frow = -2;
     uchar *bits = wp.bits;
     int rip = wp.rip, full = wp.full, objs = wp.objs, fany = 0;
     short *fdx = t->fdx, *fd16 = t->fd16, *frg = t->frg, *ffo = t->ffo, *rx = t->rx, *ry = t->ry;
@@ -3452,60 +3443,56 @@ static void water_rows(long r0, long r1, WaterTh *t)
     for (r = r0; r < r1; r++) {
         uchar *p = bits + r * row;
         const uchar *bay = wf_bayer[r & 3];
-        /* rows r - 1 .. r + 1 of the reflected sky (the shimmer moves a row up or down);
-         * the land mirrored over it while the mirror row is in the view: the sky drawn there
-         * is not used, so the sky has no seam where the mirror leaves the view */
-        long mr = 2 * wf_top - r, i, t16 = wf_t16[r];
-        uchar *src = r < wp.bot ? bits + mr * row : NULL;
+        /* Ripples displace horizontally. All samples use this row's sky. */
+        long m = 2 * wf_top - r, i, t16 = wf_t16[r];
+        uchar *src = r < wp.bot ? bits + m * row : NULL;
         x = first_water(p,r,w,0);
         if (x==w) continue;
-        if (got < r - 1)
-            got = r - 2;
-        for (; got < r + 1; got++)
-            water_full_row(t->ring[(got + 4) % 3], got + 1, w);
+        water_full_row(t->sky, r, w);
         if (full)
             wt_row(r, w, wo_any, rx, ry, rd);
-        for (; x < w; x++) {
-            uchar c = p[x], s;
-            long dxp, k, xs, sx, m;
-            if (!sky_water[c] || r < hview_cols[x])
-                continue;
-            if (rip && frow != r && (frow != r - 1 || !(r & 1))) {
-                /* the wave field every second column, made on even rows and kept for the next */
-                long xx;
-                frow = r;
-                fany = ripple_row(q, r, w);
-                if (fany) {
-                    ulong ph[WR_N], d2[WR_N];
-                    for (i = 0; i < WR_N; i++)
-                        ph[i] = q->ph0[i], d2[i] = q->dph[i] * 2;
-                    for (xx = 0; xx <= w / 2 + 1; xx++) {
-                        long sdx = 0, sd = 0;
-                        for (i = 0; i < WR_N; i++) {
-                            long cs = wr_cos[ph[i] >> 22];
-                            sdx += q->ce[i] * cs;
-                            sd += q->cf[i] * cs;
-                            ph[i] += d2[i];
-                        }
-                        sdx >>= 20;
-                        sd >>= 20;
-                        if (q->nact) {
-                            /* a tilt e: sideways 2e * the focal length, up the ramp 2e of its
-                             * 16 steps over wf_span (as ripple_row's waves) */
-                            double ea = 0, fa = 0, ga = 0, fo = 0;
-                            wr_ring_tilt(q, xx, &ea, &fa, &ga, &fo);
-                            sdx += (long)(ea * 2 * wf_fpx);
-                            sd += (long)(fa * 2 * 256 / wf_span * WR_SHADE);
-                            ga *= WR_RBAND;
-                            frg[xx] = (short)(ga < -40 ? -40 : ga > 40 ? 40 : ga);
-                            ffo[xx] = (short)(fo > 16 ? 16 : fo);
-                        } else
-                            frg[xx] = ffo[xx] = 0;
-                        fdx[xx] = (short)(sdx < -64 ? -64 : sdx > 64 ? 64 : sdx);
-                        fd16[xx] = (short)(sd < -0x7000 ? -0x7000 : sd > 0x7000 ? 0x7000 : sd);
+        if (rip && frow != r && (frow != r - 1 || !(r & 1))) {
+            /* the wave field every second column, made on even rows and kept for the next */
+            long xx;
+            frow = r;
+            fany = ripple_row(q, r, w);
+            if (fany) {
+                ulong ph[WR_N], d2[WR_N];
+                for (i = 0; i < WR_N; i++)
+                    ph[i] = q->ph0[i], d2[i] = q->dph[i] * 2;
+                for (xx = 0; xx <= w / 2 + 1; xx++) {
+                    long sdx = 0, sd = 0;
+                    for (i = 0; i < WR_N; i++) {
+                        long cs = wr_cos[ph[i] >> 22];
+                        sdx += q->ce[i] * cs;
+                        sd += q->cf[i] * cs;
+                        ph[i] += d2[i];
                     }
+                    sdx >>= 20;
+                    sd >>= 20;
+                    if (q->nact) {
+                        /* a tilt e: sideways 2e * the focal length, up the ramp 2e of its
+                         * 16 steps over wf_span (as ripple_row's waves) */
+                        double ea = 0, fa = 0, ga = 0, fo = 0;
+                        wr_ring_tilt(q, xx, &ea, &fa, &ga, &fo);
+                        sdx += (long)(ea * 2 * wf_fpx);
+                        sd += (long)(fa * 2 * 256 / wf_span * WR_SHADE);
+                        ga *= WR_RBAND;
+                        frg[xx] = (short)(ga < -40 ? -40 : ga > 40 ? 40 : ga);
+                        ffo[xx] = (short)(fo > 16 ? 16 : fo);
+                    } else
+                        frg[xx] = ffo[xx] = 0;
+                    fdx[xx] = (short)(sdx < -64 ? -64 : sdx > 64 ? 64 : sdx);
+                    fd16[xx] = (short)(sd < -0x7000 ? -0x7000 : sd > 0x7000 ? 0x7000 : sd);
                 }
             }
+        }
+        for (; x < w; x++) {
+            uchar c = p[x], s;
+            long dxp, k, xs;
+            if (!sky_water[c] || r < hview_cols[x])
+                continue;
+            water_pixel(p + x);
             if (!fany) {
                 dxp = 0;
                 k = (t16 + bay[x & 3]) >> 4;
@@ -3516,9 +3503,6 @@ static void water_rows(long r0, long r1, WaterTh *t)
             k = k < 0 ? 0 : k > 15 ? 15 : k;
             xs = x + dxp;
             xs = xs < 0 ? 0 : xs >= w ? w - 1 : xs;
-            sx = xs + wf_dx[c];
-            sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
-            m = mr + wf_dy[c];
             if (wo_any) {
                 /* High: an object's reflection, when nothing the ray meets is nearer */
                 uchar id = wo_rid[r * w + xs];
@@ -3551,14 +3535,14 @@ static void water_rows(long r0, long r1, WaterTh *t)
                         }
                     }
                 }
-            } else if (src && (m >= hview_cols[sx] ||
-                               (m >= 0 && m < wf_sky_rows && src[xs + wf_off[c]] != wf_sky[m * w + sx])) &&
+            } else if (src && (m >= hview_cols[xs] ||
+                               (m >= 0 && m < wf_sky_rows && src[xs] != wf_sky[m * w + xs])) &&
                        (m >= fade || m * 16 > bay[(x + 1) & 3] * fade)) {
                 /* the land, or an object standing above it (port_water_sky_keep) */
-                p[x] = WR_PX(wf_tab[k][src[xs + wf_off[c]]]);
+                p[x] = WR_PX(wf_tab[k][src[xs]]);
                 continue;
             }
-            s = t->ring[(r + wf_dy[c] + 3) % 3][xs + 1 + wf_dx[c]];
+            s = t->sky[xs];
             p[x] = WR_PX(wf_tab[k][s]);
         }
     }
@@ -3574,20 +3558,48 @@ static void water_part(void *arg, int part, int thread)
     water_rows(r0 < wf_r0 ? wf_r0 : r0, r1 < wp.h ? r1 : wp.h, &wth[thread]);
 }
 
-/* rows WP_ROWS * part .. above the horizon: the water colour flat (on land the view shows higher
- * than the eye; the sky above it has the water's colours too) */
-static void water_flat_part(void *arg, int part, int thread)
+/* A water texture can run uphill above the eye (notably in Valley).
+ * There is no horizontal reflection ray there. Keep the texture shaded
+ * in the water ramp instead of replacing it with a solid terrain colour. */
+static void water_slope_part(void *arg, int part, int thread)
 {
     long r, x, w = wp.w, r1 = (part + 1) * WP_ROWS < wp.top ? (part + 1) * WP_ROWS : wp.top;
-    uchar flat = planet_tab38[0x3BF];
     (void)arg;
     (void)thread;
     for (r = part * WP_ROWS; r < r1; r++) {
         uchar *p = wp.bits + r * wp.row;
         for (x = first_water(p,r,w,0); x < w; x++)
-            if (sky_water[p[x]] && r >= hview_cols[x])
-                p[x] = flat;
+            if (sky_water[p[x]] && r >= hview_cols[x]) {
+                water_pixel(p + x);
+                p[x] = wf_tab[6][p[x]];
+            }
     }
+}
+
+/* Valley paints water on a descending hillside. A flat mirror and its
+ * fog plane cut across the hillside, leaving a false horizon in midair.
+ * Require several water tiles on both sides of a substantial grade so a
+ * single shore tile or a land corner cannot disable a lake's reflection. */
+extern int port_hz_water(uchar *cell);
+static int water_on_grade(void)
+{
+    int x=ff_view.x>>16,y=ff_view.y>>16,wet=0,sloped=0;
+    int lo=2048,hi=-2048;
+    if (!GMAP || !GMAP->f10 || !GMAP->f12) return 0;
+    for (int j=y-8;j<=y+8;j+=4) {
+        if ((unsigned)j>=511) continue;
+        uchar *row=(uchar *)TN_LOWMEM(GMAP->rows2[j]);
+        for (int i=x-8;i<=x+8;i+=4) {
+            if ((unsigned)i>=511 || !port_hz_water(row+3*i)) continue;
+            int z=MAP_CELL_H(row+3*i);
+            wet++;
+            if (z<lo) lo=z;
+            if (z>hi) hi=z;
+            uchar *next=(uchar *)TN_LOWMEM(GMAP->rows2[j+1]);
+            if (z!=MAP_CELL_H(row+3*i+3) || z!=MAP_CELL_H(next+3*i)) sloped++;
+        }
+    }
+    return wet>=10 && 2*sloped>=wet && hi-lo>24;
 }
 
 void port_water_full_pass(void)
@@ -3600,6 +3612,16 @@ void port_water_full_pass(void)
         h = WF_ROWS;
     if (w > 4096)
         w = 4096;
+    wf_sloped=water_on_grade();
+    if (wf_sloped) {
+        wf_wz_ok=wo_any=0;
+        wp.bits=bits;
+        wp.row=row;
+        wp.w=w;
+        wp.top=h;
+        port_parallel(water_slope_part,NULL,(int)((h+WP_ROWS-1)/WP_ROWS));
+        return;
+    }
     if (port_water_ripples || port_water_fx || port_water_full == 2) {
         if (!wr_cos[0])
             for (x = 0; x < 1024; x++)
@@ -3634,15 +3656,16 @@ void port_water_full_pass(void)
     wp.rip = rip;
     wp.full = full;
     wp.objs = full && wo_n && wo_w == w;
-    /* the rows above the mirror's start first: above the horizon the water colour flat, then the
-     * row next to the horizon the picture mirrored (these read the rows just made flat) */
-    port_parallel(water_flat_part, NULL, (int)((wp.top + WP_ROWS - 1) / WP_ROWS));
+    /* Finish uphill water first, then the reflection that samples it. */
+    port_parallel(water_slope_part, NULL, (int)((wp.top + WP_ROWS - 1) / WP_ROWS));
     for (r = wp.top; r < h && r < wf_r0; r++) {
         uchar *p = bits + r * row, *src = bits + (2 * top - r) * row, *tab = sky_refl_row[r];
         for (x = 0; x < w; x++) {
             uchar c = p[x];
-            if (sky_water[c] && r >= hview_cols[x])
-                p[x] = tab[src[x + wf_off[c]]];
+            if (sky_water[c] && r >= hview_cols[x]) {
+                water_pixel(p + x);
+                p[x] = tab[src[x]];
+            }
         }
     }
     if (wf_sky_w != w)
@@ -3726,6 +3749,7 @@ void port_fog_water(void)
     long h = grd_canvas->bm.h;
     if (h > WF_ROWS)
         h = WF_ROWS;
+    if (port_water_full && wf_sloped) return;
     port_fog_view(&ff_cam);
     if (!port_water_full)
         wf_r0 = 0;                      /* water_level looks from the bottom up to here */

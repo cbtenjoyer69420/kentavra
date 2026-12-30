@@ -34,6 +34,9 @@
  * attacker classes are ignored).
  */
 #include "g4_a.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 #include "g6_b.h"     /* added at the G5-G8 merge */
 #include "g8_b.h"     /* added at the G5-G8 merge */
 #include "g9_c.h"     /* added at the G9/G10 merge */
@@ -164,6 +167,12 @@ void AISquadLoop(void)
             b = game_squads[sq].first_brain;
             aiperc_2563D0(&game_squads[sq]);
             while (b) {
+#ifndef TN_WATCOM_ABI
+                if (drive_passenger(game_brains[b].entity)) {
+                    b = game_brains[b].next;
+                    continue;
+                }
+#endif
                 if (game_brains[b].alt_think)
                     ailow_24E040((uchar *)&game_brains[b]);
                 else if (game_brains[b].active)

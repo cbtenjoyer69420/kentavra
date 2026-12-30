@@ -108,6 +108,9 @@ extern VdInfo *vd_tile_info;             /* 0x42014C per tile object id */
 extern VdInfo *vd_ent_info;              /* 0x420150 per entity */
 extern short vd_draw_arg;                /* 0x420154 */
 extern ushort vd_node_count;             /* 0x420156 */
+#ifndef TN_WATCOM_ABI
+#define PORT_VD_NODES 0x1000
+#endif
 extern ushort vd_spans_used;             /* 0x420158 */
 /* vd_center_col (0x427F40) and hz_level (0x43CA60, light level of the span; the viewdist code
  * reads its low word) are declared in g5_a.h */

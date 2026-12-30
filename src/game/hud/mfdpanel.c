@@ -50,6 +50,9 @@
  *    the other cases go through the member's voice (voice_soldier).
  */
 #include "g8_a.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 #include "g2_b2.h"     /* objdmg_hit_flag */
 #include "g6_a.h"      /* drawobj_35B1A0 */
 #include "g6_b.h"      /* flash_28E630 */
@@ -661,6 +664,12 @@ void mfd_26DF20(HudWidget *w, HudEvent *ev)
     if (ev->type != 1)
         return;
     row = (EV_Y(ev) - w->y0 - 2) / (HI ? 0xE : 7);
+#ifndef TN_WATCOM_ABI
+    if (drive_order_label() && EV_Y(ev)-w->y0 >= (HI ? 0x5C : 0x2E)) {
+        drive_order_select();
+        return;
+    }
+#endif
     it = mfd_38FC87->items;
     for (n = 0; it->fn; it++, n++) {
         if (n == row) {
@@ -758,6 +767,16 @@ void mfd_26E208(void)
     }
     FCOLOR(0x1D);
     yb = HI ? 0x5C : 0x2E;
+#ifndef TN_WATCOM_ABI
+    const char *order=drive_order_label();
+    if (order) {
+        int line=yb;
+        if (line<y) line=y;
+        GfxDrawText(0x1F7, "F6", 3, line);
+        GfxDrawText(0x1F7, (char *)order, 0x10, line);
+        return;
+    }
+#endif
     if (mfd_38FC87->items == mfd_35A038) {
         schar c = *(schar *)(SM(k) + 0xD);
 

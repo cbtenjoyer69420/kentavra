@@ -161,7 +161,17 @@ add_custom_command(
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/embed_previews.py ${PREVIEW_PICS}
   COMMENT "Embedding the options screen's preview pictures")
 
-add_executable(freefall ${GAME_SOURCES} ${PORT_SOURCES}
+set(CAR_ART ${CMAKE_SOURCE_DIR}/port/res/diegocar)
+add_custom_command(
+  OUTPUT ${GEN}/diegocar_art.c
+  COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/embed.py ${GEN}/diegocar_art.c
+          diego0=${CAR_ART}/0145.png diego1=${CAR_ART}/0146.png
+          diego2=${CAR_ART}/0147.png diego3=${CAR_ART}/0148.png
+  DEPENDS ${CMAKE_SOURCE_DIR}/tools/embed.py ${CAR_ART}/0145.png ${CAR_ART}/0146.png
+          ${CAR_ART}/0147.png ${CAR_ART}/0148.png
+  VERBATIM)
+
+add_executable(freefall ${GAME_SOURCES} ${PORT_SOURCES} ${GEN}/diegocar_art.c
                third_party/nuked-opl3/opl3.c
                ${GEN}/tn_image.S ${GEN}/tn_funcmap.c ${GEN}/tn_stubs.c ${GEN}/fonts.c ${GEN}/logo.c
                ${GEN}/previews.S ${GEN}/previews.c)
@@ -258,6 +268,27 @@ endif()
 enable_testing()
 option(FREEFALL_REPLAY_TESTS "Build replay, key binding and encoder tests" OFF)
 if(FREEFALL_REPLAY_TESTS)
+  add_executable(diegocar_test verify/diegocar_test.c port/mods/diegocar.c)
+  target_include_directories(diegocar_test PRIVATE port/include)
+  set_property(TARGET diegocar_test PROPERTY C_STANDARD 11)
+  if(NOT WIN32)
+    target_link_libraries(diegocar_test PRIVATE m)
+  endif()
+  add_test(NAME diegocar-physics COMMAND diegocar_test)
+  add_executable(terrain_mesh_test verify/terrain_mesh_test.c)
+  target_include_directories(terrain_mesh_test PRIVATE port/video)
+  set_property(TARGET terrain_mesh_test PROPERTY C_STANDARD 11)
+  add_test(NAME terrain-mesh COMMAND terrain_mesh_test)
+  add_executable(render_capture_test verify/render_capture_test.c)
+  target_include_directories(render_capture_test PRIVATE include port/include)
+  target_link_libraries(render_capture_test PRIVATE ${FREEFALL_SDL_TARGET})
+  set_property(TARGET render_capture_test PROPERTY C_STANDARD 11)
+  if(WIN32)
+    target_link_options(render_capture_test PRIVATE -static)
+  elseif(UNIX)
+    target_link_libraries(render_capture_test PRIVATE m)
+  endif()
+  add_test(NAME render-capture COMMAND render_capture_test)
   add_executable(replay_test verify/replay_test.c port/core/replays.c)
   target_include_directories(replay_test PRIVATE include port/include)
   target_link_libraries(replay_test PRIVATE ${FREEFALL_SDL_TARGET} replay_zstd)

@@ -25,6 +25,9 @@
  *   0x2613E0 member shortcut keys
  */
 #include "g8_c.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 
 #define MEMBER(i) ((uchar *)game_391E50 + (long)(i) * 0x32)
 #define M_ENT(i) (*(short *)(MEMBER(i) + 2))
@@ -184,6 +187,27 @@ void cmd_25F33C(long n, char **names, ushort *keys)
     cmd_25EF14(-1, &cmd_menu_3599E0);
 }
 
+#ifndef TN_WATCOM_ABI
+/* The original panel uses bit 0x200 for a whole-squad order and
+ * mfd_38FC81 for the selected member. Keep script submenus untouched. */
+const char *drive_order_label(void)
+{
+    if (!drive_seated() || !hud_38FC80) return NULL;
+    for (int i=0;i<6;i++) if (mfd_38FC87==&cmd_menus[i])
+        return drive_boarding(RU16(REC,2)&0x200 ? 0 : mfd_38FC81) ? "Disembark" : "Board car";
+    return NULL;
+}
+
+void drive_order_select(void)
+{
+    if (!drive_order_label()) return;
+    int id=RU16(REC,2)&0x200 ? 0 : mfd_38FC81;
+    drive_order(id,!drive_boarding(id));
+    SndPlay(0x7E2, 0, 0x40, 1, -1, 0x40, 0);
+    close_panel();
+}
+#endif
+
 /* a key while the order menu is up: Escape goes back / closes; else the line with that key
  * (letters case-insensitive unless bit 0x800) runs, with some lines refused per mission */
 uchar cmd_25F3B8(long key)
@@ -220,6 +244,12 @@ uchar cmd_25F3B8(long key)
         k = key;
     else
         k = (key & 0xFF00) | toupper(key & 0xFF);
+#ifndef TN_WATCOM_ABI
+    if (k==0x840 && drive_order_label()) {
+        drive_order_select();
+        return 1;
+    }
+#endif
     if (!it->fn)
         return 0;
     for (;; it++, idx++) {

@@ -78,7 +78,8 @@ void port_fog_end(void);
 extern int port_truecol;
 int port_tc_mode(void);                 /* truecol.c: the True colour in use (GPU rendering: On) */
 void port_tc_begin(int idx, uint8_t *high, int W, int H);
-unsigned long *port_tc_end(const uint8_t **rows);
+/* Optional game-thread work independent of the workers resolving sky and fog. */
+unsigned long *port_tc_end(const uint8_t **rows, void (*work)(void));
 extern unsigned long port_tc_pal[256];  /* the game's colours (RGB) of the drawing (port_tc_begin) */
 extern volatile unsigned port_s3d_us;   /* the main view's last drawing time (microseconds) */
 int port_s3d_wanted(void);              /* any of the settings that draw the 3D again is on */
@@ -146,6 +147,13 @@ int port_cursor_get(const uint8_t **bits, int *w, int *h, int *row, int *type, i
 
 /* A finished picture of the main 3D view, ready to be shown with the screen it was drawn for. */
 #define PORT_S3D_LABS 8
+#define PORT_DRIVE_WIDTH 320
+#define PORT_DRIVE_HEIGHT 180
+/* The 320x400 helmet art was displayed at 4:3 (5:3 pixels).
+ * The 320x200 set uses the game's square-pixel low-res layout. */
+#define PORT_DRIVE_HUD_W 384
+#define PORT_DRIVE_HUD_HI 360
+#define PORT_DRIVE_HUD_LO 216
 typedef struct {
     int x, y, w, h;                     /* a piece of the target's label drawn into high */
     size_t m;                           /* ... its text's pixels: w x h at lab_m + m, 1 = text */
@@ -189,6 +197,9 @@ typedef struct {
     size_t lab_cap, lab_used;
     unsigned serial;
     void *gl;                           /* the GPU ground's capture of its terrain (gpuland.c) */
+    int drive_view;                     /* full driving camera, separate from the helmet rectangle */
+    int drive_hud_width, drive_hud_height;               /* depends on the helmet resources for this frame */
+    const uint8_t *drive_hud;            /* indexed, zero is transparent */
 } port_s3d_frame;
 
 /* game thread, the HUD's marks drawn sharp (mapcone.c): the main view's picture being made and

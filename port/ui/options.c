@@ -35,6 +35,7 @@
 #include "port.h"
 #include "platform.h"
 #include "keys.h"
+#include "drive.h"
 #include "screen.h"
 #include "sharp3d.h"
 #include "version.h"
@@ -80,7 +81,7 @@ void port_set_game_fps(int rate)
 
 /* the options: Preset and the settings options.c keeps (screen.c keeps the rest) */
 enum { O_PRESET, O_FPS, O_CTRL, O_SENS, O_INV, O_TCAM, O_TLABEL, O_MAPCONE, O_SHOWFPS, O_MUSIC, O_PACK,
-       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_COUNT };
+       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_CAR, O_CARTREES, O_COUNT };
 /* the pages: the five settings pages and Mods, the key bindings, the first start's question */
 enum { PG_GAMEPLAY, PG_DISPLAY, PG_DETAIL, PG_COCKPIT, PG_SOUND, PG_MODS, PG_KEYS, PG_WELCOME };
 static int page;                        /* the page shown */
@@ -320,7 +321,7 @@ static const char *opt_labels[O_COUNT] = {
     "Preset", "Frame rate", "Controls style", "Mouse sensitivity", "Invert mouse", "Auto target camera",
     "Target label", "Head view cone", "Show FPS", "Music", "Music pack", "Mod set", "Fullscreen", "SoundFont for AWE32",
     "Show enemies without MFD", "Radar without MFD (Experimental)", "Auto-aim", "Auto-aim highlight",
-    "Mission select",
+    "Mission select", "DiegoCar", "Car tree collision",
 };
 
 static int music_index(void)            /* "fm" (earlier builds) is OPL3; "auto" is set to what it
@@ -378,6 +379,12 @@ static void opt_value(int i, char *buf, size_t n)
         break;
     case O_INV:
         snprintf(buf, n, "%s", port_mouselook_invert ? "On" : "Off");
+        break;
+    case O_CAR:
+        snprintf(buf, n, "%s", drive_enabled() ? "On" : "Off");
+        break;
+    case O_CARTREES:
+        snprintf(buf, n, "%s", drive_trees() ? "On" : "Off");
         break;
     case O_TCAM:
         snprintf(buf, n, "%s", port_auto_targcam ? "On" : "Off");
@@ -438,6 +445,8 @@ static const char *opt_help_v(int i, int v)
         case O_PRESET: { int p = preset_now(); v = p < 0 ? 3 : 2 - p; break; }
         case O_FPS: v = fps_index(); break;
         case O_AIM: v = port_aim_box == AIM_CLASSIC ? 2 : port_aim_box ? 1 : 0; break;
+        case O_CAR: v = drive_enabled(); break;
+        case O_CARTREES: v = drive_trees(); break;
         case O_MSEL: v = port_ms_all != 0; break;
         case O_FULLSCREEN: v = port_fullscreen != 0; break;
         case O_MUSIC: v = music_index(); break;
@@ -470,6 +479,8 @@ static const char *opt_help_v(int i, int v)
         return "The crosshair turns red when a shot will connect";   /* (owner) */
     case O_MSEL: return v ? "Mission Selector: every campaign mission" :
                                       "Mission Selector: the missions you reached";
+    case O_CAR: return v ? "Enable the DiegoCar spawn button in missions" : "Remove the car and disable spawning";
+    case O_CARTREES: return v ? "DiegoCar stops at tree trunks" : "DiegoCar passes through trees";
     case O_TCAM: return v ? "Left screen shows the target you pick" : "Left screen keeps the squad list";
     case O_TLABEL: return v ? "Distance above the box, Locked under" : "The game's own target text";
     case O_MAPCONE:
@@ -561,6 +572,12 @@ static void opt_change(int i, int dir)
     case O_MSEL:                        /* (not part of the presets) */
         port_ms_all = !port_ms_all;
         port_missions_changed();
+        break;
+    case O_CAR:
+        drive_set_enabled(!drive_enabled());
+        break;
+    case O_CARTREES:
+        drive_set_trees(!drive_trees());
         break;
     case O_TCAM:
         port_auto_targcam = !port_auto_targcam;
@@ -789,7 +806,7 @@ static void blit(const GaBitmap *b, int x, int y)  /* 0 is see-through */
  * (sound) or the pages */
 enum { G_END, G_PANEL, G_BUTTONS, G_SLIDER, G_HEADER, G_PICK, G_PREVIEW, G_PRESS, G_BOX };
 enum { SRC_OPT, SRC_SCR, SRC_GAME, SRC_PAGE, SRC_MODS, SRC_BOX };
-enum { BX_KEYS, BX_CLOSE, BX_WEB, BX_GAME };
+enum { BX_KEYS, BX_CLOSE, BX_WEB, BX_GAME, BX_CAR, BX_PHOTO, BX_FREECAM, BX_REPLAYS };
 typedef struct {
     unsigned char kind, src, id, cols;  /* cols: buttons a row (0: all in one) */
     const char *title, *vals;           /* vals: the buttons' names, "Off|On" */
@@ -829,7 +846,9 @@ static const Page pages[PG_KEYS] = {
           { G_BUTTONS, SRC_OPT, O_AIMSIGN, 0, "Auto-aim highlight", ONOFF },
           { G_SLIDER, SRC_OPT, O_SENS, 0, "Mouse sensitivity" },
           { G_BUTTONS, SRC_OPT, O_INV, 0, "Invert mouse", ONOFF },
-          { G_BUTTONS, SRC_GAME, GAME_STEREO, 1, "Stereo sound", "Normal|Reversed" }, { G_END } },
+          { G_BUTTONS, SRC_GAME, GAME_STEREO, 1, "Stereo sound", "Normal|Reversed" },
+          { G_BUTTONS, SRC_OPT, O_CAR, 0, "DiegoCar", ONOFF },
+          { G_BUTTONS, SRC_OPT, O_CARTREES, 0, "Car tree collision", ONOFF }, { G_END } },
         { { G_HEADER, 0, 0, 0, "Sound" },
           { G_SLIDER, SRC_GAME, GAME_FX, 0, "FX volume" },
           { G_SLIDER, SRC_GAME, GAME_MUSIC, 0, "Music volume" },
@@ -889,8 +908,11 @@ static const Page pages[PG_KEYS] = {
           { G_PICK, SRC_SCR, S_OBJPACK, 0, "Objects mod" }, { G_END } },
         { { G_BUTTONS, SRC_SCR, S_HMOTION, 0, "Dynamic helmet", ONOFF }, { G_END } } },
 };
-static const Group boxes[4] = { { G_BOX, SRC_BOX, BX_KEYS }, { G_BOX, SRC_BOX, BX_CLOSE },
-                                { G_BOX, SRC_BOX, BX_WEB }, { G_BOX, SRC_BOX, BX_GAME } };
+static const Group boxes[] = { { G_BOX, SRC_BOX, BX_KEYS }, { G_BOX, SRC_BOX, BX_CLOSE },
+                                { G_BOX, SRC_BOX, BX_WEB }, { G_BOX, SRC_BOX, BX_GAME }, { G_BOX, SRC_BOX, BX_CAR },
+                                { G_BOX, SRC_BOX, BX_PHOTO, 0, "PHOTO MODE" },
+                                { G_BOX, SRC_BOX, BX_FREECAM, 0, "LIVE FREECAM" },
+                                { G_BOX, SRC_BOX, BX_REPLAYS, 0, "REPLAYS" } };
 static const char *page_help[PG_KEYS] = { "Controls, auto-aim, mouse, sound, difficulty", "Frame rate, 3D resolution, filters",
                                           "How far land and objects show, sky, water, trees",
                                           "Target label and camera, maps", "Music, music packs, movies, speech",
@@ -991,6 +1013,8 @@ static int g_get(const Group *g)        /* the chosen button; -1 none */
         case O_INV: return port_mouselook_invert != 0;
         case O_AIM: return port_aim_box == AIM_CLASSIC ? 2 : port_aim_box ? 1 : 0;
         case O_AIMSIGN: return port_aim_sign != 0;
+        case O_CAR: return drive_enabled();
+        case O_CARTREES: return drive_trees();
         case O_MSEL: return port_ms_all != 0;
         case O_TCAM: return port_auto_targcam != 0;
         case O_TLABEL: return port_target_label != 0;
@@ -1251,6 +1275,10 @@ static const char *g_help(const Group *g)
         switch (g->id) {
         case BX_KEYS: return page == PG_KEYS ? "The controls style's own keys again" : "Rebind your keys";
         case BX_CLOSE: return page == PG_KEYS ? "Back to the settings; Esc too" : "Esc or O closes this screen too";
+        case BX_CAR: return "Spawn ahead or take the wheel in midair.";
+        case BX_PHOTO: return "Alt+P   Pause the mission and move the camera";
+        case BX_FREECAM: return "Alt+F   Fly the camera while the mission runs";
+        case BX_REPLAYS: return "Alt+R   View replays or manage mission recording";
         case BX_WEB: return "Open the Freefall website in your browser";
         case BX_GAME: return port_game_options_up ? "Back to the game's own options screen" :
                              "The game's own options screen (Alt+O)";
@@ -1469,6 +1497,18 @@ static void column(int x0, const Group *gs, int stretch)
 static void header(void)
 {
     panel(1, 4, 639, 34);
+    if (page<PG_KEYS && !from_replay && in_mission() && replay_mission_available()) {
+        box(14,6,242,31,BLACK);
+        logo_box=(SDL_Rect){14,11,228,16};
+        for (int i=0;i<3;i++) {
+            const Group *g=&boxes[BX_PHOTO+i];
+            int x=248+128*i;
+            box(x,6,x+122,31,BROWN);
+            ctext(x,x+122,13,g->title,under(x,6,x+123,32) ? ORANGE : WHITE);
+            hit(x,6,x+123,32,g,0,H_ACT);
+        }
+        return;
+    }
     box(14, 6, 626, 31, BLACK);
     logo_box.x = 14, logo_box.y = 9, logo_box.w = 612, logo_box.h = 19;
 }
@@ -1506,7 +1546,13 @@ static void bottom(const char *help, const char *b1, const char *b2)
         ctext(bx[i] + 13, bx[i] + 197, 446, t[i], hov ? ORANGE : WHITE);
         hit(bx[i], 441, bx[i] + 211, 466, g, 0, H_ACT);
     }
-    version_box();
+    if (!from_replay && page<PG_KEYS && in_mission() && !port_game_options_up && drive_enabled() && !drive_seated()) {
+        int c=under(4,412,105,466) ? ORANGE : WHITE;
+        panel(4,412,104,465);
+        ctext(4,104,423,"SPAWN",c);
+        ctext(4,104,439,"DIEGOCAR",c);
+        hit(4,412,105,466,&boxes[BX_CAR],0,H_ACT);
+    } else version_box();
     panel(536, 412, 636, 465);
     if (from_replay) {
         ctext(536,636,423,"REPLAY",WHITE);
@@ -1829,6 +1875,15 @@ static void box_act(int id)
         else
             port_options_open = 0;
         break;
+    case BX_CAR:
+        if (in_mission() && drive_enabled() && !drive_seated()) {
+            drive_request();
+            port_options_open=0;
+        }
+        break;
+    case BX_PHOTO: replay_mission_action(RP_PHOTO_MODE); break;
+    case BX_FREECAM: replay_mission_action(RP_LIVE_CAM); break;
+    case BX_REPLAYS: replay_mission_action(RP_LIBRARY); break;
     case BX_WEB:
         open_web();
         break;

@@ -64,7 +64,7 @@ static uint32_t tape_crc(const DemoTape *t, char version)
     DemoInfo info = t->info;
     info.crc = 0;
     uint32_t crc = SDL_crc32(0,&info,sizeof info);
-    if (version=='A') crc=SDL_crc32(crc,t->packs,sizeof t->packs);
+    if (version>='A') crc=SDL_crc32(crc,t->packs,sizeof t->packs);
     if (pba_any(&t->pba))
         for (int i=0;i<PBA_MEMBERS;i++)
             crc=SDL_crc32(crc,&t->pba.member[i],member_size(version));
@@ -122,7 +122,7 @@ static int load_tape(Replay *r)
     size_t bytes = d->steps*sizeof(DemoTick);
     uint32_t sizes[2]={d->bytes,bytes};
     r->data_end -= sizeof *d;
-    if (r->head.magic[6]=='A') {
+    if (r->head.magic[6]>='A') {
         if (r->data_end < sizeof t->packs) return 0;
         r->data_end -= sizeof t->packs;
         if (SDL_SeekIO(r->file,r->data_end,SDL_IO_SEEK_SET)<0 ||
@@ -140,7 +140,7 @@ static int load_tape(Replay *r)
         memset(&t->pba,0,sizeof t->pba);
         for (int i=0;i<PBA_MEMBERS;i++)
             if (SDL_ReadIO(r->file,&t->pba.member[i],stride)!=stride) return 0;
-        if ((r->head.magic[6]!='A' || pba_any(&t->pba)) && !pba_loadout_valid(&t->pba)) return 0;
+        if ((r->head.magic[6]<'A' || pba_any(&t->pba)) && !pba_loadout_valid(&t->pba)) return 0;
     }
     if (r->decoder) {
         if (r->data_end < sizeof sizes) return 0;
@@ -289,13 +289,13 @@ static void finish(int result)
                 !write_blob(t->ticks,bytes,&sizes[1]) ||
                 !write_bytes(sizes,sizeof sizes) ||
                 !write_kit(&t->pba,h->magic[6]) ||
-                (h->magic[6]=='A' && !write_bytes(t->packs,sizeof t->packs)) ||
+                (h->magic[6]>='A' && !write_bytes(t->packs,sizeof t->packs)) ||
                 !write_bytes(&t->info,sizeof t->info))
                 result = RP_ERROR;
             else {
                 h->index += sizes[0] + sizes[1] + sizeof sizes + sizeof t->info;
                 if (h->magic[6]>='8') h->index += PBA_MEMBERS*member_size(h->magic[6]);
-                if (h->magic[6]=='A') h->index += sizeof t->packs;
+                if (h->magic[6]>='A') h->index += sizeof t->packs;
                 if (h->index + h->frames*sizeof *offsets > RP_LIMIT) result=RP_ERROR;
             }
         }
@@ -602,6 +602,57 @@ void replay_capture_world(void)
     world_ready = 1;
 }
 
+#define DRIVE_FLAG 0x80000000u
+_Static_assert(sizeof(DriveSample)==468,"drive correction layout");
+static void write_frame(const DriveSample *drive)
+{
+    ReplayHeader *h=&writer.head;
+    size_t bytes = pack_state(&writer.frame,h->frames % RP_GROUP == 0);
+    if (!h->frames) {
+        int w=writer.frame.pic.w, height=writer.frame.pic.h, pitch=port_video.pitch;
+        uint32_t base=port_video.start;
+        uint32_t picture = w*height;
+        for (int y = 0; y < height; y++)
+            memcpy(encoded+bytes+y*w, port_video.vram+base+y*pitch, w);
+        bytes += picture;
+        memcpy(encoded+bytes,&picture,sizeof picture);
+        bytes += sizeof picture;
+    }
+    uint32_t step=writer.step;
+    if (drive) {
+        h->magic[6]='B';
+        step|=DRIVE_FLAG;
+        memcpy(encoded+bytes,drive,sizeof *drive);
+        bytes+=sizeof *drive;
+    }
+    memcpy(encoded+bytes,&step,sizeof step);
+    bytes+=sizeof step;
+    bytes=ZSTD_compressCCtx(compressor,compressed,sizeof compressed,encoded,bytes,1);
+    if (ZSTD_isError(bytes)) { finish(RP_ERROR); return; }
+    uint32_t crc = SDL_crc32(0,compressed,bytes);
+    offsets[h->frames++] = (ReplayIndex){h->duration, h->index, crc};
+    if (!write_bytes(compressed, bytes)) {
+        finish(RP_ERROR);
+        return;
+    }
+    h->index += bytes;
+    size_t reserve = ZSTD_compressBound(demo_record.info.bytes) +
+        ZSTD_compressBound(demo_record.info.steps*sizeof(DemoTick)) + 8 + sizeof(DemoInfo) + sizeof(PbaLoadout);
+    if (h->magic[6]>='A') reserve += sizeof demo_record.packs;
+    if (h->frames == RP_MAX_FRAMES || h->index + reserve + PACKET_MAX + sizeof offsets > RP_LIMIT)
+        finish(RP_FULL);
+}
+
+/* Photo mode parks the game thread after a completed mission frame.
+ * Keep its indexed world, input tick and game clock frozen. */
+void replay_capture_drive(const DriveSample *sample, uint32_t elapsed_ms)
+{
+    if (!writer.file || !replay_wanted() || !elapsed_ms || !sample) return;
+    writer.head.duration+=SDL_min(elapsed_ms,1000u);
+    memcpy(&writer.frame,previous,STATE_SIZE);
+    write_frame(sample);
+}
+
 void replay_capture_frame(void)
 {
     ReplayFrame *f = &writer.frame;
@@ -645,38 +696,14 @@ void replay_capture_frame(void)
     /* Input recordings hold a single library thumbnail. The viewer draws the cockpit. */
     index_units(f);
     memset(f->pose+f->poses,0,(RP_POSES-f->poses)*sizeof *f->pose);
-    size_t bytes = pack_state(f,h->frames % RP_GROUP == 0);
-    if (!h->frames) {
-        uint32_t picture = w*height;
-        for (int y = 0; y < height; y++)
-            memcpy(encoded+bytes+y*w, port_video.vram+base+y*pitch, w);
-        bytes += picture;
-        memcpy(encoded+bytes,&picture,sizeof picture);
-        bytes += sizeof picture;
-    }
-    memcpy(encoded+bytes,&writer.step,sizeof writer.step);
-    bytes += sizeof writer.step;
-    bytes=ZSTD_compressCCtx(compressor,compressed,sizeof compressed,encoded,bytes,1);
-    if (ZSTD_isError(bytes)) { finish(RP_ERROR); return; }
-    uint32_t crc = SDL_crc32(0,compressed,bytes);
-    offsets[h->frames++] = (ReplayIndex){h->duration, h->index, crc};
-    if (!write_bytes(compressed, bytes)) {
-        finish(RP_ERROR);
-        return;
-    }
-    h->index += bytes;
-    size_t reserve = ZSTD_compressBound(demo_record.info.bytes) +
-        ZSTD_compressBound(demo_record.info.steps*sizeof(DemoTick)) + 8 + sizeof(DemoInfo) + sizeof(PbaLoadout);
-    if (h->magic[6]=='A') reserve += sizeof demo_record.packs;
-    if (h->frames == RP_MAX_FRAMES || h->index + reserve + PACKET_MAX + sizeof offsets > RP_LIMIT)
-        finish(RP_FULL);
+    write_frame(NULL);
 }
 
 /* The reader runs on the window thread. No decoded bytes go back into the game. */
 static int read_header(SDL_IOStream *file, ReplayHeader *h)
 {
     return SDL_ReadIO(file, h, sizeof *h) == sizeof *h && !memcmp(h->magic,"TNFRPL",6) &&
-           ((h->magic[6]>='2' && h->magic[6]<='9') || h->magic[6]=='A') && !h->magic[7] &&
+           ((h->magic[6]>='2' && h->magic[6]<='9') || h->magic[6]=='A' || h->magic[6]=='B') && !h->magic[7] &&
            h->frames && h->frames <= RP_MAX_FRAMES && h->duration <= h->frames * 1000 &&
            h->index > sizeof *h && h->index <= RP_LIMIT &&
            SDL_GetIOSize(file) == h->index + h->frames * sizeof(ReplayIndex);
@@ -880,6 +907,7 @@ void replay_close(Replay *r)
     SDL_free(r->tape.ticks);
     r->tape = (DemoTape){0};
     r->step = 0;
+    r->driving = 0;
     SDL_free(r->index);
     r->index = NULL;
     r->current = -1;
@@ -953,7 +981,8 @@ int replay_preload(Replay *r)
     while (r->prepared < r->head.frames) {
         unsigned i = r->prepared;
         unsigned step = r->step;
-        if (!replay_seek(r,i) || (i && r->step && r->step<=step)) return -1;
+        if (!replay_seek(r,i)) return -1;
+        if (i && r->step && (r->driving ? r->step!=step : r->step<=step)) return -1;
         uint32_t end = i+1 == r->head.frames ? r->data_end : r->index[i+1].offset;
         uint32_t n = end - r->index[i].offset;
         if (r->resident+n <= 384u*1024*1024 && (r->packets[i]=SDL_malloc(n))) {
@@ -968,6 +997,26 @@ int replay_preload(Replay *r)
         return replay_seek(r,0) ? 100 : -1;
     }
     return r->prepared*100/r->head.frames;
+}
+
+static int bounded(const float *values,int count,float limit)
+{
+    for (int i=0;i<count;i++)
+        if (!(values[i]>=-limit && values[i]<=limit)) return 0;
+    return 1;
+}
+
+static int valid_drive(const DriveSample *s)
+{
+    if (s->braking>1 || !(s->time>=0 && s->time<=86400) ||
+        !bounded(s->position,3,3100) || !bounded(s->eye,3,512) ||
+        !bounded(s->front,3,1.01f) || !bounded(s->right,3,1.01f) || !bounded(s->up,3,1.01f) ||
+        !bounded(s->spin,4,4) || !bounded(s->steer,4,1) || !bounded(s->travel,4,.35f) ||
+        !bounded(s->contact,4,1000) || !bounded(&s->follow,1,7) ||
+        !bounded(&s->yaw,1,7) || !bounded(&s->pitch,1,2)) return 0;
+    for (int i=0;i<=RP_DRIVE_GRID;i++)
+        if (!bounded(s->floor[i],RP_DRIVE_GRID+1,1000)) return 0;
+    return 1;
 }
 
 int replay_seek(Replay *r, int frame)
@@ -1004,6 +1053,14 @@ int replay_seek(Replay *r, int frame)
             if (n < sizeof r->step) return 0;
             n -= sizeof r->step;
             memcpy(&r->step,decoded+n,sizeof r->step);
+            r->driving = r->head.magic[6]=='B' && (r->step & DRIVE_FLAG);
+            if (r->driving) {
+                if (!i || n<sizeof r->drive) return 0;
+                r->step &= ~DRIVE_FLAG;
+                n-=sizeof r->drive;
+                memcpy(&r->drive,decoded+n,sizeof r->drive);
+                if (!valid_drive(&r->drive)) return 0;
+            }
             if (!r->step || r->step>r->tape.info.steps) return 0;
             if (!i) {
                 if (n<4) return 0;

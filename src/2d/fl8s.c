@@ -20,6 +20,9 @@
  * single call per init that the 2D library makes it always matches the pixel count.)
  */
 #include "2d_tmap.h"
+#ifndef TN_WATCOM_ABI
+#include "gpuland.h"
+#endif
 
 typedef ulong u32;
 typedef unsigned long long u64;
@@ -70,6 +73,9 @@ int gri_scale_umap_loop(grs_tmap_loop_info *ti)
     uchar *dst, *clut = ti->clut;
     uchar colour = (uchar)(u32)ti->clut;
 
+#ifndef TN_WATCOM_ABI
+    int captured = port_gl_shc && grd_bm.bits == port_gl_sh_base;
+#endif
     ti->bm.bits += ((u32)ti->left.v >> 16) * row;
     ti->right.v = (u32)ti->left.v << 16;       /* v fraction accumulator */
     x0 = cl >> 16;
@@ -95,11 +101,14 @@ int gri_scale_umap_loop(grs_tmap_loop_info *ti)
         /* the port, the same pixels faster (3D resolution draws a close sprite, an explosion
          * in front of the goggles, over millions of pixels): one loop per kind with a 32-bit
          * carry, and a magnified sprite in runs */
-#define SC_ROW(put) \
+#define SC_ROW(opaque, value) \
         for (k = 0; k < count; k++) { \
             uchar texel = *src; \
             u32 n = acc + fstep; \
-            put; \
+            if (opaque || texel) { \
+                dst[k] = (value); \
+                if (captured) port_gl_cover(dst + k, 0); \
+            } \
             src += istep + (n < acc); \
             acc = n; \
         }
@@ -120,6 +129,11 @@ int gri_scale_umap_loop(grs_tmap_loop_info *ti)
                 if (texel || opaque) {
                     uchar *d = dst + k;
                     v = sc_kind == SC_TRANS_SOLID ? colour : tab ? tab[texel] : texel;
+                    if (captured) {
+                        u32 i;
+                        for (i = 0; i < r; i++)
+                            port_gl_cover(d + i, 0);
+                    }
                     if (r < 16) {
                         u32 i;
                         for (i = 0; i < r; i++)
@@ -131,11 +145,11 @@ int gri_scale_umap_loop(grs_tmap_loop_info *ti)
             }
         } else
         switch (sc_kind) {
-        case SC_OPAQUE: SC_ROW(dst[k] = texel) break;
-        case SC_OPAQUE_CLUT: SC_ROW(dst[k] = clut[texel]) break;
-        case SC_TRANS: SC_ROW(if (texel) dst[k] = texel) break;
-        case SC_TRANS_CLUT: SC_ROW(if (texel) dst[k] = clut[texel]) break;
-        case SC_TRANS_SOLID: SC_ROW(if (texel) dst[k] = colour) break;
+        case SC_OPAQUE: SC_ROW(1, texel) break;
+        case SC_OPAQUE_CLUT: SC_ROW(1, clut[texel]) break;
+        case SC_TRANS: SC_ROW(0, texel) break;
+        case SC_TRANS_CLUT: SC_ROW(0, clut[texel]) break;
+        case SC_TRANS_SOLID: SC_ROW(0, colour) break;
         }
 #undef SC_ROW
         (void)c;

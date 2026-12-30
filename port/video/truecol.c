@@ -278,11 +278,13 @@ static void tc_part(void *arg, int part, int thread)
 
 /* after the drawing: the full colours, the picture's plane for the display (NULL: none), *rows
  * which of its rows have them */
-ulong *port_tc_end(const uchar **rows)
+ulong *port_tc_end(const uchar **rows, void (*work)(void))
 {
     ulong *p = cur;
     *rows = port_tc_row;
     if (!port_tc_on || !cur) {
+        if (work)
+            work();
         port_tc_on = 0;
         cur = NULL;
         return NULL;
@@ -290,7 +292,14 @@ ulong *port_tc_end(const uchar **rows)
     tc_fog = port_fog_on ? port_fog_colour() : -1;
     if (glow_on)
         glow_tables();
-    port_parallel(tc_part, NULL, (cur_h + 15) / 16);
+    int parts = (cur_h + 15) / 16;
+    if (work) {
+        port_stream_begin(tc_part, NULL);
+        port_stream_ready(parts);
+        work();
+        port_stream_end(parts);
+    } else
+        port_parallel(tc_part, NULL, parts);
     port_tc_on = 0;
     port_tc_info = NULL;
     port_tc_n = 0;

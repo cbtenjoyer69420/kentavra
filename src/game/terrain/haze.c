@@ -1868,7 +1868,8 @@ static void hz_tile_square(long x, long y)
     d = fmul(ey, hz_mat[6]) + hz_mat[7] * h + fmul(ex, hz_mat[8]) + hz_view.mz[2];
     if (d < 0x10)
         return;
-    q = ((long long)a << 16) / d;
+    /* At depths of one cell or more the signed quotient always fits. */
+    q = d >= 0x10000 ? fdiv(a, d) : ((long long)a * 0x10000) / d;
     q = ((long long)hz_cam.half_w * (q + 0x10000)) >> 16;
     if (q < -m || q >= hz_ncols + m)
         return;
@@ -1894,6 +1895,12 @@ static void hz_tile_rings(long ring, uchar pos)
         hz_tat = hz_dist4 + 1;
     for (; hz_tat < ring && hz_tat <= end; hz_tat++) {
         long at = hz_tat;
+        /* Sharp view nodes stay live until the end of this draw. Once full,
+         * no remaining ring can contribute another scenery object. */
+        if (vd_node_count >= PORT_VD_NODES) {
+            hz_tiles = 0;
+            return;
+        }
         if (hz_xmajor) {
             for (j = -at; j <= at; j++)
                 hz_tile_square(vx + j, vy + dir * at);

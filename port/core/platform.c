@@ -21,6 +21,7 @@
 #include "mapedge.h"
 #include "helmetfx.h"
 #include "replays.h"
+#include "drive.h"
 
 port_video_state port_video;
 volatile int port_quit_requested;
@@ -405,6 +406,11 @@ void port_frame_limit(void)
     SDL_MemoryBarrierRelease();
     game_frames++;
     port_game_options_apply();          /* the options screen's sound settings (options.c) */
+    if (port_game_options_up || port_game_dialog_up || port_game_paused()) {
+        drive_clear_keys();
+        drive_stop_fire();
+    } else if (port_options_open || replay_menu_open() || !drive_seated())
+        drive_stop_fire();
     port_pf_frame();                    /* the 3D view's copy of the map (mapedge.c) */
     if (port_lockstep) {                /* frame comparison runs: no real time (lockstep.c) */
         port_lockstep_frame();
@@ -2584,6 +2590,22 @@ static void s3d_rows(void *arg, int part, int thread)
     int y0 = part * 16, y1 = y0 + 16 < rw->hh ? y0 + 16 : rw->hh, Y;
     (void)thread;
     for (Y = y0; Y < y1; Y++) {
+        if (f->drive_view) {
+            /* The car has its own unclipped HUD. Keep its palette marks
+             * opaque to the GPU terrain pass, just like the helmet. */
+            const uint8_t *hi = f->high + (size_t)Y * hw;
+            const uint32_t *tc = f->tc && f->tc_rows[Y] && !rw->ir ? f->tc + (size_t)Y * hw : NULL;
+            const uint32_t *pal = s3d_aa || port_gl ? disp3d : disp32;
+            uint32_t *d = (uint32_t *)((uint8_t *)pixels + (size_t)Y * tpitch);
+            const uint8_t *hud=f->drive_hud+(Y*f->drive_hud_height/rw->hh)*f->drive_hud_width;
+            unsigned step=(((unsigned)f->drive_hud_width<<23)+hw-1)/hw;
+            for (int x = 0; x < hw; x++) {
+                int index=hud[(x*step)>>23];
+                d[x] = index ? disp32[index] : GL_PICK(GLK(hi+x), tc && tc[x] ?
+                       tc_px(tc_faded(tc[x],hi[x]),pal[0]&0xff000000u) : pal[hi[x]]);
+            }
+            continue;
+        }
         int ly = Y / ky;
         const uint8_t *scr = src + (size_t)(f->y + ly) * pitch + f->x;
         const uint8_t *fscr = f->scr && !paused ? f->scr + (size_t)ly * f->w : scr;
@@ -2650,9 +2672,13 @@ static int frame_fits_screen(const port_s3d_frame *f, const uint8_t *src, int pi
  * screen's pixels wherever the HUD or the mouse pointer drew over them.  Widescreen: the main
  * view's picture is wider than the screen, by *ex of the screen's columns on each side, and the
  * screen sits in the middle of it.  NULL if there is none for this screen. */
+extern int port_help_screen_up(void);
+static int showing_car;
+
 static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *src, int *ex)
 {
     const port_s3d_frame *fs[PORT_S3D_SLOTS], *ckf, *sm[PORT_S3D_SLOTS] = { NULL };
+    port_s3d_frame road;
     int kx = 0, ky = 0, i, n = 0, ox, tw, cx0, cx1, cy0, cy1;
     int stretch = port_widescreen && port_s3d_wide_e > 0 && port_s3d_stretch_up();
     /* paused: no new frames come, and the game draws its PAUSED box on the screen itself, so the
@@ -2688,6 +2714,26 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
     }
     for (i = 0; i < PORT_S3D_SLOTS; i++) {
         const port_s3d_frame *f = port_s3d_take(i);
+        if (!i && f && f->drive_view) {
+            if (!drive_seated() || port_game_options_up || port_game_dialog_up || port_help_screen_up()) {
+                ck.on = 0;
+                return NULL;
+            }
+            /* Only this presentation copy uses the full road rectangle.
+             * The original tracks the suit's blits on the game thread. */
+            road = *f;
+            road.x = road.y = 0;
+            road.w = w = PORT_DRIVE_WIDTH;
+            road.h = h = PORT_DRIVE_HEIGHT;
+            kx = f->kx;
+            ky = f->ky;
+            fs[0] = &road;
+            for (int j=1; j<PORT_S3D_SLOTS; j++) fs[j] = NULL;
+            n = 1;
+            stretch = 0;
+            showing_car = f->drive_view;
+            break;
+        }
         if (f && (f->scr_w != w || f->scr_h != h || f->x + f->w > w || f->y + f->h > h))
             f = NULL;
         /* made before a switch of cockpit and goggles: with the screen that went with it still up
@@ -2847,7 +2893,8 @@ static SDL_Texture *sharp3d_compose(int w, int h, int pitch, const uint8_t *src,
     static unsigned last_gen;
     static int last_ex, held;
     const port_s3d_frame *f = port_s3d_take(0);
-    if (f && last && last_gen == renderer_gen && held < 3 && ckp_on && f->goggles != port_hud_goggles() &&
+    showing_car = 0;
+    if (f && !f->drive_view && last && last_gen == renderer_gen && held < 3 && ckp_on && f->goggles != port_hud_goggles() &&
         !frame_fits_screen(f, src, pitch)) {
         held++;
         *ex = last_ex;
@@ -3049,7 +3096,12 @@ static void present(void)
             port_wide_cursor = ck.on;
             if (!ck.view && port_wide_ptr)  /* the wide view is gone: the game's pointer */
                 port_wide_ptr = 0;
-            if (sharp && ex) {          /* widescreen: the picture beyond the screen's sides */
+            if (sharp && showing_car) {
+                float fit = SDL_min(ww/(float)PORT_DRIVE_WIDTH,wh/(float)PORT_DRIVE_HEIGHT);
+                float dw = PORT_DRIVE_WIDTH*fit, dh = PORT_DRIVE_HEIGHT*fit;
+                shown = (SDL_FRect){(ww-dw)*.5f,(wh-dh)*.5f,dw,dh};
+                port_screen_draw(renderer,sharp,PORT_DRIVE_WIDTH,PORT_DRIVE_HEIGHT,&shown);
+            } else if (sharp && ex) {          /* widescreen: the picture beyond the screen's sides */
                 SDL_FRect r = dst_rect;
                 r.x -= dst_rect.w * ex / w;
                 r.w += 2 * dst_rect.w * ex / w;
@@ -3404,7 +3456,7 @@ static int SDLCALL ml_test_thread(void *arg)
  * movement until the next mission. Replays restore their own mode. */
 static int live_look_mode(void)
 {
-    return port_mouselook && !SDL_GetAtomicInt(&independent_look) ? LOOK_PLUS : LOOK_HEAD;
+    return (drive_seated() || (port_mouselook && !SDL_GetAtomicInt(&independent_look))) ? LOOK_PLUS : LOOK_HEAD;
 }
 
 /* Returns 1 for the Advanced controls in the 3D view. Map: the map fills the
@@ -3417,7 +3469,7 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         int i, k = 0;
         per = per < 2000 ? 2000 : per > 20000 ? 20000 : per;
         cut = SDL_GetTicksNS() - per * 1000;
-        if (ml_active) {
+        if (ml_active && !replay_menu_open()) {
             /* the moves still in SDL's queue (its raw input thread puts them there as they come):
              * the display thread reads events once a picture, after its present, which waits for
              * the flip on a full screen, so a frame starting before that read took none of the
@@ -3451,7 +3503,7 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         port_run_held = port_mouselook && SDL_GetAtomicInt(&run_down);
     }
     ml_map = map;
-    if (map)
+    if (map || replay_menu_open())
         *turn = *look = 0;
     port_ml_frame_turn += *turn;        /* "Arms pack": the arm sways behind the turn (arms.c) */
     port_ml_frame_look += *look;
@@ -3459,7 +3511,7 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
     SDL_SetAtomicInt(&ml_cy, cy);
     if (!port_lockstep)
         port_keys_mission_frame();
-    if (port_mouselook && !port_lockstep)
+    if ((port_mouselook || drive_seated()) && !port_lockstep)
         SDL_SetAtomicInt(&ml_ready,1);
     return demo_look(turn,look,port_mouselook && !port_lockstep && !map);
 }
@@ -3506,10 +3558,11 @@ static void ml_update(void)
     /* Slow frames, GPU stalls and overlays must not release the pointer.
      * Only the actual mission state and explicit UI modes control capture. */
     int in_mission = game_in_mission && !game_35B77C && SDL_GetAtomicInt(&ml_ready);
-    int want = port_mouselook && !ml_freed && !ml_pointer_held && in_mission &&
+    int want = (drive_seated() || (port_mouselook && !ml_freed && !ml_pointer_held)) && in_mission &&
                (ml_test || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
 
-    if (port_options_open || replay_menu_open() || ml_map || port_game_paused())
+    if (port_options_open || replay_menu_open() || ml_map || port_game_paused() ||
+        (drive_seated() && drive_view()==DRIVE_FOOT))
         want = 0;
     if (replay_look() && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) want = 1;
     if (!port_mouselook) {
@@ -3535,10 +3588,10 @@ static void ml_update(void)
                 port_wide_ptr = 0;
                 wide_nudge = 1;
             }
-            ml_centre(1);
+            if (!replay_menu_open()) ml_centre(1);
         }
     }
-    if (ml_active)
+    if (ml_active && !replay_menu_open())
         ml_centre(0);                   /* the view may have moved (helmet on / off) */
 }
 
@@ -3745,6 +3798,7 @@ void port_game_ending(void)
     SDL_SetAtomicInt(&game_ending, 1);
     if (SDL_GetCurrentThreadID() == main_thread_id)
         return;                         /* not drawing: it called this */
+    drive_release();
     until = port_now_us() + 1000000;
     while (SDL_GetAtomicInt(&in_present) && port_now_us() < until)
         SDL_Delay(1);
@@ -3787,6 +3841,14 @@ static void options_toggled(void)
     int i;
 
     if (port_options_open || port_missions_open || replay_menu_open()) {
+        /* Freecam can retain relative mode. Drop pilot deltas even when
+         * the SDL mouse mode itself did not change. */
+        SDL_LockMutex(ml_mutex);
+        ml_n=0;
+        ml_frac_x=ml_frac_y=0;
+        SDL_UnlockMutex(ml_mutex);
+        wheel_queue[0]=wheel_queue[1]=wheel_down_key=0;
+        drive_clear_keys();
         for (i = 0; i < PORT_KEY_COUNT; i++)
             if (keys_down[i])
                 phys_event(i, 0);
@@ -3802,11 +3864,15 @@ static void options_toggled(void)
 
 static void handle_event(SDL_Event *e)
 {
+    extern int port_game_typing;
     int gx, gy, b;
     if (port_bench && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_ESCAPE)
         port_request_quit();            /* Esc stops the benchmark (bench.c) */
     if (port_lockstep && e->type != SDL_EVENT_QUIT)
         return;                         /* lockstep.c feeds the input */
+    /* Even a menu which consumes the release must stop drive-by fire. */
+    if (e->type==SDL_EVENT_MOUSE_BUTTON_UP && e->button.button==SDL_BUTTON_LEFT)
+        drive_trigger(0);
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_RETURN && (e->key.mod & SDL_KMOD_ALT)) {
         /* window / full screen, first: over the options screen and the Mission Selector too (P138:
          * they took it as Enter, the chosen setting changed or the chosen mission started) */
@@ -3855,9 +3921,13 @@ static void handle_event(SDL_Event *e)
         ck_made.serial = 0;
         break;
     case SDL_EVENT_KEY_DOWN:
+        if (!port_game_typing && !port_game_options_up && !port_game_dialog_up &&
+            drive_key(e->key.scancode,1,e->key.repeat)) break;
         key_event(e->key.scancode, 1);
         break;
     case SDL_EVENT_KEY_UP:
+        if (drive_key(e->key.scancode,0,0) && e->key.scancode==SDL_SCANCODE_G &&
+            !port_game_typing && !port_game_options_up && !port_game_dialog_up) break;
         key_event(e->key.scancode, 0);
         break;
     case SDL_EVENT_MOUSE_MOTION:
@@ -3871,6 +3941,17 @@ static void handle_event(SDL_Event *e)
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        /* The full-screen car has no clickable suit widgets. Keep its
+         * trigger out of the DOS button stream, including chorded clicks. */
+        if (drive_view()!=DRIVE_FOOT && !port_game_options_up && !port_game_dialog_up &&
+            !port_help_screen_up() && !port_game_typing && !replay_menu_open() &&
+            (e->button.button==SDL_BUTTON_LEFT || e->button.button==SDL_BUTTON_RIGHT) && !(mouse_buttons&1)) {
+            if (e->type==SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (e->button.button==SDL_BUTTON_LEFT) drive_trigger(1);
+                else drive_lock();
+            }
+            break;
+        }
         {                               /* middle, 4 and 5 can be bound (keys.c) */
             int k = e->button.button == SDL_BUTTON_MIDDLE ? PORT_KEY_MOUSE_MIDDLE :
                     e->button.button == SDL_BUTTON_X1 ? PORT_KEY_MOUSE_4 :
@@ -3887,6 +3968,7 @@ static void handle_event(SDL_Event *e)
         } else
             to_game(e->button.x, e->button.y, &gx, &gy);
         b = sdl_buttons(SDL_GetMouseState(NULL, NULL));
+        if (drive_seated() && !(mouse_buttons&1) && e->button.button!=SDL_BUTTON_LEFT) b&=~1;
         if (ck_dead && !ml_active)      /* over a cockpit pack's art beside the screen: no presses */
             b &= mouse_buttons;
         if (b != mouse_buttons) {
@@ -3900,6 +3982,7 @@ static void handle_event(SDL_Event *e)
             wheel_notch((e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y) > 0);
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+        drive_clear_keys();
         /* Release keyboard and bindable mouse actions, including Run. */
         for (int i=0; i<PORT_KEY_COUNT; ++i)
             if (keys_down[i]) phys_event(i, 0);

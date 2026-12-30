@@ -131,6 +131,8 @@ static uint16_t *sh_buf;                /* the shadow of the canvas (the game's 
 static size_t sh_n;
 
 #define TEX_MAX 256                     /* textures in one picture (the planet's 64, blast marks) */
+#define TILE_ROW 1024                   /* packed far patches, see gpuland.frag.hlsl */
+#define TILE_MAX (TILE_ROW * TILE_ROW)
 #define LT_MAX 64                       /* light tables in one picture (haze and fog levels) */
 #define LT_SIZE 0x1800                  /* 24 rows of 256 */
 #define TEX_SIZE 4096                   /* 64 x 64 */
@@ -146,9 +148,14 @@ static size_t sh_n;
 
 /* an effects pack picture where the game placed it (port_gl_fx) */
 typedef struct {
-    const uint8_t *rgba;
-    const void *key;
-    int w, h, mirror, lit;
+    const void *key;                    /* game thread only, valid within this frame */
+    int w, h;
+    size_t offset;
+    uint32_t crc;
+} FxImage;
+
+typedef struct {
+    int image, mirror, lit;
     float x0, y0, x1, y1, op, fit[6];
 } FxSprite;
 #define MIP_BYTES (4 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1))
@@ -171,7 +178,8 @@ typedef struct {
     GpuVert *v;
     size_t nv, cap;
     int ntex, nlt;
-    const uint8_t *tex_ptr[TEX_MAX];
+    uint16_t *tiles;
+    unsigned ntiles;
     const uint8_t *lt_ptr[LT_MAX];
     uint8_t (*tex)[TEX_SIZE];
     uint8_t (*lt)[LT_SIZE];
@@ -182,7 +190,10 @@ typedef struct {
     int fog, fog_colour;                /* the fog for each pixel (port_gl_view) */
     float fog_start, fog_end, m[9], mz[3];
     FxSprite fx[FXS_MAX];               /* the effects, in the order drawn */
-    int nfx;
+    int nfx, nimages;
+    FxImage images[FX_MAX];
+    uint8_t *fpixels;
+    size_t fpixels_used, fpixels_cap;
     GpuObjVert *ov;                     /* the objects' triangles, in the order drawn */
     size_t onv, ocap;
     int notex;
@@ -202,7 +213,8 @@ static Capture *cur;
  * full-size layer mask, filled in place by the drawing threads. */
 static uint16_t *reply_mask;
 static unsigned serial;
-static int last_tex = -1, last_lt = -1;
+static int tile_layer[128];             /* game thread only, reset for each capture */
+static int last_lt = -1;
 
 /* ------------------------------------------------------------------ the game's thread */
 void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w, long half_h, float up)
@@ -227,10 +239,18 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
         c = calloc(1, sizeof *c);
         if (c) {
             c->tex = malloc((size_t)TEX_MAX * TEX_SIZE);
+            c->tiles = malloc(TILE_MAX * sizeof *c->tiles);
             c->lt = malloc((size_t)LT_MAX * LT_SIZE);
             c->opool = malloc(OPOOL);
         }
-        if (!c || !c->tex || !c->lt || !c->opool) {
+        if (!c || !c->tex || !c->tiles || !c->lt || !c->opool) {
+            if (c) {
+                free(c->tex);
+                free(c->tiles);
+                free(c->lt);
+                free(c->opool);
+                free(c);
+            }
             port_log("GPU ground: no memory for the capture, off\n");
             port_gl = 0;
             return;
@@ -254,7 +274,8 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->ntex = c->nlt = 0;
     c->onv = 0;
     c->notex = 0;
-    c->nfx = 0;
+    c->nfx = c->nimages = 0;
+    c->fpixels_used = 0;
     fx_used = 0;
     if (n > fxsh_n) {                   /* the effects' shadow */
         free(fxsh_buf);
@@ -265,7 +286,9 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->fog = 0;
     c->wx_kind = -1;
     c->dropped = 0;
-    last_tex = last_lt = -1;
+    c->ntiles = 0;
+    memset(tile_layer, -1, sizeof tile_layer);
+    last_lt = -1;
     cur = c;
     port_gl_capturing = 1;
     port_gl_shc = sh_buf;
@@ -299,6 +322,34 @@ void port_gl_weather(int kind, int colour, float density, float wind, float time
     c->cam_y = cam_y;
 }
 
+/* Multiple sprites may share one pack frame. Own one copy until display
+ * (the pack may already be unloaded), and reserve a GPU slot before the
+ * caller skips drawing it. Overflow stays on the software path. */
+static int fx_image(Capture *c, const void *key, const uint8_t *rgba, int w, int h)
+{
+    size_t bytes = (size_t)w * h * 4;
+    for (int i = 0; i < c->nimages; i++) {
+        const FxImage *im = c->images + i;
+        if (im->key == key && im->w == w && im->h == h &&
+            !memcmp(c->fpixels + im->offset, rgba, bytes))
+            return i;
+    }
+    if (c->nimages == FX_MAX)
+        return -1;
+    if (c->fpixels_used + bytes > c->fpixels_cap) {
+        size_t cap = SDL_max(c->fpixels_cap * 2, c->fpixels_used + bytes);
+        uint8_t *buf = realloc(c->fpixels, cap);
+        if (!buf)
+            return -1;
+        c->fpixels = buf;
+        c->fpixels_cap = cap;
+    }
+    c->images[c->nimages] = (FxImage){key, w, h, c->fpixels_used, SDL_crc32(0, rgba, bytes)};
+    memcpy(c->fpixels + c->fpixels_used, rgba, bytes);
+    c->fpixels_used += bytes;
+    return c->nimages++;
+}
+
 int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, float y0, float x1, float y1,
                int mirror, float op, const float *fit)
 {
@@ -306,16 +357,16 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     FxSprite *f;
     if (!c || !fx_ready || !rgba || !fxsh_buf || w <= 0 || h <= 0 || w > FX_DIM || h > FX_DIM || c->nfx == FXS_MAX)
         return 0;
+    int image = fx_image(c, key, rgba, w, h);
+    if (image < 0)
+        return 0;
     if (!fx_used) {
         memset(fxsh_buf, 0, (size_t)c->W * c->H * sizeof *fxsh_buf);
         fx_used = 1;
     }
     port_gl_fxsh = fxsh_buf;
     f = &c->fx[c->nfx++];
-    f->rgba = rgba;
-    f->key = key;
-    f->w = w;
-    f->h = h;
+    f->image = image;
     f->mirror = mirror;
     f->x0 = x0;
     f->y0 = y0;
@@ -353,23 +404,23 @@ static int otex_slot(Capture *c, const void *key, const uint8_t *bits, int w, in
     return i;
 }
 
-void port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int h, int trans,
+int port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int h, int trans,
                  const uint8_t *ltab, const void *key)
 {
     Capture *c = cur;
     int k, j, layer, lt = -1;
     if (!c || n < 3 || w <= 0 || h <= 0 || w > OTEX_DIM || h > OTEX_DIM || c->hw <= 0 || c->hh <= 0)
-        return;
+        return 0;
     layer = otex_slot(c, key, bits, w, h);
     if (layer < 0) {
         c->dropped++;
-        return;
+        return 0;
     }
     if (ltab) {
         lt = lt_layer(c, ltab);
         if (lt < 0) {
             c->dropped++;
-            return;
+            return 0;
         }
     }
     if (c->onv + (size_t)(n - 2) * 3 > c->ocap) {
@@ -380,7 +431,7 @@ void port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int 
         nv = realloc(c->ov, cap * sizeof *nv);
         if (!nv) {
             c->dropped++;
-            return;
+            return 0;
         }
         c->ov = nv;
         c->ocap = cap;
@@ -406,6 +457,7 @@ void port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int 
             o->c[3] = 0;
         }
     }
+    return 1;
 }
 
 void port_gl_shadow(int on)
@@ -441,25 +493,25 @@ void port_gl_end(void)
     port_gl_shc = NULL;
     port_gl_fxsh = NULL;
     if (reply_mask || c->mask) port_parallel(finish_band,c,(c->H+15)/16);
+    if (c->ntiles % TILE_ROW)
+        memset(c->tiles + c->ntiles, 0, (TILE_ROW - c->ntiles % TILE_ROW) * sizeof *c->tiles);
     c->serial = ++serial;
     port_gl_capturing = 0;
     cur = NULL;
 }
 
-static int tex_layer(Capture *c, const uint8_t *t)
+/* BlastFindTmap reuses four addresses for up to 64 different textures
+ * within a single frame. Snapshot by the map's stable material number. */
+int port_gl_tile(int tile, const uint8_t *tex)
 {
-    int i;
-    if (last_tex >= 0 && c->tex_ptr[last_tex] == t)
-        return last_tex;
-    for (i = 0; i < c->ntex; i++)
-        if (c->tex_ptr[i] == t)
-            return last_tex = i;
-    if (c->ntex == TEX_MAX)
+    Capture *c = cur;
+    if (!c || (unsigned)tile >= 128)
         return -1;
-    c->tex_ptr[i] = t;
-    memcpy(c->tex[i], t, TEX_SIZE);
-    c->ntex++;
-    return last_tex = i;
+    if (tile_layer[tile] < 0 && tex) {
+        memcpy(c->tex[c->ntex], tex, TEX_SIZE);
+        tile_layer[tile] = c->ntex++;
+    }
+    return tile_layer[tile];
 }
 
 static int lt_layer(Capture *c, const uint8_t *t)
@@ -478,27 +530,18 @@ static int lt_layer(Capture *c, const uint8_t *t)
     return last_lt = i;
 }
 
-void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, const uint8_t *ltab)
+int port_gl_poly(const PortGlVert *v, int n, int layer, const uint8_t *ltab)
 {
     Capture *c = cur;
-    float layer, lt;
+    float lt;
     int k, j;
     if (!c || n < 3)
-        return;
-    if (tex) {
-        int l = tex_layer(c, tex);
-        if (l < 0) {
-            c->dropped++;
-            return;
-        }
-        layer = (float)l;
-    } else
-        layer = (float)(-1 - (colour & 0xFF));
+        return 0;
     if (ltab) {
         int l = lt_layer(c, ltab);
         if (l < -1) {
             c->dropped++;
-            return;
+            return 0;
         }
         lt = (float)l;
     } else
@@ -511,7 +554,7 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
         nvp = realloc(c->v, cap * sizeof *nvp);
         if (!nvp) {
             c->dropped++;
-            return;
+            return 0;
         }
         c->v = nvp;
         c->cap = cap;
@@ -530,6 +573,28 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
             o->b[3] = lt;
         }
     }
+    return 1;
+}
+
+/* Only visible patches travel with the frame. The shader decodes the
+ * offset and log2(side) from an exactly representable integer selector. */
+void port_gl_patch(const PortGlVert *v, int n, const uint16_t *tiles, int s, const uint8_t *ltab)
+{
+    Capture *c = cur;
+    if (!c || (s != 1 && s != 2 && s != 4 && s != 8))
+        return;
+    unsigned count = s * s;
+    if (count > TILE_MAX - c->ntiles) {
+        c->dropped++;
+        return;
+    }
+    int shift = s == 8 ? 3 : s == 4 ? 2 : s == 2 ? 1 : 0;
+    int selector = TEX_MAX + 4 * c->ntiles + shift;
+    if (port_gl_poly(v, n, selector, ltab)) {
+        memcpy(c->tiles + c->ntiles, tiles, count * sizeof *tiles);
+        c->ntiles += count;
+    }
+
 }
 
 /* ------------------------------------------------------------------ the display's thread */
@@ -555,10 +620,10 @@ static SDL_GPUTexture *fx_pics, *fx_tex;   /* ... kept pictures (FX_DIM slots), 
 static SDL_GPUSampler *linclamp;
 static SDL_GPUBuffer *fxbuf;
 static Uint32 fxbuf_size;
-static const void *fx_key[FX_MAX];      /* the pictures in the slots, when each was last used */
+static uint64_t fx_key[FX_MAX];         /* the pictures in the slots, when each was last used */
 static unsigned fx_age[FX_MAX], fx_clock;
 static SDL_GPUSampler *point;
-static SDL_GPUTexture *texels, *ltabs, *paltex, *color, *depth;
+static SDL_GPUTexture *texels, *ltabs, *paltex, *color, *depth, *tilemap;
 static SDL_GPUTexture *colours, *fits;  /* the textures in colour (mipmapped), the rows' fits */
 static SDL_GPUSampler *trilin;
 static SDL_GPUTextureFormat depth_fmt;
@@ -584,6 +649,7 @@ static void gl_off(void)
 }
 
 static int textures_valid;
+static uint32_t last_pal[256];
 
 static void forget(void)
 {
@@ -601,7 +667,7 @@ static void forget(void)
     fx_ready = 0;
     port_gl_ok = 0;
     point = trilin = NULL;
-    texels = ltabs = paltex = color = depth = colours = fits = NULL;
+    tilemap = texels = ltabs = paltex = color = depth = colours = fits = NULL;
     vbuf = NULL;
     tbuf = NULL;
     vbuf_size = tbuf_size = 0;
@@ -653,6 +719,8 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUTexture(dev, colours);
         if (fits)
             SDL_ReleaseGPUTexture(dev, fits);
+        if (tilemap)
+            SDL_ReleaseGPUTexture(dev, tilemap);
         if (texels)
             SDL_ReleaseGPUTexture(dev, texels);
         if (ltabs)
@@ -725,7 +793,7 @@ static int setup(SDL_Renderer *r)
     si.code = gpuland_dxil;
     si.code_size = gpuland_dxil_len;
     si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 5;
+    si.num_samplers = 6;
     si.num_uniform_buffers = 1;
     fs = SDL_CreateGPUShader(dev, &si);
     if (!vs || !fs) {
@@ -933,7 +1001,9 @@ static int setup(SDL_Renderer *r)
     texels = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 64, 64, TEX_MAX, 1);
     ltabs = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 256, 24, LT_MAX, 1);
     paltex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 256, 1, 1, 1);
-    if (!point || !trilin || !texels || !ltabs || !paltex || !colours || !fits) {
+    tilemap = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                       TILE_ROW, TILE_MAX / TILE_ROW, 1, 1);
+    if (!point || !trilin || !tilemap || !texels || !ltabs || !paltex || !colours || !fits) {
         port_log("GPU ground: textures not made (%s), off\n", SDL_GetError());
         return 0;
     }
@@ -1161,35 +1231,36 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
     SDL_EndGPURenderPass(wp);
 }
 
-/* the effects (port_gl_fx): each picture's slot on the card, uploading the ones it lacks (the
- * slot used longest ago makes room; not one this picture uses: then the effect is left out) */
-static int fx_slot[FXS_MAX];
-static int fx_new[FXS_MAX], fx_nnew;
+/* The display cache outlives packs and replay seeks. Match dimensions
+ * and content, never the game thread's address. */
+static int fx_slot[FX_MAX];
+static int fx_new[FX_MAX], fx_nnew;
 
 static void fx_prepare(const Capture *c)
 {
-    int i, k;
-    fx_clock++;
+    if (++fx_clock == 0) {
+        memset(fx_age, 0, sizeof fx_age);
+        fx_clock = 1;
+    }
     fx_nnew = 0;
-    for (i = 0; i < c->nfx; i++) {
-        const FxSprite *f = &c->fx[i];
-        int best = -1;
-        for (k = 0; k < FX_MAX; k++)
-            if (fx_key[k] == f->key)
+    for (int i = 0; i < c->nimages; i++) {
+        const FxImage *im = &c->images[i];
+        uint64_t key = ((uint64_t)im->w << 48) | ((uint64_t)im->h << 32) | im->crc;
+        int k, best = -1;
+        for (k = 0; k < FX_MAX; k++) {
+            if (fx_key[k] == key)
                 break;
+            if (fx_age[k] != fx_clock && (best < 0 || !fx_key[k] || fx_age[k] < fx_age[best]))
+                best = k;
+        }
         if (k == FX_MAX) {
-            for (k = 0; k < FX_MAX; k++)
-                if (fx_age[k] != fx_clock && (best < 0 || !fx_key[k] || fx_age[k] < fx_age[best]))
-                    best = k;
+            /* At most i slots in use, i < FX_MAX. */
             k = best;
-            if (k >= 0) {
-                fx_key[k] = f->key;
-                fx_new[fx_nnew++] = i;
-            }
+            fx_key[k] = key;
+            fx_new[fx_nnew++] = i;
         }
         fx_slot[i] = k;
-        if (k >= 0)
-            fx_age[k] = fx_clock;
+        fx_age[k] = fx_clock;
     }
 }
 
@@ -1202,17 +1273,19 @@ static void fx_fill(const Capture *c, uint8_t *m)
     for (i = 0; i < c->nfx; i++) {
         const FxSprite *f = &c->fx[i];
         static const float q[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
-        float us = (float)f->w / FX_DIM, vs = (float)f->h / FX_DIM;
+        const FxImage *im = &c->images[f->image];
+        float us = (float)im->w / FX_DIM, vs = (float)im->h / FX_DIM;
         for (j = 0; j < 6; j++, v += 16) {
             float qx = q[j][0], qy = q[j][1];
             memset(v, 0, 16 * sizeof *v);
-            if (fx_slot[i] < 0)         /* (no slot: left out, off the canvas) */
-                continue;
             v[0] = f->x0 + (f->x1 - f->x0) * qx;
             v[1] = f->y0 + (f->y1 - f->y0) * qy;
-            v[2] = (float)fx_slot[i];
+            v[2] = (float)fx_slot[f->image];
             v[4] = (f->mirror ? 1 - qx : qx) * us;
             v[5] = qy * vs;
+            /* Last texel centres. The rest of a reused slot is undefined. */
+            v[6] = us - 0.5f / FX_DIM;
+            v[7] = vs - 0.5f / FX_DIM;
             v[8] = f->fit[0];
             v[9] = f->fit[1];
             v[10] = f->fit[2];
@@ -1256,8 +1329,8 @@ typedef struct {
     Uint32 offset, row, pitch, bpp;
 } TextureUpload;
 
-/* Up to one upload per layer and mip, two per light table and one palette. */
-static TextureUpload uploads[1+TEX_MAX*(1+MIPS)+LT_MAX*2+OTEX_MAX+FX_MAX];
+/* Up to one upload per layer and mip, two per light table plus the palette and tile map. */
+static TextureUpload uploads[2+TEX_MAX*(1+MIPS)+LT_MAX*2+OTEX_MAX+FX_MAX];
 static Uint32 upload_count, upload_size;
 
 static void queue_texture(SDL_GPUTexture *texture, int layer, int mip, unsigned w, unsigned h,
@@ -1286,7 +1359,7 @@ static void stage_textures(uint8_t *mapped)
 
 static void prepare_textures(const Capture *c, const uint32_t *pal, Uint32 first)
 {
-    static uint32_t last_pal[256], rgba[256];
+    static uint32_t rgba[256];
     static uint8_t last_texels[TEX_MAX][TEX_SIZE], mips[TEX_MAX][MIP_BYTES];
     static uint8_t tables[LT_MAX][LT_SIZE];
     static float fit[LT_MAX][FIT_BYTES/sizeof(float)];
@@ -1296,6 +1369,8 @@ static void prepare_textures(const Capture *c, const uint32_t *pal, Uint32 first
     textures_valid=0;
     upload_count=0;
     upload_size=first;
+    if (c->ntiles)
+        queue_texture(tilemap,0,0,TILE_ROW,(c->ntiles+TILE_ROW-1)/TILE_ROW,2,c->tiles);
     int palette_changed=!valid || memcmp(pal,last_pal,sizeof last_pal);
     int changed=!valid || last_nt!=c->ntex;
     if (palette_changed) {
@@ -1349,8 +1424,8 @@ static void prepare_textures(const Capture *c, const uint32_t *pal, Uint32 first
         queue_texture(otex,i,0,c->otex_w[i],c->otex_h[i],1,c->opool+c->otex_at[i]);
     for (int i=0; i<fx_nnew; i++) {
         int j=fx_new[i];
-        const FxSprite *f=c->fx+j;
-        queue_texture(fx_pics,fx_slot[j],0,f->w,f->h,4,f->rgba);
+        const FxImage *im=c->images+j;
+        queue_texture(fx_pics,fx_slot[j],0,im->w,im->h,4,c->fpixels+im->offset);
     }
 }
 
@@ -1372,7 +1447,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPURenderPass *rp;
     SDL_GPUColorTargetInfo cti;
     SDL_GPUDepthStencilTargetInfo dti;
-    SDL_GPUTextureSamplerBinding sb[5];
+    SDL_GPUTextureSamplerBinding sb[6];
     SDL_GPUBufferBinding bb;
     float cam[8], look[28];
     int i;
@@ -1388,7 +1463,8 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     }
     if (!targets(c->GW, c->GH))
         return NULL;
-    if (c->serial == drawn_serial)
+    /* Fades can change the display palette while the view is held. */
+    if (textures_valid && c->serial == drawn_serial && !memcmp(pal, last_pal, sizeof last_pal))
         return shown;
 
     vbytes = (Uint32)(c->nv * sizeof(GpuVert));
@@ -1444,12 +1520,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     upload_vertices(cp,fxbuf,vbytes+obytes,fxbytes);
     SDL_EndGPUCopyPass(cp);
 
+    /* Transparent black outside the mesh keeps filtered edges premultiplied. */
     SDL_zero(cti);
     cti.texture = color;
-    cti.clear_color.r = 0.10f;          /* where no ground is drawn (alpha 0: the picture keeps its own) */
-    cti.clear_color.g = 0.12f;
-    cti.clear_color.b = 0.16f;
-    cti.clear_color.a = 0.0f;
     cti.load_op = SDL_GPU_LOADOP_CLEAR;
     cti.store_op = SDL_GPU_STOREOP_STORE;
     SDL_zero(dti);
@@ -1515,7 +1588,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         sb[3].sampler = trilin;
         sb[4].texture = fits;
         sb[4].sampler = point;
-        SDL_BindGPUFragmentSamplers(rp, 0, sb, 5);
+        sb[5].texture = tilemap;
+        sb[5].sampler = point;
+        SDL_BindGPUFragmentSamplers(rp, 0, sb, 6);
         SDL_PushGPUVertexUniformData(cmd, 0, cam, sizeof cam);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
         SDL_DrawGPUPrimitives(rp, (Uint32)c->nv, 1, 0, 0);
@@ -1604,14 +1679,17 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
                 return NULL;
             }
         }
+        /* At 6x these layers are reduced onto a 4x canvas. Filter their
+         * colours together, leaving SDL's canvas and its tags point sampled. */
+        SDL_GPUSampler *resolve = filter && linclamp ? linclamp : point;
         sb[0].texture = color;
-        sb[0].sampler = point;
+        sb[0].sampler = resolve;
         sb[1].texture = wx_tex;
-        sb[1].sampler = point;
+        sb[1].sampler = resolve;
         sb[2].texture = obj_tex;
-        sb[2].sampler = point;
+        sb[2].sampler = resolve;
         sb[3].texture = fx_tex;
-        sb[3].sampler = point;
+        sb[3].sampler = resolve;
         SDL_zero(ri);
         ri.fragment_shader = mix_sh;
         ri.num_sampler_bindings = 4;
@@ -1655,14 +1733,21 @@ void port_gl_replay_mode(int flags, void *packet)
 
 /* Both processes run the same build. Copy only used array elements.
  * The receiver binds all array bases locally, never following a foreign
- * pointer. The sprite key is an opaque content identifier. */
+ * pointer. Each distinct effect frame travels only once. */
 static int packet_arrays(Capture *c, uint8_t *buf, int send)
 {
     size_t pos=sizeof *c;
     if ((unsigned)c->ntex>TEX_MAX || (unsigned)c->nlt>LT_MAX ||
         (unsigned)c->notex>OTEX_MAX || (unsigned)c->nfx>FXS_MAX ||
         c->nv>PORT_GL_PACKET/sizeof *c->v || c->onv>PORT_GL_PACKET/sizeof *c->ov ||
-        c->opool_used>OPOOL) return 0;
+        c->ntiles>TILE_MAX || c->opool_used>OPOOL || (unsigned)c->nimages>FX_MAX) return 0;
+    for (int i=0; i<c->nfx; i++)
+        if ((unsigned)c->fx[i].image >= (unsigned)c->nimages) return 0;
+    for (int i=0; i<c->nimages; i++) {
+        const FxImage *im=c->images+i;
+        if (im->w<=0 || im->w>FX_DIM || im->h<=0 || im->h>FX_DIM ||
+            im->offset>c->fpixels_used || im->w*im->h*4u>c->fpixels_used-im->offset) return 0;
+    }
     for (int i=0; i<c->notex; i++) {
         unsigned w=c->otex_w[i], h=c->otex_h[i];
         if (w>OTEX_DIM || h>OTEX_DIM || c->otex_at[i]>c->opool_used ||
@@ -1685,12 +1770,9 @@ static int packet_arrays(Capture *c, uint8_t *buf, int send)
     ARRAY(ov,c->onv*sizeof *c->ov);
     ARRAY(tex,c->ntex*TEX_SIZE);
     ARRAY(lt,c->nlt*LT_SIZE);
+    ARRAY(tiles,ALIGN_UP(c->ntiles,TILE_ROW)*sizeof *c->tiles);
     ARRAY(opool,c->opool_used);
-    for (int i=0; i<c->nfx; i++) {
-        unsigned w=c->fx[i].w,h=c->fx[i].h;
-        if (w>FX_DIM || h>FX_DIM) return 0;
-        ARRAY(fx[i].rgba,w*h*4u);
-    }
+    ARRAY(fpixels,c->fpixels_used);
 #undef ARRAY
     return 1;
 }
@@ -1707,14 +1789,13 @@ int port_gl_send(void *capture, void *buffer)
     out->lt=NULL;
     out->mask=NULL;
     out->opool=NULL;
-    memset(out->tex_ptr,0,sizeof out->tex_ptr);
+    out->tiles=NULL;
     memset(out->lt_ptr,0,sizeof out->lt_ptr);
     memset(out->otex_key,0,sizeof out->otex_key);
-    for (int i=0; i<src->nfx; i++) {
-        const FxSprite *f=src->fx+i;
-        out->fx[i].key=(void *)(uintptr_t)(SDL_crc32(0,f->rgba,f->w*f->h*4u)|1u);
-        out->fx[i].rgba=NULL;
-    }
+    out->fpixels=NULL;
+    out->fpixels_cap=0;
+    for (int i=0; i<src->nimages; i++) out->images[i].key=NULL;
+    memset(out->images+src->nimages,0,(FX_MAX-src->nimages)*sizeof *out->images);
     memset(out->fx+src->nfx,0,(FXS_MAX-src->nfx)*sizeof *out->fx);
     return 1;
 }

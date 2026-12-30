@@ -1,9 +1,8 @@
 /* gpuland_mix.frag.hlsl -- GPU rendering (port/video/gpuland.c) put into the view's picture: a
  * custom render state of SDL's GPU renderer for drawing the picture's texture (platform.c).
  * The display gives the 3D's pixels alpha 254, those that show the ground 253 and those of an object
- * the card drew 252, their colours kept.  On those the card's ground or objects are taken where the
- * card drew any (alpha 1), the picture's own colour where it drew none (a silhouette the two draw a
- * little differently).
+ * the card drew 252, their colours kept. Resolve the premultiplied GPU layers over those
+ * colours so partial coverage at silhouettes retains the game's drawing underneath.
  * 3 less (251, 250, 249) where an effects pack's picture shows over the pixel: the card's effects
  * layer (the pictures in their own colours and alpha, premultiplied) is laid over it.
  * Over every 3D pixel (not the HUD's) the card's weather is laid (premultiplied).  The 3D's
@@ -58,19 +57,17 @@ float4 main(PSInput i) : SV_Target
         int d = 254 - (int)round(a);    /* 0 the 3D, 1 the ground, 2 an object; 3 more: an effect over it */
         int k = d >= 3 ? d - 3 : d;
         if (k == 2) {
-            float4 g = objects.Sample(objects_sampler, uv);
-            if (g.a > 0.5)
-                c.rgb = g.rgb;
+            float4 g = objects.SampleLevel(objects_sampler, uv, 0);
+            c.rgb = g.rgb + c.rgb * (1.0 - g.a);
         } else if (k == 1) {
-            float4 g = ground.Sample(ground_sampler, uv);
-            if (g.a > 0.5)
-                c.rgb = g.rgb;
+            float4 g = ground.SampleLevel(ground_sampler, uv, 0);
+            c.rgb = g.rgb + c.rgb * (1.0 - g.a);
         }
         if (d >= 3) {
-            float4 e = effects.Sample(effects_sampler, uv);
+            float4 e = effects.SampleLevel(effects_sampler, uv, 0);
             c.rgb = c.rgb * (1.0 - e.a) + e.rgb;
         }
-        float4 w = weather.Sample(weather_sampler, uv);
+        float4 w = weather.SampleLevel(weather_sampler, uv, 0);
         c.rgb = c.rgb * (1.0 - w.a) + w.rgb;
         c.a = map.w;
     }

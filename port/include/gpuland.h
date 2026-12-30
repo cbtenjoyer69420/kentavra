@@ -59,9 +59,14 @@ void port_gl_view(const float m[9], const float mz[3], int fog, float start, flo
 void port_gl_weather(int kind, int colour, float density, float wind, float time, float cam_x, float cam_y);
 extern int port_gl_wx_on;              /* the card draws the weather (sharp3d.c leaves the drops out) */
 
-/* the game's thread (weather.c): a terrain polygon of n points, textured (tex: 64 x 64 colour
- * numbers) or flat (tex NULL, colour), through the light table ltab (24 x 256; NULL: unlit) */
-void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, const uint8_t *ltab);
+/* Capture a 64 x 64 texture by map tile number (including the blast bit).
+ * NULL looks up an existing layer. A negative result means unavailable. */
+int port_gl_tile(int tile, const uint8_t *tex);
+/* A textured polygon, or -1 - colour for a flat polygon. Returns 1 if captured. */
+int port_gl_poly(const PortGlVert *v, int n, int layer, const uint8_t *ltab);
+/* Far mesh: one layer and quarter turn per map square in an s x s patch.
+ * The high byte is the turn, or 255 to leave the game's water visible. */
+void port_gl_patch(const PortGlVert *v, int n, const uint16_t *tiles, int s, const uint8_t *ltab);
 
 /* the game's thread (src/3d/tmap.c): a textured polygon of an object (a unit, a building...) as
  * the 3D library draws it into the sharp canvas: its points on the canvas (sx, sy in pixels) and
@@ -71,7 +76,7 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
 typedef struct {
     float sx, sy, z, u, v, shade;
 } PortGlObjVert;
-void port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int h, int trans,
+int port_gl_obj(const PortGlObjVert *v, int n, const uint8_t *bits, int w, int h, int trans,
                  const uint8_t *ltab, const void *key);
 /* ... drawing into the sharp canvas (not a picture of its own: the water's reflections) */
 int port_gl_obj_canvas(const void *bits);
@@ -84,6 +89,17 @@ int port_gl_obj_canvas(const void *bits);
 int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, float y0, float x1, float y1,
                int mirror, float op, const float *fit);
 extern uint16_t *port_gl_fxsh;
+
+/* On the captured canvas a later draw owns each pixel it actually wrote,
+ * even when its palette index matches the previous one. A zero tag keeps
+ * the CPU colour. An earlier effect can no longer show through this pixel. */
+static inline void port_gl_cover(const uint8_t *p, uint16_t tag)
+{
+    size_t i = p - port_gl_sh_base;
+    port_gl_shc[i] = tag;
+    if (port_gl_fxsh)
+        port_gl_fxsh[i] = 0;
+}
 
 /* the display's thread (platform.c): the frame's capture drawn on the renderer's graphics card;
  * pal the game's colours (0xAARRGGBB).  NULL when there is nothing to show (no capture, not the

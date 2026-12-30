@@ -67,6 +67,7 @@
 #include "g8_c.h"     /* added at the G5-G8 merge */
 
 #ifndef TN_WATCOM_ABI
+#include "drive.h"
 #include "sharp3d.h"                    /* port/video/sharp3d.c: also widescreen's mouse beside the screen */
 #include "helmetfx.h"                   /* port/mods/helmetfx.c: the layered helmet's moves */
 extern int port_mouselook;              /* port/ui/options.c: Advanced controls */
@@ -1578,13 +1579,18 @@ void hud_target_label(short ent, LGRect r)
     se = damage_27DF14(ent, 0);
     if (ent == targ_current) {
         objdmg_status_str(cols, ent);
-        hud_status_ticks(cols, (short *)&r, hud_aim_on_target());
+#ifndef TN_WATCOM_ABI
+        if (port_s3d_on && drive_seated())
+            hud_status_ticks(cols, (short *)&r, drive_assisted());
+        else
+#endif
+            hud_status_ticks(cols, (short *)&r, hud_aim_on_target());
     }
     e = HENT(ent);
     if (!hud_26A6D4(ent, name))
         return;
 #ifndef TN_WATCOM_ABI
-    if (hud_label_extra) {              /* a label the game itself does not draw: its own dice */
+    if (hud_label_extra || (port_s3d_on && drive_seated())) {              /* a label the game itself does not draw: its own dice */
         static unsigned dice = 1;
         dice = dice * 1103515245u + 12345u;
         garble = sp > 0x2D ? (sp < 0x41 ? (dice >> 16) % 8 : 0xFF) : sp > 5 ? (dice >> 16) % 5 : 0;

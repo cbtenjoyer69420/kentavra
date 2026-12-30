@@ -34,6 +34,9 @@
 #undef tile_3C9E1C
 TilePlace *const port_tile_places_game = tile_places;
 TilePlace port_tile_places_big[PORT_TILE_PLACES];
+/* Extended object distance can put hundreds of placements in the same
+ * group's linked list. Index the current view by its 4 x 4 map blocks. */
+static ushort place_at[128][128];
 uchar *const port_tile_seen_game = tile_3C9E1C;
 uchar port_tile_seen_big[PORT_TILE_IDS / 8];
 #define tile_places (port_s3d_on ? port_tile_places_big : port_tile_places_game)
@@ -162,8 +165,10 @@ void tileobj_299004(void)
 void tileobj_299048(void)
 {
 #ifndef TN_WATCOM_ABI
-    if (port_s3d_on)                    /* the groups' own records and numbering bases */
+    if (port_s3d_on) {                  /* the groups' own records and numbering bases */
         memcpy(port_tile_places_big, port_tile_places_game, (tile_group + 1) * sizeof(TilePlace));
+        memset(place_at, 0, sizeof place_at);
+    }
 #endif
     tile_place_next = tile_group;
     memset(tile_group_bits, 0, 4);
@@ -176,6 +181,9 @@ void tileobj_299080(uchar grp, GridXY sq)
     uchar *bits = &tile_placed[0][0] + sq.x * 16 + (sq.y >> 3);
     ulong key = *(ulong *)&sq;
     if (!(*bits & (1 << (sq.y & 7)))) {
+#ifndef TN_WATCOM_ABI
+        ushort placed = grp;
+#endif
         if (!(tile_group_bits[grp >> 3] & (1 << (grp & 7)))) {
             tile_places[grp].key = key;
             tile_places[grp].next = 0;
@@ -184,6 +192,7 @@ void tileobj_299080(uchar grp, GridXY sq)
 #ifndef TN_WATCOM_ABI
             if (port_s3d_on && n + 1 >= PORT_TILE_PLACES)
                 return;                 /* full: the square's objects are not drawn */
+            placed = n;
 #endif
             tile_places[n].next = tile_places[grp].next;
             tile_places[grp].next = n;
@@ -191,6 +200,10 @@ void tileobj_299080(uchar grp, GridXY sq)
             tile_places[n + 1].start = (signed char)tile_groups[grp].count + tile_places[n].start;
             n++;
         }
+#ifndef TN_WATCOM_ABI
+        if (port_s3d_on && (ushort)sq.x < 128 && (ushort)sq.y < 128)
+            place_at[sq.x][sq.y] = placed;
+#endif
         /* a square outside 0..127 indexes past tile_placed into tile_places: reload the byte */
         __asm__ volatile("" ::: "memory");
         *bits |= 1 << (sq.y & 7);
@@ -202,6 +215,8 @@ short tileobj_2991B4(uchar grp, GridXY sq)
 {
 #ifndef TN_WATCOM_ABI
     ushort i = grp;                     /* the bigger table's records past 255 too */
+    if (port_s3d_on && (ushort)sq.x < 128 && (ushort)sq.y < 128 && game_3C5E1C[sq.x][sq.y] == grp)
+        return place_at[sq.x][sq.y];
 #else
     uchar i = grp;
 #endif

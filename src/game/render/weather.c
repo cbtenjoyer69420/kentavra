@@ -1265,7 +1265,18 @@ static uchar pack_mark(TrVert **pts, long n, long x, long y, long k)
         pts[i]->r <<= 2;
         pts[i]->g <<= 2;
     }
+    /* The GPU tile array holds 64 x 64 textures. Keep the pack's larger
+     * mark in the canvas and clear any older ground tags under it. */
+    int captured = port_gl_capturing && port_gl_obj_canvas(grd_canvas->bm.bits);
+    if (captured) {
+        port_gl_sh_val = 0;
+        port_gl_shadow(1);
+    }
     WATCOM_CALL(grd_canvas_table[k + bm.type * 2], (long)&bm, n, (long)pts);
+    if (captured) {
+        port_gl_shadow(0);
+        port_gl_sh_val = 0x100;
+    }
     for (i = 0; i < n; i++) {
         pts[i]->r >>= 2;
         pts[i]->g >>= 2;
@@ -1276,13 +1287,17 @@ static uchar pack_mark(TrVert **pts, long n, long x, long y, long k)
 
 #ifndef TN_WATCOM_ABI
 /* the GPU ground (port/video/gpuland.c): the polygon as the routine draws it, caught in the main
- * view's sharp drawing; tex its 64 x 64 texture (NULL: flat in colour), lt its light table */
-static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const uchar *lt)
+ * view's sharp drawing; tile its map number (flat colour when tex is NULL), lt its light table */
+static int gl_catch(TrVert **pts, long n, const uchar *tex, int tile, const uchar *lt)
 {
     PortGlVert v[16];
     long i;
-    if (!port_gl_capturing || !port_s3d_on || n < 3 || n > 16 || grd_canvas->gc.fill_type)
-        return;                         /* (the infrared: the game's own) */
+    if (!port_gl_capturing || !port_s3d_on || n < 3 || n > 16 || grd_canvas->gc.fill_type ||
+        !port_gl_obj_canvas(grd_canvas->bm.bits))
+        return 0;
+    int layer = tex ? port_gl_tile(tile, tex) : -1 - tile;
+    if (tex && layer < 0)
+        return 0;
     if (gl_haze_lt && lt)               /* the card fogs every pixel itself */
         lt = gl_haze_lt;
     for (i = 0; i < n; i++) {
@@ -1293,7 +1308,7 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
         v[i].v = pts[i]->g / 65536.0f;
         v[i].shade = pts[i]->shade / 65536.0f;
     }
-    port_gl_poly(v, (int)n, tex, colour, lt);
+    return port_gl_poly(v, (int)n, layer, lt);
 }
 /* GPU rendering draws the ground (port/video/gpuland.c): the game's own square is then only what
  * says where the ground shows (the canvas's shadow) and a colour for a pixel the card leaves out,
@@ -1301,19 +1316,16 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
  * mapped (the sharp view's dearest drawing).  Not with the water's High reflection (it mirrors the
  * land's pixels) nor in the infrared */
 extern int port_water_full;
-static int gl_plain(long n)
-{
-    return n >= 3 && n <= 16 && port_gl_capturing && port_gl_ok && port_s3d_on &&
-           port_water_full != 2 && !grd_canvas->gc.fill_type;
-}
-
-/* First pixel whose centre is at or past the crossing. Round once to
- * float as ceilf did, including on x87 where temporaries can be wider. */
+/* Match water_scan_edges and the software mappers: integer sample positions,
+ * first = ceil(edge). A half-pixel shift leaves stale canvas pixels wherever
+ * the visibility walk culled a thin triangle along an occluding edge. */
 static long gl_first_pixel(float v)
 {
-    volatile float centre = v - 0.5f;
-    long i = (long)centre;
-    return i + (centre > i);
+    /* Either adjacent integer works for ceil. Keep the current x87 rounding
+     * mode instead of switching to truncation twice per scanline. */
+    long i;
+    __asm__("fistl %0" : "=m"(i) : "t"(v));
+    return i + (v > i);
 }
 
 static void gl_fill(TrVert **pts, long n, const uchar *tex)
@@ -1321,13 +1333,14 @@ static void gl_fill(TrVert **pts, long n, const uchar *tex)
     struct Edge { float ax, ay, bx, by; long first, end; } edges[16];
     uchar *bits = grd_canvas->bm.bits;
     long row = grd_canvas->bm.row, w = grd_canvas->bm.w, h = grd_canvas->bm.h;
-    long i, ne = 0, y, y0 = h, y1 = 0, sh = 0;
+    long i, ne = 0, y, y0 = h, y1 = 0, sh = 0, end = 0, count = 0;
+    const struct Edge *active[16];
     uchar c;
     const fix *a = (const fix *)pts[n - 1]->f00;
     float ax = a[0] / 65536.0f, ay = a[1] / 65536.0f;
     long ya = gl_first_pixel(ay);
-    /* Resolve row coverage once per edge. Keep the original intersection
-     * arithmetic so the GPU mask lines up with the game's objects. */
+    /* Always intersect a shared edge from top to bottom so both triangles
+     * round the same way, even when their winding traverses it in reverse. */
     for (i = 0; i < n; i++) {
         const fix *b = (const fix *)pts[i]->f00;
         float bx = b[0] / 65536.0f, by = b[1] / 65536.0f;
@@ -1336,10 +1349,10 @@ static void gl_fill(TrVert **pts, long n, const uchar *tex)
             struct Edge *e = &edges[ne++];
             e->first = ya < yb ? ya : yb;
             e->end = ya > yb ? ya : yb;
-            e->ax = ax;
-            e->ay = ay;
-            e->bx = bx;
-            e->by = by;
+            e->ax = ya < yb ? ax : bx;
+            e->ay = ya < yb ? ay : by;
+            e->bx = ya < yb ? bx : ax;
+            e->by = ya < yb ? by : ay;
             if (e->first < y0) y0 = e->first;
             if (e->end > y1) y1 = e->end;
         }
@@ -1354,14 +1367,26 @@ static void gl_fill(TrVert **pts, long n, const uchar *tex)
     y1 = y1 > h ? h : y1;
     port_gl_shadow(1);
     for (y = y0; y < y1; y++) {
-        float yc = y + 0.5f, xl = 1e9f, xr = -1e9f;
+        float yc = y, xl = 1e9f, xr = -1e9f;
         long xa, xb;
         uchar *p;
-        for (i = 0; i < ne; i++) {
-            const struct Edge *e = &edges[i];
+        /* The same edges cross every row up to the next vertex. */
+        if (y >= end) {
+            count = 0;
+            end = y1;
+            for (i = 0; i < ne; i++) {
+                const struct Edge *e = &edges[i];
+                if (y < e->first) {
+                    if (e->first < end) end = e->first;
+                } else if (y < e->end) {
+                    active[count++] = e;
+                    if (e->end < end) end = e->end;
+                }
+            }
+        }
+        for (i = 0; i < count; i++) {
+            const struct Edge *e = active[i];
             float x;
-            if (y < e->first || y >= e->end)
-                continue;
             x = e->ax + (yc - e->ay) * (e->bx - e->ax) / (e->by - e->ay);
             xl = x < xl ? x : xl;
             xr = x > xr ? x : xr;
@@ -1382,11 +1407,30 @@ static void gl_fill(TrVert **pts, long n, const uchar *tex)
     }
     port_gl_shadow(0);
 }
-#define GL_CATCH(pts, n, tex, colour, lt) gl_catch(pts, n, tex, colour, lt)
-#define GL_SHADOW(on) (port_gl_capturing ? port_gl_shadow(on) : (void)0)
-#else
-#define GL_CATCH(pts, n, tex, colour, lt) ((void)0)
-#define GL_SHADOW(on) ((void)0)
+/* Keep the mapped fallback if a polygon cannot be captured. In particular
+ * never tag it as GPU ground over a previously captured, more distant tile. */
+static int gl_ground(TrVert **pts, long n, long x, long y)
+{
+    if (!port_gl_capturing || !port_gl_obj_canvas(grd_canvas->bm.bits))
+        return 0;
+    int tile = *CELL(x, y) & 0x7F;
+    int caught = gl_catch(pts, n, terr_tex_bm.bits, tile, grd_screen->ltab);
+    if (caught && port_gl_ok && port_water_full != 2) {
+        gl_fill(pts, n, terr_tex_bm.bits);
+        return 1;
+    }
+    port_gl_sh_val = caught ? 0x100 : 0;
+    port_gl_shadow(1);
+    return 0;
+}
+
+static void gl_ground_end(void)
+{
+    if (port_gl_capturing) {
+        port_gl_shadow(0);
+        port_gl_sh_val = 0x100;
+    }
+}
 #endif
 
 static uchar sky_first(TrVert **pts, long n, long x, long y)
@@ -1401,25 +1445,16 @@ uchar weather_2B2340(TrVert **pts, long n, long x, long y)
     if (sky_first(pts, n, x, y))
         return 1;
     terr_tex_bm.bits = cell_tex(x, y);
-#ifndef TN_WATCOM_ABI
-    if (gl_plain(n)) {                   /* GPU rendering draws it (gl_fill) */
-        GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
-        gl_fill(pts, n, terr_tex_bm.bits);
-        return 1;
-    }
-#endif
     for (i = 0; i < n; i++)
         pts[i]->b = fix_div(0x10000, pts[i]->z);
 #ifndef TN_WATCOM_ABI
-    if (pack_mark(pts, n, x, y, 0x68)) {
-        GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
+    if (pack_mark(pts, n, x, y, 0x68) || gl_ground(pts, n, x, y))
         return 1;
-    }
 #endif
-    GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
-    GL_SHADOW(1);
     WATCOM_CALL(grd_canvas_table[0x68 + terr_tex_bm.type * 2], (long)&terr_tex_bm, n, (long)pts);
-    GL_SHADOW(0);
+#ifndef TN_WATCOM_ABI
+    gl_ground_end();
+#endif
     return 1;
 }
 
@@ -1429,27 +1464,22 @@ uchar weather_2B2418(TrVert **pts, long n, long x, long y)
         return 1;
     terr_tex_bm.bits = cell_tex(x, y);
 #ifndef TN_WATCOM_ABI
-    if (gl_plain(n)) {                   /* GPU rendering draws it (gl_fill) */
-        GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
-        gl_fill(pts, n, terr_tex_bm.bits);
+    if (pack_mark(pts, n, x, y, 0x42) || gl_ground(pts, n, x, y))
         return 1;
-    }
-    if (pack_mark(pts, n, x, y, 0x42)) {
-        GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
-        return 1;
-    }
 #endif
-    GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
-    GL_SHADOW(1);
     WATCOM_CALL(grd_canvas_table[0x42 + terr_tex_bm.type * 2], (long)&terr_tex_bm, n, (long)pts);
-    GL_SHADOW(0);
+#ifndef TN_WATCOM_ABI
+    gl_ground_end();
+#endif
     return 1;
 }
 
 uchar weather_2B24C0(TrVert **pts, long n, long x, long y)
 {
     uchar c = planet_res2c[*(ushort *)CELL(x, y) & 0x3FF];
-    GL_CATCH(pts, n, NULL, c, NULL);
+#ifndef TN_WATCOM_ABI
+    gl_catch(pts, n, NULL, c, NULL);
+#endif
     WATCOM_CALL(grd_canvas_table[25], c, n, (long)pts);
     return 1;
 }

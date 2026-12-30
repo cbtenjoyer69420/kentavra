@@ -235,6 +235,7 @@ int main(void)
      * a preview. Exercise both sides of keyframe and audio boundaries. */
     static uint8_t events[DEMO_HEADER+80*14] = {0xf8,4,0xf9};
     static DemoTick steps[80];
+    unsigned drive_inputs[80];
     demo_record.events = events;
     demo_record.ticks = steps;
     demo_record.info.mission = game_359708;
@@ -254,6 +255,12 @@ int main(void)
         steps[i].turn = -i;
         steps[i].look_mode = i%3;
         steps[i].settings = DEMO_ADVANCED | ((i&2) ? DEMO_RUN : 0);
+        steps[i].head=i&1;
+        steps[i].mount=0x12345603;
+        drive_inputs[i]=(i&63)|DEMO_RAM|DEMO_DRIVE_V2|((i%4)*DEMO_AIM_OFF)|((i&1) ? DEMO_BOOST : 0)|
+                         ((i&2) ? DEMO_FIRE : 0)|((i&4) ? DEMO_TREES : 0)|
+                         ((i&8) ? DEMO_LOCK : 0)|((i&16) ? DEMO_REMOVE : 0);
+        demo_store_drive(&steps[i],drive_inputs[i]);
         CHECK(demo_valid_tick(&demo_record,i));
         demo_record.info.steps++;
         if (i<20) continue;
@@ -299,6 +306,10 @@ int main(void)
         int i = (j*37)%60;
         CHECK(replay_seek(&r,i) && r.step==i+21);
         CHECK(r.tape.ticks[r.step-1].turn==-i-20 && r.frame.eye.x==i+20);
+        const DemoTick *t=&r.tape.ticks[r.step-1];
+        CHECK((t->head&1)==(i&1) && (t->mount&0xffffff03)==0x12345603);
+        CHECK((t->look_mode&3)==(i+20)%3);
+        CHECK(demo_load_drive(t)==drive_inputs[i+20]);
         CHECK(r.frame.effects.time==(i+20)*40 && r.frame.units[0].x==(i+20)*7);
         CHECK(r.frame.pic.count==2+(i&1));
         CHECK(r.frame.units[1+(i&1)].id==299 && r.frame.units[1+(i&1)].z==99999);
@@ -435,6 +446,63 @@ int main(void)
         CHECK(SDL_WriteU8(f,'X') && SDL_CloseIO(f) && !replay_load(&r,path));
         CHECK(SDL_RemovePath(path));
     }
+    /* One mission, two ticks and a drive spanning multiple keyframes.
+     * The paused world must survive seeking into and out of the drive. */
+    DriveSample drive[60]={0};
+    game_in_mission=1;
+    replay_arm(1);
+    demo_record.info.steps=79;
+    demo_record.info.bytes=steps[78].end;
+    game_time=3120;
+    game_entities[1].x=1234;
+    replay_capture_eye((ReplayEye){.x=10});
+    replay_capture_world();
+    replay_capture_frame();
+    CHECK(replay_status()==RP_RECORDING);
+    for (int i=0;i<60;i++) {
+        drive[i].time=(i%32)/30.f;
+        drive[i].front[0]=drive[i].right[1]=drive[i].up[2]=1;
+        drive[i].position[0]=40+i;
+        drive[i].spin[2]=i*.04f;
+        drive[i].travel[3]=.1f;
+        drive[i].floor[3][5]=i/60.f;
+        drive[i].braking=i>50;
+        replay_capture_drive(drive+i,33);
+    }
+    demo_record.info.steps++;
+    demo_record.info.bytes=steps[79].end;
+    game_time+=40;
+    game_entities[1].x=5678;
+    replay_capture_eye((ReplayEye){.x=11});
+    replay_capture_world();
+    replay_capture_frame();
+    replay_capture_finish();
+    CHECK(replay_status()==RP_SAVED);
+    files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
+    CHECK(files && n==1);
+    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
+    SDL_free(files);
+    CHECK(replay_load(&r,path) && !strcmp(r.head.magic,"TNFRPLB") && !r.driving);
+    CHECK(r.head.frames==62 && r.head.duration==60*33+40 && r.tape.info.steps==80);
+    CHECK(!memcmp(r.tape.packs,demo_record.packs,sizeof demo_record.packs));
+    CHECK(replay_seek(&r,61) && !r.driving && r.step==80 && r.frame.units[0].x==5678);
+    do ready=replay_preload(&r); while (ready>=0 && ready<100);
+    CHECK(ready==100);
+    for (int j=0;j<60;j++) {
+        int i=(j*37)%60;
+        CHECK(replay_seek(&r,i+1) && r.driving && r.step==79);
+        CHECK(!memcmp(&r.drive,drive+i,sizeof *drive) && r.index[i+1].ms==(i+1)*33);
+        CHECK(r.frame.eye.x==10 && r.frame.units[0].x==1234 && r.frame.effects.time==3120);
+    }
+    CHECK(replay_seek(&r,0) && !r.driving && r.step==79);
+    CHECK(replay_seek(&r,60) && r.driving && replay_seek(&r,61) && !r.driving);
+    packet=r.index[22].offset;
+    replay_close(&r);
+    f=SDL_IOFromFile(path,"r+b");
+    CHECK(f && SDL_SeekIO(f,packet,SDL_IO_SEEK_SET)==packet && SDL_WriteU8(f,0xff) && SDL_CloseIO(f));
+    CHECK(replay_load(&r,path) && !replay_seek(&r,22));
+    replay_close(&r);
+    CHECK(SDL_RemovePath(path));
     CHECK(SDL_RemovePath(folder) && SDL_RemovePath(port_user_dir));
     return 0;
 }

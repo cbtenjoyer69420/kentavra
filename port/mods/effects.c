@@ -402,6 +402,7 @@ static void draw_alpha(const FxPic *p, long x0, long y0, long w, long h, const u
     static long sx[4096];
     grs_canvas *cv = grd_canvas;
     long xa, xb, ya, yb, x, y, row = cv->bm.row;
+    int captured = port_gl_shc && cv->bm.bits == port_gl_sh_base;
     xa = x0 > cv->gc.clip.i.left ? x0 : cv->gc.clip.i.left;
     xb = x0 + w < cv->gc.clip.i.right ? x0 + w : cv->gc.clip.i.right;
     ya = y0 > cv->gc.clip.i.top ? y0 : cv->gc.clip.i.top;
@@ -409,7 +410,7 @@ static void draw_alpha(const FxPic *p, long x0, long y0, long w, long h, const u
     if (xa >= xb || ya >= yb || xb - xa > 4096 || op <= 0)
         return;
     mix_ready();
-    if (port_gl_capturing && port_s3d_on && p->rgba && !cv->gc.fill_type && port_gl_obj_canvas(cv->bm.bits) &&
+    if (captured && port_s3d_on && p->rgba && !cv->gc.fill_type &&
         gl_draw(p, x0, y0, w, h, clut, op, mirror, xa, xb, ya, yb))
         return;                         /* GPU rendering draws it, in its own colours (gpuland.c) */
     for (x = xa; x < xb; x++) {
@@ -435,6 +436,8 @@ static void draw_alpha(const FxPic *p, long x0, long y0, long w, long h, const u
             c = lc;
             if (a < 16)
                 continue;
+            if (captured)
+                port_gl_cover(d + x, 0);
             if (a >= 240)
                 d[x] = (uchar)c;
             else if (d[x] == lo)        /* the same screen colour under it: the same mix */

@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
+#include "drive.h"
 #include "keys.h"
 #include "port.h"
 #include "screen.h"
@@ -164,6 +165,8 @@ static void ini_write_dirs(const char *game, const char *cd)
     fprintf(f, "fullscreen=%s\n", port_fullscreen ? "on" : "off");
     fprintf(f, "smooth_fps=%s\n", port_game_fps>25 ? "true" : "false");
     fprintf(f, "game_fps=%d\n", port_game_fps);
+    fprintf(f, "diegocar=%s\n", drive_enabled() ? "on" : "off");
+    fprintf(f, "car_tree_collision=%s\n", drive_trees() ? "on" : "off");
     fprintf(f, "auto_target_camera=%s\n", port_auto_targcam ? "on" : "off");
     fprintf(f, "target_label=%s\n", port_target_label ? "box" : "original");
     fprintf(f, "map_view_cone=%s\n", port_map_cone ? "on" : "off");
@@ -464,6 +467,12 @@ int main(int argc, char **argv)
         v[0] = 0;
         ini_read("mouse_invert", v, sizeof v);
         port_mouselook_invert = !strcmp(v, "on");
+        v[0] = 0;
+        ini_read("diegocar", v, sizeof v);
+        drive_set_enabled(strcmp(v, "off") != 0);
+        v[0] = 0;
+        ini_read("car_tree_collision", v, sizeof v);
+        drive_set_trees(!strcmp(v, "on"));
         v[0] = 0;
         ini_read("auto_target_camera", v, sizeof v);
         port_auto_targcam = !strcmp(v, "on");

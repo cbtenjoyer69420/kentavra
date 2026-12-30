@@ -196,6 +196,8 @@ The run factor, direct steering and pitch limits follow skw-1337's Terra Nova Pl
 
 ## Replays and filming
 
+Press **O** during a mission to find **Photo Mode**, **Live Freecam** and **Replays** across the top of the settings screen. These buttons also work while driving. Press **Esc** to leave the camera or library.
+
 Missions record automatically and save to the **Replays** library when they end. Press **R** in the main menu's replay library to switch automatic recording off or on for this session. During a mission, **Alt+R** opens the library and pauses the action. Press **R** there to stop and save early or start recording from that point. Select a recording and press **Enter** to watch.
 
 Press **F2** in the library, replay or photo mode to open **Key bindings**. Stop video capture first. You can also use **O → Key bindings → Replay / Photo** in a mission. **Tab** switches between gameplay and camera controls. Click a slot or select it with the arrows and press **Enter**, then press a key or mouse button 3, 4 or 5. **Esc** cancels and **Backspace** clears the slot. Assigning a key already in use swaps the two bindings. Changes save immediately. **Default keys** resets just the selected tab and control style.
@@ -203,6 +205,34 @@ Press **F2** in the library, replay or photo mode to open **Key bindings**. Stop
 During a mission, **Alt+F** opens live freecam. The battle continues and your pilot can still take damage. **Alt+P** freezes the action for photo mode. Switch between these modes with the same shortcuts, or press **Esc** to return to the controls.
 
 By default, move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a camera move.
+
+### DiegoCar
+
+**O → Gameplay → DiegoCar** controls whether you can spawn a car. It starts on. Switching it off hides the spawn button, lets everyone out and removes the car when play resumes. **Car tree collision** starts off and affects only the car. Both settings are saved.
+
+During a mission press **O** and choose **Spawn DiegoCar** at the lower left. On foot the car appears nine metres ahead. Walk up and press **F** to enter. In midair you start in the driver’s seat with your current velocity. Press **F** to get out beside the car. On the ground, everyone steps clear without inheriting the car’s speed. In flight, everyone keeps the car’s momentum. The empty car keeps moving and brakes as it lands.
+
+While driving, open the squad menu with **F4** for everyone or **F1–F3** for one squadmate. Choose **F6 Board car**. Up to three squadmates can board within 20 metres. The readout shows how many have boarded out of those ordered in. Use **F6 Disembark** in the same menu to let them out, or leave with **F** and all passengers follow.
+
+| Driving key | Action |
+| --- | --- |
+| W / S | Accelerate / brake, then reverse |
+| A / D | Steer |
+| Left Shift | Hold for up to two seconds of rocket boost. Release to recharge in six seconds |
+| Mouse | Aim independently of the car, including out the side windows |
+| Right click | Lock the target near the sight or release the lock. The helmet’s target label shows the name, range and lock status |
+| Left click | Fire the selected suit weapon. Hold to keep firing as it becomes ready |
+| Space | Lock the rear wheels |
+| G | Switch between chase and driver views |
+| F | Get out with your passengers |
+
+Ramming a PBA knocks it back and takes off HP based on closing speed. The readout shows how much HP the last hit took. Friendly units can take damage too. Boost works in midair and cuts out while braking or reversing. Drive-by shots use your suit's ammo, energy and cooldowns. The reticle stays centered in both views. The driver view looks along the firing line. The chase camera lines up with it at 40 metres, so use the driver view for close shots. Locking a target alone won’t steer shots. The normal **Auto-aim** setting controls aim assistance. Choose **Off** for manual aim.
+
+The live map appears on the dashboard in driver view and at the bottom right in chase view. The upper display shows suit health, power, heading and the selected weapon.
+
+The car has four independent spring dampers and eight-sided wheels with smooth tire contacts. The animated wrap uses the four frames in `port/res/diegocar`. Buildings block the car even with tree collision off. Hit a wall head-on at more than 29 km/h to damage a destructible building. Only the speed into the wall counts. A direct boost hit can blow it up and clear a path. Sloped roofs and domes use a flat collision surface at their highest point. Some decorative scenery still has no collision.
+
+With mission recording on, driving controls are part of the same `.tnr` as the battle. Press **Alt+R** then **R** to stop and save early. Select the recording in **Alt+R** and press **Enter** to play it. During a drive, **1** puts you in the driver’s seat with the recorded aim and dashboard map. **2** looks forward over the hood and **3** follows the car from behind. **4** orbits and **5** flies freely. The cameras return to suit views on exit. Earlier version B replays with separate driving sections still support the recorded, chase, orbit and free cameras.
 
 Replays start with a clean widescreen view. **H** shows the timeline, pointer and controls. Drag the timeline to scrub. All replay cameras work during playback and while paused.
 

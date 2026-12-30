@@ -44,6 +44,7 @@ static inline fix fmul(fix a, fix b)
  * main view (M puts the 3D view, mode 8, in a side view), mouselook waits */
 int port_mouselook_take(int *turn, int *look, int cx, int cy, int map);
 #include "player_controls.h"
+#include "drive.h"
 
 /* Advanced controls: F turns the player toward the view while the head turns back the same
  * amount, so the view stays put (like torso alignment in MechWarrior); 0x20 angle units a tick,
@@ -196,6 +197,13 @@ void CtrlApplySlots(void)
     game_ctl_sum.flags |= game_ctl_slots[1].flags;
     game_ctl_sum.flags |= game_ctl_slots[2].flags;
 #ifndef TN_WATCOM_ABI
+    if (replay_live()) {
+        memset(&game_ctl_sum,0,sizeof game_ctl_sum);
+        ml_align=0;
+    } else if (drive_seated()) {
+        game_ctl_sum.v[0]=game_ctl_sum.v[1]=game_ctl_sum.v[2]=0;
+        game_ctl_sum.flags&=~0xe0;
+    }
     if (port_run_held)
         speed = plus_run_speed(speed);
     if (direct) {

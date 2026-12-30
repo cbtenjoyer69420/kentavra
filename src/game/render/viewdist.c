@@ -61,7 +61,22 @@
 /* the sharp 3D view's farther terrain ("Terrain distance", port/video/sharp3d.c) meets more objects than
  * the game's 0x190 nodes: the far objects (haze.c, viewdist_2A1160) took nodes past the pool's
  * end and broke the lists (P35).  A bigger pool there (its scratch memory, enter_scratch). */
-#define VD_NODES    (port_s3d_on ? 0x1000 : 0x190)
+#define VD_NODES    (port_s3d_on ? PORT_VD_NODES : 0x190)
+
+/* A far scenery node is collected and drawn in the same view. Keep its
+ * terrain height and clipped projection alongside the node for that draw. */
+typedef struct {
+    fix z;
+    short rect[4];
+    int visible;
+} TileProjection;
+static TileProjection tile_projection[PORT_VD_NODES];
+
+static int static_tile(const TileTmpl *t)
+{
+    /* The span pass constructs the entity with f21 and body both zero. */
+    return port_s3d_on && t->cls == 0 && !(t->f21 & 0xffff);
+}
 #endif
 
 static short vd_grid_find(GridXY key)
@@ -177,14 +192,29 @@ void viewdist_2A0F48(void)
     ffmem_2C4FE4(vd_ent_info);
 }
 
+#ifndef TN_WATCOM_ABI
+static long vd_span(long a, GameEntity *e, TileProjection *tile)
+#else
 long viewdist_2A0F68(long a, GameEntity *e)
+#endif
 {
     long *tab = hview_cols;
     long lo, hi, n, res = a, k;
     short r[4];
     ushort *p;
 
+#ifndef TN_WATCOM_ABI
+    int visible = e && drawobj_29CCE0(e, r);
+    if (tile) {
+        tile->z = e->z;
+        tile->visible = visible;
+        if (visible)
+            memcpy(tile->rect, r, sizeof r);
+    }
+    if (visible) {
+#else
     if (e && drawobj_29CCE0(e, r)) {
+#endif
         long j;
         lo = r[0];
         hi = r[2];
@@ -229,6 +259,13 @@ long viewdist_2A0F68(long a, GameEntity *e)
         p[2 + k] = (ushort)tab[lo + k];
     return res;
 }
+
+#ifndef TN_WATCOM_ABI
+long viewdist_2A0F68(long a, GameEntity *e)
+{
+    return vd_span(a, e, NULL);
+}
+#endif
 
 void viewdist_2A10E8(TerrBin *b, short ent)
 {
@@ -419,7 +456,11 @@ void viewdist_2A13B8(TerrBin *b, uchar flag)
                 fe.body = 0;
                 fe.f21 = 0;
                 fe.z += map_2949C4(fe.x, fe.y);
+#ifndef TN_WATCOM_ABI
+                vd_tile_info[id].a = vd_span(b->col, &fe, static_tile(t) ? &tile_projection[vd_node_count] : NULL);
+#else
                 vd_tile_info[id].a = viewdist_2A0F68(b->col, &fe);
+#endif
                 vd_tile_info[id].b = (short)hz_level;
             } else {
                 vd_tile_info[id].b = 9999;
@@ -703,7 +744,11 @@ static void obj_fog(const GameEntity *e, long lvl)
 }
 #endif
 
+#ifndef TN_WATCOM_ABI
+static uchar vd_draw(GameEntity *e, uchar fl, long span, long lvl, short arg, const TileProjection *tile)
+#else
 uchar viewdist_2A2284(GameEntity *e, uchar fl, long span, long lvl, short arg)
+#endif
 {
     uchar buf[12];
     short rect[4];
@@ -731,7 +776,14 @@ uchar viewdist_2A2284(GameEntity *e, uchar fl, long span, long lvl, short arg)
         }
     }
     vd_draw_arg = arg;
-    r = drawobj_29CCE0(e, rect);
+#ifndef TN_WATCOM_ABI
+    if (tile) {
+        r = tile->visible;
+        if (r)
+            memcpy(rect, tile->rect, sizeof rect);
+    } else
+#endif
+        r = drawobj_29CCE0(e, rect);
     if (fl && r) {
         saved = 1;
         if (span < 0) {
@@ -801,6 +853,13 @@ uchar viewdist_2A2284(GameEntity *e, uchar fl, long span, long lvl, short arg)
     }
     return 1;
 }
+
+#ifndef TN_WATCOM_ABI
+uchar viewdist_2A2284(GameEntity *e, uchar fl, long span, long lvl, short arg)
+{
+    return vd_draw(e, fl, span, lvl, arg, NULL);
+}
+#endif
 
 /* the half-plane test of viewdist_2A250C: is (x, y) on the drawing side of the strip */
 static long side_ok(TerrBin *b, fix x, fix y, uchar mode)
@@ -877,13 +936,23 @@ void viewdist_2A250C(void *p, long n)
             fe.slot = t->slot;
             fe.x = X;
             fe.y = Y;
-            fe.z = *(fix *)(t->pos + 8) + map_2949C4(X, Y);
+#ifndef TN_WATCOM_ABI
+            const TileProjection *tile = b == BIN_LAST && static_tile(t) ? &tile_projection[nd - vd_nodes] : NULL;
+            if (tile)
+                fe.z = tile->z;
+            else
+#endif
+                fe.z = *(fix *)(t->pos + 8) + map_2949C4(X, Y);
             fe.heading = *(ushort *)(t->pos + 0xC);
             fe.f1d = *(ushort *)(t->pos + 0xE);
             fe.f1f = *(ushort *)(t->pos + 0x10);
             *(ulong *)&fe.f21 = t->f21;
             if (b == BIN_LAST)
+#ifndef TN_WATCOM_ABI
+                r = vd_draw(&fe, 1, vd_tile_info[nd->id].a, vd_tile_info[nd->id].b, 0, tile);
+#else
                 r = viewdist_2A2284(&fe, 1, vd_tile_info[nd->id].a, vd_tile_info[nd->id].b, 0);
+#endif
             else
                 r = viewdist_2A2284(&fe, 0, 0, 0, 0);
             if (r && ff_cam.probe && *ff_cam.probe_ptr != 0xFF) {

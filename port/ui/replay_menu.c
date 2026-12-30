@@ -12,6 +12,7 @@
 #include "keys.h"
 #include "port.h"
 #include "replays.h"
+#include "drive.h"
 #include "avi.h"
 #include "replay_encoder.h"
 #include "gpuland.h"
@@ -56,6 +57,8 @@ static float pending_dx, pending_dy, pending_wheel;
 static const float rates[] = { .25f, .5f, 1, 2, 4 };
 static const char *cameras[] = {"Cockpit", "Clean HD", "Chase HD", "Orbit HD", "Free cam HD"};
 static int playing, paused, speed, hidden, drag, loop, old_mute, last_status;
+static ReplayCamera mission_camera;
+static int driving_replay(void) { return playing && movie.driving; }
 static int dirty, selected, count, bad, marker_in, marker_out;
 static double position;
 static SDL_AudioStream *sound;
@@ -473,6 +476,7 @@ int replay_look(void) { return !port_options_open && (photo || (playing && camer
 
 void replay_renderer_gone(void)
 {
+    drive_release();
     stop_video(1);
     close_probe();
     probe_fps=0;
@@ -487,6 +491,7 @@ void replay_renderer_gone(void)
 
 void replay_shutdown(void)
 {
+    drive_release();
     close_probe();
     stop_video(1);
     replay_viewer_end();
@@ -626,6 +631,7 @@ static void show_library(void)
 
 static void back(void)
 {
+    drive_release();
     browsing_mods = warning = 0;
     SDL_SetAtomicInt(&live,0);
     stop_video(1);
@@ -760,8 +766,18 @@ static void scrub(void)
     jump(frame_at(SDL_clamp((mx-44)/872,0.f,1.f)*movie.head.duration));
 }
 
+static int replay_in_car(void)
+{
+    return movie.tape.ticks && movie.step && movie.step<=movie.tape.info.steps &&
+           (demo_load_drive(&movie.tape.ticks[movie.step-1])&DEMO_RAM);
+}
+
 static void choose_camera(int mode)
 {
+    if (driving_replay()) {
+        drive_camera_mode(&camera,mode);
+        return;
+    }
     pending_dx = pending_dy = pending_wheel = 0;
     use_saved = movie.head.magic[6]<'4';
     native = NULL;
@@ -775,6 +791,11 @@ static void choose_camera(int mode)
         camera.mode = RP_FLY;
     else
         replay_camera_reset(&camera,&movie,mode);
+    if (mode==RP_ORBIT && replay_in_car()) {
+        camera.distance=2.55f;
+        camera.pitch=.28f;
+        replay_camera_move(&camera,&movie,0,0,0,0);
+    }
     uploaded = -1;
 }
 
@@ -815,6 +836,22 @@ static void enter_photo(int moving)
     last_us = port_now_us();
 }
 
+int replay_mission_available(void)
+{
+    return game_in_mission && !replay_menu_open() && !port_game_options_up &&
+           !port_game_typing && !port_game_dialog_up && !port_missions_open &&
+           !port_ms_fading && !port_movies_open && renderer;
+}
+
+void replay_mission_action(enum ReplayAction mode)
+{
+    if (!replay_mission_available()) return;
+    if (mode==RP_LIBRARY) show_library();
+    else enter_photo(mode==RP_LIVE_CAM);
+    /* Keep the mission held until the destination owns the screen. */
+    if (replay_menu_open()) port_options_open=0;
+}
+
 static void action(SDL_Scancode sc)
 {
     if (sc == SDL_SCANCODE_ESCAPE) { back(); return; }
@@ -843,6 +880,17 @@ static void action(SDL_Scancode sc)
         return;
     }
     int frame = frame_at(position);
+    if (driving_replay()) {
+        if (sc==SDL_SCANCODE_F || sc==SDL_SCANCODE_TAB) {
+            choose_camera(camera.mode==RP_FLY ? RP_PILOT : !camera.target ? RP_CHASE :
+                          camera.target==1 ? RP_ORBIT : RP_FLY);
+            return;
+        }
+        if (sc==SDL_SCANCODE_R || sc==SDL_SCANCODE_6 || sc==SDL_SCANCODE_7) {
+            choose_camera(RP_PILOT);
+            return;
+        }
+    }
     switch (sc) {
     case SDL_SCANCODE_SPACE: case SDL_SCANCODE_P: case SDL_SCANCODE_PAUSE:
         if (paused && frame == (int)movie.head.frames-1) jump(loop ? marker_in : 0);
@@ -947,11 +995,12 @@ static void mouse_at(float x, float y)
  * the pending camera on every mouse event would cancel an entire render. */
 static void camera_input(float dx, float dy, float wheel)
 {
-    if (recording() && !photo && movie.tape.info.steps) {
+    if (recording() && !photo && !driving_replay() && movie.tape.info.steps) {
         pending_dx += dx;
         pending_dy += dy;
         pending_wheel += wheel;
-    } else replay_camera_move(&camera,photo ? NULL : &movie,0,dx,dy,wheel);
+    } else if (driving_replay() && camera.mode!=RP_FLY) drive_play_orbit(&camera,dx,dy,wheel);
+    else replay_camera_move(&camera,photo ? NULL : &movie,0,dx,dy,wheel);
 }
 
 #include "mod_browser.inc"
@@ -966,8 +1015,9 @@ int replay_event(const SDL_Event *e)
     if (!replay_menu_open()) {
         if (port_options_open || port_game_options_up || port_game_typing || port_game_dialog_up ||
             port_missions_open || port_ms_fading || port_movies_open || !renderer) return 0;
-        if (game_in_mission && (alt_p || alt_f)) {
-            if (!e->key.repeat) enter_photo(alt_f);
+        if (game_in_mission && (alt_p || alt_f || hotkey)) {
+            if (!e->key.repeat)
+                replay_mission_action(hotkey ? RP_LIBRARY : alt_f ? RP_LIVE_CAM : RP_PHOTO_MODE);
             return 1;
         }
         int debrief = !game_in_mission && port_video.w==640 && port_video.h==480 &&
@@ -977,7 +1027,7 @@ int replay_event(const SDL_Event *e)
             if (!e->key.repeat) open_mods();
             return 1;
         }
-        if (hotkey && (game_in_mission || port_menu_replays || debrief)) {
+        if (hotkey && (port_menu_replays || debrief)) {
             if (!e->key.repeat) show_library();
             return 1;
         }
@@ -1167,6 +1217,7 @@ static void feed(SDL_FRect area, int clean, int preview)
         SDL_RenderTextureRotated(renderer,picture,NULL,&dst,camera.roll*57.29578,NULL,SDL_FLIP_NONE);
         SDL_SetRenderClipRect(renderer,NULL);
         if (mix) SDL_SetGPURenderState(renderer,NULL);
+        if (driving_replay()) drive_draw(renderer,&dst,native);
         return;
     }
     float z = preview || camera.mode >= RP_ORBIT ? 1 : camera.zoom;
@@ -1224,7 +1275,7 @@ static void library(void)
         button(654,58,262,replay_auto() ? "R    Auto-save on" : "R    Auto-save off",replay_auto());
     else button(654,58,262,replay_wanted() ? (replay_status() == RP_RECORDING ? "R    Stop and save" : "R    Cancel recording") :
            "R    Record from here",!replay_wanted());
-    label(654,118,17,MUTED,"Alt + R    Open in a mission");
+    if (!game_in_mission) label(654,118,17,MUTED,"Alt + R    Open in a mission");
     box(44,135,872,1,0x474737);
     label(60,161,16,MUTED,"RECORDED");
     label(300,161,16,MUTED,"MISSION");
@@ -1262,7 +1313,7 @@ static void library(void)
             feed((SDL_FRect){left+550*k,top+172*k,366*k,268*k},RP_CLEAN,1);
             button(550,454,366,missing_count ? "Enter    Review missing mods" : "Enter    Play replay",1);
             char version=movie.head.magic[6];
-            const char *kind=version=='A' ? "Modded" : version>='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
+            const char *kind=version=='B' ? "Mission + car" : version=='A' ? "Modded" : version>='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
                              version=='4' ? "HD + FX" : version=='3' ? "Legacy / stereo" : "Legacy / silent";
             size_t bytes=movie.head.index+movie.head.frames*sizeof(ReplayIndex);
             snprintf(text,sizeof text,"%u frames    %.1f MB    %s",movie.head.frames,bytes/1e6,kind);
@@ -1289,7 +1340,11 @@ static void transport(void)
     box(28,448,904,181,BASE);
     box(28,448,904,2,ACCENT);
     const char *name = cameras[camera.mode];
+    if (driving_replay() && camera.mode!=RP_FLY)
+        name=!camera.target ? "Recorded" : camera.target==1 ? "Chase" : "Orbit";
     if (native && camera.mode==RP_PILOT) name="Cockpit HD";
+    if (native && !driving_replay() && replay_in_car() && camera.mode<=RP_CHASE)
+        name=camera.mode==RP_PILOT ? "Driver" : camera.mode==RP_CLEAN ? "Hood" : "Car chase";
     if (!native && camera.mode==RP_CLEAN) name = "Saved clean";
     if (!native && camera.mode==RP_CHASE) name = "Saved chase";
     snprintf(text,sizeof text,"%s    /    %gx    /    %s",paused ? "PAUSED" : "PLAYING",rates[speed],name);
@@ -1326,6 +1381,7 @@ static void transport(void)
              camera.mode<RP_ORBIT ? "Pan" : camera.mode==RP_ORBIT ? "Orbit" : "Fly",
              camera.mode==RP_FLY ? KEY_NAME(X) : KEY_NAME(Q),camera.mode==RP_FLY ? KEY_NAME(LCTRL) : KEY_NAME(E),
              camera.mode<RP_ORBIT ? "Zoom" : camera.mode==RP_ORBIT ? "Roll" : "Height",KEY_NAME(F),KEY_NAME(R));
+    if (driving_replay()) snprintf(text,sizeof text,"1  Recorded    3  Chase    4  Orbit    5  Fly    R  Reset    Drag or WASD to move");
     label(44,616,16,MUTED,text);
 }
 
@@ -1374,7 +1430,7 @@ static void film(uint64_t us)
         return;
     }
     uint8_t *rgb = encoder.rgb[index];
-    if (native && camera.mode!=RP_PILOT && !native->gpu && native->width==CLIP_W && native->height==CLIP_H && camera.roll==0 && (camera.mode>=RP_ORBIT || camera.zoom==1)) {
+    if (!driving_replay() && native && camera.mode!=RP_PILOT && !native->gpu && native->width==CLIP_W && native->height==CLIP_H && camera.roll==0 && (camera.mode>=RP_ORBIT || camera.zoom==1)) {
         int swap=ffmpeg ? 2 : 0;
         for (int i=0; i<CLIP_W*CLIP_H; i++) {
             const uint8_t *color=native->palette+3*native->canvas[RP_MARGIN+i];
@@ -1432,18 +1488,34 @@ static void playback(void)
         position = advance(dt);
         if (position >= movie.head.duration) paused = 1;
     }
+    int was_driving=driving_replay();
     if (!photo && !replay_seek(&movie,frame_at(position))) {
         back();
         snprintf(message,sizeof message,"Playback stopped. A recorded frame is damaged.");
         return;
     }
-    replay_camera_move(&camera,photo ? NULL : &movie,SDL_min(dt,.1),0,0,0);
+    if (was_driving!=driving_replay()) {
+        native=NULL;
+        pending_dx=pending_dy=pending_wheel=0;
+        if (movie.driving) {
+            mission_camera=camera;
+            camera=(ReplayCamera){0};
+            drive_camera_mode(&camera,RP_PILOT);
+        } else camera=mission_camera;
+    }
+    if (driving_replay()) {
+        float step=SDL_min(dt,.1);
+        if (camera.mode==RP_FLY) replay_camera_move(&camera,&movie,step,0,0,0);
+        else drive_play_orbit(&camera,step*.4f*(replay_key_down(SDL_SCANCODE_D)-replay_key_down(SDL_SCANCODE_A)),
+                              0,step*6*(replay_key_down(SDL_SCANCODE_W)-replay_key_down(SDL_SCANCODE_S)));
+        drive_play(&movie.drive,&camera);
+    } else replay_camera_move(&camera,photo ? NULL : &movie,SDL_min(dt,.1),0,0,0);
     static int timing = -1;
     if (timing < 0) timing = SDL_getenv("FREEFALL_RP_TIME") != NULL;
     uint64_t tv=timing ? port_now_us() : 0;
     int hd = movie.tape.info.steps || camera.mode >= RP_ORBIT || (camera.mode != RP_PILOT && !use_saved && replay_viewer_available());
     if (hd && (!recording() || capture || snapshot))
-        native = replay_view(photo ? NULL : &movie,&camera,capture || snapshot || photo || !native);
+        native = replay_view(photo ? NULL : &movie,&camera,capture || snapshot || photo || driving_replay() || !native);
     else if (!hd) native = NULL;
     if (!photo && movie.tape.info.steps && !native) {
         silence();
@@ -1460,7 +1532,7 @@ static void playback(void)
     if (loading) last_us = port_now_us();
     loading = 0;
     ReplayCamera next_camera = camera;
-    if (capture && recording() && !photo && native && movie.tape.info.steps) {
+    if (capture && recording() && !photo && !driving_replay() && native && movie.tape.info.steps) {
         double step = 1./video.fps;
         replay_camera_move(&next_camera,&movie,0,pending_dx,pending_dy,pending_wheel);
         pending_dx = pending_dy = pending_wheel = 0;
@@ -1570,6 +1642,17 @@ void replay_render(SDL_Renderer *s, const SDL_FRect *view, int w, int h)
             refresh();
     }
     if (!replay_menu_open()) {
+        if (game_in_mission && !port_options_open && !port_game_options_up && !port_game_dialog_up) {
+            char hint[112];
+            if (!drive_seated() && drive_hint(hint,sizeof hint)) {
+                float x=355;
+                if (!atlas) make_font();
+                float width=24;
+                for (const char *p=hint;*p;p++) width+=glyph[*p-32].xadvance*(16.f/48);
+                box(x,594,width,32,BASE);
+                label(x+12,616,16,ACCENT,hint);
+            }
+        }
         if (state == RP_ERROR && message[0] && port_now_us() < notice_until) {
             box(16,16,620,36,BASE);
             label(31,40,19,GOLD,message);

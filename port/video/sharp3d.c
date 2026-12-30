@@ -16,8 +16,10 @@
  * mouse pointer drew over them (platform.c).
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "g7_a.h"
+#include <SDL3/SDL_stdinc.h>
 #include "g5_c.h"
 #include "sup_c.h"
 #include "g8_c.h"
@@ -26,6 +28,7 @@
 #include "sharp3d.h"
 #include "pba.h"
 #include "gpuland.h"
+#include "drive.h"
 #include "cockpitpack.h"
 #include "arms.h"
 #include "additions.h"
@@ -64,7 +67,7 @@ int port_s3d_wanted(void)
 {
     return port_sharp3d || port_widescreen || port_terrain || port_far_smooth || port_water_full || port_fog ||
            port_obj_dist || port_enemy_dist || port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || arsenal_has_poses() || port_tree_size || port_ir_style ||
-           port_tc_mode() || port_burn || port_arms_pack[0] || port_gl;
+           port_tc_mode() || port_burn || port_arms_pack[0] || port_gl || drive_seated();
 }
 
 /* the shell's back picture, which it draws and then copies to the screen (menuwide.c: the main
@@ -139,6 +142,12 @@ static void detail_camera(FfCamera *c)
 /* after FfCameraSetup scaled the bands by the zoom: the smooth ring within the patterns */
 static void detail_clamp(FfCamera *c)
 {
+    /* At diagonal headings a single strip covers just 45 degrees on
+     * one side. Split wider cabin and freecam views across sectors. */
+    if (c->fov_x > 0x2000) {
+        port_s3d_fov_x = c->fov_x;
+        c->fov_x = 0x2000;
+    }
     if (port_terrain && c->band[c->band0 - 1].b > SMOOTH_MAX) {
         c->band[c->band0 - 1].b = SMOOTH_MAX;
         c->band[c->band0].a = SMOOTH_MAX;
@@ -789,6 +798,7 @@ int port_arms_shot(long kind, fix *x, fix *y, fix *z)
 {
     fix px, py, pz, k;
     long sx, sy;
+    if (drive_muzzle(x,y,z)) return 1;
     if (demo_reading) return demo_weapon(0,kind,x,y,z);
     if (!shot_live(kind))
         return 0;
@@ -1307,7 +1317,19 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     /* Corrections can remap the player to another slot. Keep this identity
      * even when moving the camera far enough to show the player. */
     port_pba_replay_player = player;
-    if (shot->count && c->mode<=RP_CLEAN && player) {
+    const DrivePose *car=drive_pose();
+    int riding=shot->step && car && car->seated;
+    if (riding && c->mode<=RP_CHASE) {
+        int mode=c->mode==RP_PILOT ? DRIVE_CAB : c->mode==RP_CLEAN ? DRIVE_HOOD : DRIVE_TRACK;
+        ushort heading=shot->eye.yaw, tilt=shot->eye.pitch;
+        if (mode!=DRIVE_CAB) {
+            /* Follow the body even while the gunner looks sideways. */
+            CarVec front=car->car.front;
+            heading=(ushort)(int)(atan2f(front.y,front.x)*10430.378f);
+            tilt=(short)(int)((.035f-.8f*asinf(SDL_clamp(front.z,-.9f,.9f)))*10430.378f);
+        }
+        zoom=drive_set_view(&view,mode,heading,tilt);
+    } else if (shot->count && c->mode<=RP_CLEAN && player) {
         const ReplayEye *eye = &shot->eye;
         if ((ulong)eye->x<0x2000000 && (ulong)eye->y<0x2000000 && eye->z>=-0x800000 && eye->z<0x1000000) {
             view.x = eye->x;
@@ -1340,7 +1362,7 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     }
     view.bank = 0;
     image->eye = (ReplayEye){view.x,view.y,view.z,view.heading,view.pitch};
-    if (player && (labs(view.x-ENT(player)->x) > 0x3800 || labs(view.y-ENT(player)->y) > 0x3800 ||
+    if (player && !(car && car->seated) && (labs(view.x-ENT(player)->x) > 0x3800 || labs(view.y-ENT(player)->y) > 0x3800 ||
                    labs(view.z-ENT(player)->z) > 0x9000)) player = 0;
     memcpy(view.g_5a,&player,2);
     memset(game_438C20,0,sizeof(HviewList));
@@ -1384,6 +1406,9 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
         grd_bpal = frame_pal;
     }
     ffpipe_29EDB4(&view,&cam);
+    if (riding && c->mode==RP_PILOT) drive_dashboard(image->hud);
+    drive_world(&view,&cam,NULL,NULL);
+    if (riding && c->mode==RP_PILOT) drive_dashboard(NULL);
     grd_bpal = saved_pal;
     uint64_t tm=timing ? port_now_us() : 0;
     if (image->gpu) {
@@ -1414,6 +1439,211 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     return 1;
 }
 
+/* The car uses the same sensor map and markers as the goggles. Draw on
+ * whole map pixels, rate limited independently of the steering/camera.
+ * The radar renderer owns its scratch pass, so call before pass_begin. */
+static uchar car_map[DRIVE_MAP_W*DRIVE_MAP_H];
+const uint8_t *drive_map(void)
+{
+    static ulong last;
+    static long mission=-1;
+    if (mission==game_359708 && game_time-last<50) return car_map;
+    MapDisp m={0};
+    const uint8_t *land,*pic;
+    int w,h;
+    m.scale=m.inv=65536;
+    m.zoom=4;
+    m.flags=4|8;
+    m.bm.w=DRIVE_MAP_W/2;
+    m.bm.h=(DRIVE_MAP_H/2)<<hud_35A544;
+    GameEntity *player=&game_entities[game_player_entity];
+    m.x=(player->x-m.bm.w/2*m.scale);
+    m.y=(player->y-DRIVE_MAP_H/4*m.scale);
+    if (m.x<0) m.x=0;
+    if (m.y<0) m.y=0;
+    if (m.x>(512-DRIVE_MAP_W/2)*m.scale) m.x=(512-DRIVE_MAP_W/2)*m.scale;
+    if (m.y>(512-DRIVE_MAP_H/2)*m.scale) m.y=(512-DRIVE_MAP_H/2)*m.scale;
+    if (port_s3d_radar_map(&m,game_player_entity,2,2>>hud_35A544,&land,&pic,&w,&h) &&
+        w==DRIVE_MAP_W && h==DRIVE_MAP_H) {
+        memcpy(car_map,pic,sizeof car_map);
+        mission=game_359708;
+        last=game_time;
+    }
+    return car_map;
+}
+
+static void car_text(int x,int y,int ink,char *text)
+{
+    /* 0x2c is the near-black end of the grey ramp. Index 1 is pale blue. */
+    int dy=grd_canvas->bm.w==PORT_DRIVE_WIDTH && hud_35A544 ? 2 : 1;
+    if (dy==2) y&=~1;
+    grd_canvas->gc.fcolor=0x2c;
+    GfxDrawText(0x1F7,text,x-1,y);
+    GfxDrawText(0x1F7,text,x+1,y);
+    GfxDrawText(0x1F7,text,x,y-dy);
+    GfxDrawText(0x1F7,text,x,y+dy);
+    grd_canvas->gc.fcolor=ink;
+    GfxDrawText(0x1F7,text,x,y);
+}
+
+static void car_bar(int x,int y,int ink,int pct,char *name,int high)
+{
+    car_text(x,y,0x1d,name);
+    int height=high ? 10 : 6;
+    y+=high ? 1 : 0;
+    for (int j=0;j<height;j++) {
+        grd_canvas->gc.fcolor=0x2c;
+        gen_hline(x+19,y+j,x+76);
+        if (j==0 || j==height-1) continue;
+        grd_canvas->gc.fcolor=ink;
+        for (int i=0;i<14 && i*100<14*pct;i++)
+            gen_hline(x+20+i*4,y+j,x+22+i*4);
+    }
+}
+
+/* Keep the helmet's target graphics and the mission palette, but position
+ * them on the driving camera's own canvas, outside the helmet stencil. */
+static void car_instruments(port_s3d_frame *f,uchar *pixels,int kx,const FfView *v,const FfCamera *cam)
+{
+    const int high=hud_35A544!=0;
+    /* At 1x, give each glyph column a whole framebuffer pixel. */
+    const int w=kx==1 ? PORT_DRIVE_WIDTH : PORT_DRIVE_HUD_W;
+    const int h=kx==1 ? PORT_DRIVE_HEIGHT*(1+high) :
+                        (high ? PORT_DRIVE_HUD_HI : PORT_DRIVE_HUD_LO);
+    const int top=high ? 10 : 6, line=high ? 17 : 10;
+    _Static_assert(PORT_DRIVE_HUD_W*PORT_DRIVE_HUD_HI<=sizeof frame_hud[0],"car HUD capacity");
+    f->drive_hud_width=w;
+    f->drive_hud_height=h;
+    grs_canvas overlay;
+    f->drive_hud=pixels;
+    memset(pixels,0,w*h);
+    gr_init_canvas(&overlay,pixels,BMT_FLAT8,w,h);
+    gr_push_canvas(&overlay);
+
+    int tx=-1,ty=-1;
+    for (int i=0;i<wt_n;i++) {
+        port_wide_targ *t=&wt_list[wt_pub^1][i];
+        if (!t->ent || t->ent==game_player_entity || drive_passenger(t->ent)) continue;
+        short x=t->px*w/(kx*PORT_DRIVE_WIDTH),y=t->py*h/(kx*PORT_DRIVE_HEIGHT);
+        if (x<0 || x>=w || y<0 || y>=h) continue;
+        if (t->ent==targ_current) { tx=x; ty=y; }
+        else if (t->col) {
+            short rect[]={x,y,x,y};
+            hud_bracket(t->col,rect);
+        }
+    }
+    /* A distant target can still be in sensor range without a model. */
+    CarVec p;
+    if (tx<0 && drive_target(&p)) {
+        float yaw=v->heading*(6.28318530718f/65536),pitch=(short)v->pitch*(6.28318530718f/65536);
+        float dx=p.x-v->x*(6.f/65536),dy=p.y-v->y*(6.f/65536),dz=p.z-v->z*(6.f/65536);
+        float ahead=cosf(yaw)*dx+sinf(yaw)*dy,side=cosf(yaw)*dy-sinf(yaw)*dx;
+        float depth=cosf(pitch)*ahead-sinf(pitch)*dz;
+        if (depth>.2f) {
+            float up=sinf(pitch)*ahead+cosf(pitch)*dz;
+            tx=w/2+side*cam->zx*(1.1f/65536)*w/(depth*PORT_DRIVE_WIDTH*kx);
+            ty=h/2-up*cam->zy*(1.1f/65536)*h/(depth*PORT_DRIVE_HEIGHT*kx);
+        }
+    }
+    if (tx>=0 && tx<w && ty>=0 && ty<h && targ_current) {
+        if (kx==1 && high) ty|=1; /* label starts five rows above the marker */
+        LGRect point={{tx,ty},{tx,ty}};
+        hud_target_label(targ_current,point);
+    }
+
+    {
+        int cx=w/2,cy=h/2;
+        int assist=port_aim_sign && drive_assisted();
+        Ref ref=tnm_cursor_ref;
+        if (ref<0x1f90000 || ref>0x1f9000a) ref=0x1f90000;
+        grs_bitmap *bm=RefGet(ref);
+        if (bm && bm->type==BMT_FLAT8 && bm->w<=32 && bm->h<=32) {
+            LGPoint *hot=(LGPoint *)((uchar *)bm+0x10);
+            for (int j=0;j<bm->h;j++) for (int i=0;i<bm->w;i++) {
+                int x=cx+i-hot->x,y=cy+j-hot->y;
+                uchar c=((uchar *)bm+0x1c)[j*bm->row+i];
+                if (c && (unsigned)x<w && (unsigned)y<h)
+                    pixels[y*w+x]=assist && c==0x89 ? 0x44 : c;
+            }
+        }
+    }
+
+    uchar *suit=(uchar *)&game_pba[game_player_slot];
+    int capacity=*(long *)(suit+0x8a);
+    int energy=capacity>0 ? (int)(100LL*(*(long *)(suit+0x86))/capacity) : 0;
+    car_bar(7,top,0x44,damage_27DF14(game_player_entity,0),"PBA",high);
+    car_bar(7,top+line,0x84,energy,"PWR",high);
+
+    char text[112];
+    int idx=(schar)suit[0xce];
+    if ((unsigned)idx<4) {
+        uchar *ws=suit+0x45+idx*15;
+        int type=*ws;
+        if (type>0 && type<18) {
+            ExtraWeapon *extra=mod_player_weapon(ws);
+            SDL_snprintf(text,sizeof text,"%.20s",extra ? extra->name : mfd_38FD10[type]);
+            grs_font *font=ResGet(0x1f7);
+            car_text(w-8-gr_font_string_width(font,text),top,0x1d,text);
+            if (*(ushort *)(WT(type)+6)>1)
+                SDL_snprintf(text,sizeof text,"%u RDS",*(ushort *)(ws+4));
+            else {
+                int max=*(short *)(WT(type)+8);
+                SDL_snprintf(text,sizeof text,"%d%%",max>0 ? 100*(*(short *)(ws+2))/max : 0);
+            }
+            car_text(w-8-gr_font_string_width(font,text),top+line,0x1d,text);
+        }
+    }
+    /* Heading tape in the game's east-zero, positive-clockwise axes. */
+    static char *dirs[]={"E","SE","S","SW","W","NW","N","NE"};
+    grs_font *compass=ResGet(0x1f7);
+    for (int j=0;j<32;j++) {
+        int d=(short)(j*2048-v->heading);
+        int x=w/2+d/144;
+        if (abs(x-w/2)>64) continue;
+        grd_canvas->gc.fcolor=0x1d;
+        gen_vline(x,top,top+(j%4 ? line/4 : line/2));
+        if (!(j%4)) {
+            char *dir=dirs[j/4];
+            car_text(x-gr_font_string_width(compass,dir)/2,top+line/2+3,0x1d,dir);
+        }
+    }
+    grd_canvas->gc.fcolor=0x4e;
+    gen_vline(w/2,top/2,top+line/2);
+
+    if (f->drive_view==DRIVE_CHASE) {
+        /* The map already has square pixels. Preserve its aspect ratio. */
+        int mh=(DRIVE_MAP_H*h*PORT_DRIVE_WIDTH+w*PORT_DRIVE_HEIGHT/2)/(w*PORT_DRIVE_HEIGHT);
+        int x=w-DRIVE_MAP_W-7,y=h-mh-top;
+        for (int j=-2;j<mh+2;j++) {
+            uchar *row=pixels+(y+j)*w+x;
+            memset(row-2,0x2c,DRIVE_MAP_W+4);
+            if ((unsigned)j<mh)
+                for (int i=0;i<DRIVE_MAP_W;i++) {
+                    int index=car_map[(j*DRIVE_MAP_H/mh)*DRIVE_MAP_W+i];
+                    row[i]=index ? index : 0x2c;
+                }
+        }
+    }
+    if (drive_hint(text,sizeof text)) car_text(7,h-top-2*line,0x1d,text);
+    car_text(7,h-top-line,0x1d,kx==1 ? "SHIFT BOOST  LMB FIRE  RMB LOCK  G VIEW  F EXIT" :
+        f->drive_view==DRIVE_CAB ? "SHIFT BOOST   LMB FIRE   RMB LOCK   G CHASE   F EXIT" :
+                                  "SHIFT BOOST   LMB FIRE   RMB LOCK   G DRIVER   F EXIT");
+    gr_pop_canvas();
+
+    if (kx==1 && high) {
+        /* Keep the aligned font rows. Pick up a single-row bracket
+         * or cursor stroke only where that row has no ink. */
+        for (int y=0;y<h/2;y++) {
+            const uchar *row=pixels+2*y*w;
+            for (int x=0;x<w;x++) {
+                uchar a=row[x],b=row[w+x];
+                pixels[y*w+x]=a ? a : b;
+            }
+        }
+        f->drive_hud_height=h/2;
+    }
+}
+
 void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
 {
     Slot *sl = slot_of(slot);
@@ -1429,8 +1659,13 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     uint64_t t0;
 
     f->valid = 0;
+    int driving = !slot && !mirror && !demo_reading && !cam->display && drive_pose() ? drive_view() : DRIVE_FOOT;
+    int low_w = w, low_h = h;
+    f->drive_view = driving;
     if (!slot && !mirror && game_player_entity > 0 && game_player_entity < GAME_MAX_ENTITIES) {
-        if (!demo_reading && !cam->display && !(cam->flags&3))
+        if (!demo_reading && !cam->display && !(cam->flags&3) && !port_s3d_wanted())
+            drive_world(&v,cam,NULL,NULL);
+        if (!driving && !demo_reading && !cam->display && !(cam->flags&3))
             arsenal_draw(&v,lc->bm.bits,lc->bm.row,w,h,NULL,NULL);
         if (demo_reading) pilot_view(lc,cam);
         photo_camera = *cam;
@@ -1456,7 +1691,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         kx = ky = 1;
     /* widescreen: only the main view of the mission's screen, as many more columns as its share
      * of the stretched screen (all of the screen's extra ones while it spans it: the goggles) */
-    if (port_widescreen && !slot && wide_e > 0 && port_s3d_stretch) {
+    if (!driving && port_widescreen && !slot && wide_e > 0 && port_s3d_stretch) {
         e = view_extra((int)(off % tnui_back_canvas.bm.row), w, wide_e, ckp);
         stretch = e > 0;
     }
@@ -1466,12 +1701,23 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         e = 0;
     if (!slot && e)                     /* the map's view cone widens with the view */
         port_map_cone_wide = (fix)(((long long)(w + 2 * e) << 16) / w);
-    if (kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
+    if (!driving && kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
                                              port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || arsenal_has_poses() || port_tree_size || port_ir_on() ||
                                              port_tc_mode() || port_gl || port_arms_pack[0])))
         return;
+    /* Keep the original helmet rectangle for the game's blit handshake.
+     * The driving camera owns a separate, square-pixel 16:9 picture. */
+    fix zoom = cam->zoom;
+    if (driving) {
+        ushort heading,tilt;
+        drive_angles(&heading,&tilt);
+        zoom = (fix)(drive_set_view(&v,driving,heading,tilt)*65536);
+        w = PORT_DRIVE_WIDTH;
+        h = PORT_DRIVE_HEIGHT;
+        ky = kx;
+    }
     W = (w + 2 * e) * kx;
-    if (W > MAX_COLS || h * ky > MAX_ROWS || w * h > (int)sizeof frame_low[0][0])
+    if (W > MAX_COLS || h * ky > MAX_ROWS || low_w * low_h > (int)sizeof frame_low[0][0])
         return;
     if (slot && w * h > SIDE_MAX)
         return;
@@ -1481,7 +1727,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
      * screen's last row, and kept inside the screen it got no rows more at all, so the parts
      * moving up left a black line under the goggles' top (owner; the rows below the
      * screen are drawn and not shown) */
-    if (!slot && !mirror && ckp && port_helmet_sway) {
+    if (!driving && !slot && !mirror && ckp && port_helmet_sway) {
         int y0 = (int)(off / tnui_back_canvas.bm.row), sh = tnui_back_canvas.bm.h;
         ey = PORT_S3D_EY * sh / 200;
         /* the goggles: their window reaches above the view's first row (the Heavy's beside the
@@ -1497,10 +1743,12 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     f->low = frame_low[slot][f - sl->frames];
     f->high = (slot ? side_high[slot - 1][f - sl->frames] : frame_high[f - sl->frames]) + MARGIN +
               (size_t)ey * ky * W;
-    for (y = 0; y < h; y++)
-        memcpy(f->low + (size_t)y * w, lc->bm.bits + (size_t)y * lc->bm.row, w);
+    if (!driving)
+        for (y = 0; y < h; y++)
+            memcpy(f->low + (size_t)y * w, lc->bm.bits + (size_t)y * lc->bm.row, w);
 
     t0 = port_now_us();
+    if (driving) drive_map();
     was = pass_begin(&np);
     sharp_tables(kx,ky,w,h,e);
     port_s3d_tr128 = port_terrain > 0;
@@ -1525,10 +1773,11 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     hc.probe = 0;
     hc.probe_hit = 0;
     aspect = grd_cap->aspect;
-    if (kx != ky)                       /* keep zoom_y: aspect * kx / ky */
+    if (driving) grd_cap->aspect = 0x10000;
+    else if (kx != ky)                  /* keep zoom_y: aspect * kx / ky */
         grd_cap->aspect = (fix)((long long)aspect * kx / ky);
     detail_camera(&hc);
-    FfCameraSetup(&hc, w * kx, (h + 2 * ey) * ky, cam->zoom);    /* (zy as for h: more rows) */
+    FfCameraSetup(&hc, w * kx, (h + 2 * ey) * ky, zoom);    /* (zy as for h: more rows) */
     detail_clamp(&hc);
     if (e) {
         /* widescreen ("Hor+"): the same pixels per unit as the game's view, more of them at the
@@ -1542,32 +1791,39 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         port_s3d_fov_x = fix_atan2(0x10000, z);
     }
     {
-        if (e && !slot) {               /* the units it draws, for the mouse beside the screen */
+        if ((e || driving) && !slot) {
             wt_n = 0;
             wt_e = e;
-            wt_kx = kx;
-            wt_ky = ky;
+            wt_kx = driving ? 1 : kx;
+            wt_ky = driving ? 1 : ky;
             wt_ey = ey;
             port_s3d_targ_rec = 1;
         }
         if (!slot && !mirror)           /* the GPU ground: the terrain's polygons caught (gpuland.c) */
             port_gl_begin(&f->gl, big.bm.bits, W, (h + 2 * ey) * ky, hc.half_w, hc.half_h,
-                          (float)port_sharp3d / canvas_k());
+                          port_sharp3d ? (float)port_sharp3d / canvas_k() : 1.f);
         ffpipe_29EDB4(&v, &hc);
-        if (port_gl_capturing)
-            port_gl_far();
+        /* The workers only read the finished canvas and resolve its colour
+         * plane. Build the far mesh from the map on this thread meanwhile. */
+        f->tc = slot ? NULL : (uint32_t *)port_tc_end(&f->tc_rows, port_gl_capturing ? port_gl_far : NULL);
+        if (driving==DRIVE_CAB) drive_dashboard(car_map);
+        if (!slot && !mirror) drive_world(&v,&hc,f->tc,f->tc_rows);
+        if (driving==DRIVE_CAB) drive_dashboard(NULL);
         port_gl_end();
         if (port_s3d_targ_rec) {
             port_s3d_targ_rec = 0;
-            wt_count[wt_pub ^ 1] = wt_n;
-            wt_pub ^= 1;
+            if (driving)
+                car_instruments(f,frame_hud[f-sl->frames],kx,&v,&hc);
+            else {
+                wt_count[wt_pub ^ 1] = wt_n;
+                wt_pub ^= 1;
+            }
         }
         /* the terrain builder walks three 45 degree sectors around the heading: where the wide
          * view reaches past them, terrstrp.c adds the squares of the sectors turned that way */
     }
     grd_cap->aspect = aspect;
 
-    f->tc = slot ? NULL : (uint32_t *)port_tc_end(&f->tc_rows);  /* (with the drawing's sky and fog) */
     if (f->tc && ey) {                  /* (its rows from the view's first, as high's) */
         f->tc += (size_t)ey * ky * W;
         f->tc_rows += (size_t)ey * ky;
@@ -1580,7 +1836,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     port_fog_end();
     restore_tables();
     pass_end(was, np);
-    if (!slot && !mirror && port_arms_pack[0] && port_hud_goggles()) {
+    if (!driving && !slot && !mirror && port_arms_pack[0] && port_hud_goggles()) {
         int suit = port_ck_goggles_suit();      /* "Arms pack": the goggles' frame is up (arms.c) */
         if (suit > -2) {
             int cx, cy;
@@ -1595,9 +1851,9 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
                            port_player_weapon_mount(), suit);
             arms_shot_from(&v, &hc, W, h * ky);
         }
-    } else if (!slot && !mirror && port_arms_pack[0] && port_ck_view_suit() > -2)
+    } else if (!driving && !slot && !mirror && port_arms_pack[0] && port_ck_view_suit() > -2)
         port_arms_preload(port_ck_view_suit());     /* the cockpit: the arm's poses ready (P78) */
-    if (!slot && !mirror)
+    if (!driving && !slot && !mirror)
         arsenal_draw(&v,f->high,W,W,h*ky,(unsigned *)f->tc,f->tc_rows);
     if (port_ir_on())                   /* Infrared: Sci-fi (infrared.c) */
         port_ir_sensor(f->high - (size_t)ey * ky * W, W, (h + 2 * ey) * ky, kx, ky);
@@ -1610,8 +1866,8 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     f->scr_h = tnui_back_canvas.bm.h;
     f->x = off % tnui_back_canvas.bm.row;
     f->y = off / tnui_back_canvas.bm.row;
-    f->w = w;
-    f->h = h;
+    f->w = low_w;
+    f->h = low_h;
     f->kx = kx;
     f->ky = ky;
     f->ex = e * kx;
@@ -1667,8 +1923,8 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     }
     sl->x = f->x;
     sl->y = f->y;
-    sl->w = w;
-    sl->h = h;
+    sl->w = f->w;
+    sl->h = f->h;
     f->valid = 1;
 }
 
@@ -1734,6 +1990,7 @@ void port_s3d_map(int slot, void *map, long b)
         port_s3d_view_drawn(slot);
     f = sl->making;
     f->valid = 0;
+    f->drive_view = DRIVE_FOOT;
     if (!port_s3d_wanted() || !m || w <= 0 || h <= 0 || lc->bm.type != BMT_FLAT8 ||
         m->bm.w != w || m->bm.h != h || m->bm.type != BMT_FLAT8 || m->scale <= 0)
         return;
@@ -2317,7 +2574,7 @@ static int sharp_label(int font, char *s, int x, int y, int ax, int ay, int cent
     int onhud = cv == &hud_cv, kx = f->kx, ky = f->ky, hw, hh, tw = 0, th = 0, i, j, X, Y, X0, Y0, gx, gy;
     short w, h;
     long ox, oy;
-    if (!f->valid || kx < 2 || ky < 2)
+    if (!f->valid || f->drive_view || kx < 2 || ky < 2)
         return 0;
     if (onhud)                          /* the layer's column 0: the view's -ex / kx */
         ox = -f->ex / kx, oy = 0;
@@ -2404,7 +2661,7 @@ int port_s3d_paint_at(double x, double y, port_s3d_paint *p)
     port_s3d_frame *f = slot_of(0)->making;
     grs_canvas *cv = grd_canvas;
     long ox, oy;
-    if (!port_s3d_wanted() || !f->valid || f->kx < 2 || f->ky < 1 || !f->high)
+    if (!port_s3d_wanted() || !f->valid || f->drive_view || f->kx < 2 || f->ky < 1 || !f->high)
         return 0;                       /* (2x in 320x400: ky 1, as the maps' sharp pictures) */
     if (cv == &hud_cv)                  /* the layer's column 0: the view's -ex / kx */
         ox = -f->ex / f->kx, oy = 0;

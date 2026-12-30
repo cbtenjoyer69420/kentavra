@@ -7,6 +7,7 @@
 #include "platform.h"
 #include "port.h"
 #include "replays.h"
+#include "drive.h"
 #include "sharp3d.h"
 #include "arms.h"
 #include "cockpitpack.h"
@@ -79,6 +80,7 @@ void demo_setup(void)
      * Input replays carry the rule in a spare settings bit. */
     port_ai_best_weapon = 0;
     port_ct_nav = 0;
+    drive_mission_begin();
     arsenal_reset();
     port_pba_reset_motion();
     memset(port_pba_entity, 0, sizeof port_pba_entity);
@@ -193,7 +195,7 @@ void demo_begin_tick(void)
         game_rnd_text->curr = step->rng;
         rnd_stream_35B48C.curr = step->radio;
         for (int i=0; i<SDL_arraysize(streams); i++) streams[i]->curr = step->seeds[i];
-        port_look_mode = step->look_mode <= LOOK_PLUS ? step->look_mode : LOOK_HEAD;
+        port_look_mode = (step->look_mode&3) <= LOOK_PLUS ? (step->look_mode&3) : LOOK_HEAD;
         port_run_held = !!(step->settings & DEMO_RUN);
         port_highfps_fix = !!(step->settings & DEMO_FAST);
         port_smooth_fps = !!(step->settings & DEMO_SMOOTH);
@@ -222,6 +224,20 @@ void demo_begin_tick(void)
     game_replay_flag_c = demo_writing = 1;
 }
 
+/* Keep the existing DemoTick size and the full weapon mount id. */
+unsigned demo_drive(unsigned controls)
+{
+    if (demo_reading) {
+        const DemoTick *t=&demo_movie.tape.ticks[position];
+        return demo_load_drive(t);
+    }
+    if (demo_writing) {
+        DemoTick *t=&demo_record.ticks[demo_record.info.steps];
+        demo_store_drive(t,controls);
+    }
+    return controls;
+}
+
 /* An arms pack can move both the muzzle and the aim point according to
  * display geometry. Replay those resolved coordinates on any display. */
 int demo_weapon(int aim, long mount, long *x, long *y, long *z)
@@ -245,16 +261,16 @@ int demo_look(int *turn, int *look, int head)
         DemoTick *t = &demo_movie.tape.ticks[position];
         *turn = t->turn;
         *look = t->look;
-        return t->head;
+        return t->head&1;
     }
     if (demo_writing) {
         DemoTick *t = &demo_record.ticks[demo_record.info.steps];
         t->turn = *turn;
         t->look = *look;
-        t->head = head;
+        t->head = (t->head&~1) | !!head;
         /* Save the states sampled by this physics tick, even if an input
          * event arrived between demo_begin_tick and CtrlApplySlots. */
-        t->look_mode = port_look_mode;
+        t->look_mode = (t->look_mode&12) | port_look_mode;
         if (port_run_held) t->settings |= DEMO_RUN;
         else t->settings &= ~DEMO_RUN;
     }

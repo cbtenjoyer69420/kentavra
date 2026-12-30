@@ -140,7 +140,8 @@ static int tmap_draw(g3s_phandle *pl)
     if (port_gl_capturing && port_s3d_on && bm->type == BMT_FLAT8 && !grd_canvas->gc.fill_type &&
         port_gl_obj_canvas(grd_canvas->bm.bits)) {
         PortGlObjVert gv[24];
-        int n = m < 24 ? m : 24, lit = g3d_tmap_type & 1;
+        /* Only tightly packed textures and complete fans can be uploaded. */
+        int n = m <= 24 && bm->row == bm->w ? m : 0, lit = g3d_tmap_type & 1;
         for (i = 0; i < n; i++) {
             grs_vertex *v = g3d_tmap_vlist[i];
             gv[i].sx = v->x / 65536.0f;
@@ -150,9 +151,11 @@ static int tmap_draw(g3s_phandle *pl)
             gv[i].v = v->v / 65536.0f;
             gv[i].shade = lit ? v->i / 65536.0f : 0;
         }
-        port_gl_obj(gv, n, bm->bits, bm->w, bm->h, bm->flags & BMF_TRANS, lit ? grd_screen->ltab : NULL,
-                    bm == &g3d_tmap_rsd_bm ? (const void *)gl_rsd_key : (const void *)bm);
-        port_gl_sh_val = 0x200;
+        int captured = port_gl_obj(gv, n, bm->bits, bm->w, bm->h, bm->flags & BMF_TRANS,
+                                   lit ? grd_screen->ltab : NULL,
+                                   bm == &g3d_tmap_rsd_bm ? (const void *)gl_rsd_key : (const void *)bm);
+        /* A rejected polygon still covers whatever was behind it. */
+        port_gl_sh_val = captured ? 0x200 : 0;
         port_gl_shadow(1);
         WATCOM_CALL(grd_canvas_table[g3d_tmap_index], (long)g3d_tmap_bm, g3d_poly_n, (long)g3d_tmap_vlist);
         port_gl_shadow(0);

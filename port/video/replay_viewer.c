@@ -11,6 +11,7 @@
 #include "platform.h"
 #include "port.h"
 #include "replays.h"
+#include "drive.h"
 #include "gpuland.h"
 extern const char *port_replay_ini(void);
 extern char port_mods_dir[1024];
@@ -394,7 +395,7 @@ void replay_prefetch(const Replay *r, int frame, const ReplayCamera *cam, float 
     next.current = r->current;
     next.step = r->step;
     memcpy(&next.frame,&r->frame,offsetof(ReplayFrame,pixels));
-    if (!replay_seek(&next,frame)) return;
+    if (!replay_seek(&next,frame) || next.driving) return;
     ReplayCamera predict = *cam;
     replay_camera_move(&predict,&next,dt,0,0,0);
     int gpu = predict.reference ? 0 : flags;
@@ -488,6 +489,8 @@ typedef struct {
     uint32_t size, step, ticks;
     uint16_t width, height, count, key;
     int map;
+    DrivePose *car;
+    uint16_t car_yaw, car_pitch;
     ReplayEye eye;
     float zoom, center;
 } CachedView;
@@ -568,6 +571,19 @@ static int cache_view(Replay *r)
     uint32_t base=port_video.start;
     if (w<=0 || w>640 || h<=0 || h>480 || pitch<w ||
         base+(uint64_t)pitch*(h-1)+w>PORT_VRAM_KB*1024u) return 0;
+    const DrivePose *car=drive_pose();
+    if (car) {
+        v->car=SDL_malloc(sizeof *car);
+        if (!v->car) return 0;
+        *v->car=*car;
+        if (car->seated) {
+            /* Cache the independent look direction with the suspension.
+             * The helmet eye in the recording is down inside the chassis. */
+            drive_angles(&v->car_yaw,&v->car_pitch);
+            w=DRIVE_MAP_W;
+            h=DRIVE_MAP_H;
+        }
+    }
     v->step = demo_position();
     v->ticks = tn_ticks;
     v->width = w;
@@ -575,9 +591,16 @@ static int cache_view(Replay *r)
     v->key = !(i%COCKPIT_GROUP) || w!=v[-1].width || h!=v[-1].height;
     int bytes=w*h+(w*h+7)/8;
     if (v->key) memset(last_pixels,0,bytes);
-    for (int y=0; y<h; y++)
-        memcpy(pixels+y*w,port_video.vram+base+y*pitch,w);
-    v->zoom=replay_helmet(pixels,w,h,&v->center);
+    if (car && car->seated) {
+        /* The car uses its dashboard in place of the helmet. Reuse the
+         * seekable cockpit cache without changing the on-disk tape. */
+        memcpy(pixels,drive_map(),w*h);
+        memset(pixels+w*h,0,bytes-w*h);
+    } else {
+        for (int y=0; y<h; y++)
+            memcpy(pixels+y*w,port_video.vram+base+y*pitch,w);
+        v->zoom=replay_helmet(pixels,w,h,&v->center);
+    }
     v->count = replay_map_sample(&v->eye,scratch.poses);
     if (v->count) {
         v->map = 1;
@@ -652,7 +675,8 @@ static void prepare_sound(Replay *r)
     uint64_t end=(uint64_t)r->index[next].ms*441/10;
     while (made<end) {
         unsigned n=SDL_min(RP_SOUND_BLOCK-used,end-made);
-        replay_engine_mix(&audio_packet,used,n);
+        if (r->driving) memset(audio_packet.stereo+2*used,0,n*4);
+        else replay_engine_mix(&audio_packet,used,n);
         used+=n;
         made+=n;
         if (used==RP_SOUND_BLOCK || (made==end && next+1==r->head.frames)) {
@@ -681,9 +705,15 @@ unsigned demo_prepare(void)
         views = SDL_calloc(r->head.frames,sizeof *views);
         if (!views) exit(1);
     }
-    prepare_sound(r);
-    if (demo_position()==r->step) {
-        if (!cache_view(r)) {
+    if (demo_position()!=r->step) prepare_sound(r);
+    /* A drive advances the timeline while the mission stays on one tick.
+     * No extra simulation steps or cockpit images for those frames. */
+    while (demo_position()==r->step) {
+        prepare_sound(r);
+        if (r->driving) {
+            views[r->current].step=r->step;
+            views[r->current].ticks=tn_ticks;
+        } else if (!cache_view(r)) {
             port_log("Replay cache: could not store frame %d\n",r->current);
             exit(1);
         }
@@ -694,7 +724,8 @@ unsigned demo_prepare(void)
                      r->head.frames,animations,stored/1e6,spilled/1e6);
             return 100;
         }
-        if (!replay_seek(r,r->current+1) || r->step<=demo_position()) exit(1);
+        if (!replay_seek(r,r->current+1) || r->step<demo_position() ||
+            (r->step==demo_position())!=r->driving) exit(1);
     }
     return demo_position()*99/r->tape.info.steps;
 }
@@ -713,12 +744,15 @@ int replay_restore_frame(ReplayImage *image, ReplayShot *shot)
     CachedView *v=views+shot->frame;
     if (v->step!=shot->step) return 0;
     tn_ticks=v->ticks;
+    drive_restore(v->car);
     shot->animated=v->count!=0;
     if (shot->cam.mode==RP_PILOT) {
+        if (!v->width) return 0;
         int n=v->width*v->height;
         n+=(n+7)/8;
-        image->hud_w=v->width;
-        image->hud_h=v->height;
+        int seated=v->car && v->car->seated;
+        image->hud_w=seated ? 0 : v->width;
+        image->hud_h=seated ? 0 : v->height;
         image->center_y=v->center;
         shot->pilot_zoom=v->zoom;
         memset(image->hud,0,n);
@@ -743,6 +777,10 @@ int replay_restore_frame(ReplayImage *image, ReplayShot *shot)
             }
             shot->pose[i]=pose[j];
         }
+    }
+    if (v->car && v->car->seated && shot->cam.mode<=RP_CHASE) {
+        shot->eye.yaw=v->car_yaw;
+        shot->eye.pitch=(int16_t)v->car_pitch;
     }
     return 1;
 }

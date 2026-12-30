@@ -15,7 +15,7 @@ cbuffer Canvas : register(b0, space1) {
 
 struct VSInput {
     VK(location(0)) float4 a : TEXCOORD0;   /* x, y (canvas pixels), its picture's slot, 0 */
-    VK(location(1)) float4 b : TEXCOORD1;   /* u, v (in the slot, 0 .. 1), 0, 0 */
+    VK(location(1)) float4 b : TEXCOORD1;   /* u, v in the slot, last texel centre u, v */
     VK(location(2)) float4 c : TEXCOORD2;   /* the light's fit a (rgb), the opacity */
     VK(location(3)) float4 d : TEXCOORD3;   /* the light's fit b (rgb), lit */
 };
@@ -25,6 +25,7 @@ struct VSOutput {
     VK(location(0)) float3 uvl : TEXCOORD0;
     VK(location(1)) nointerpolation float4 fa : TEXCOORD1;
     VK(location(2)) nointerpolation float4 fb : TEXCOORD2;
+    VK(location(3)) nointerpolation float2 last : TEXCOORD3;
 };
 
 VSOutput main(VSInput i)
@@ -34,5 +35,6 @@ VSOutput main(VSInput i)
     o.uvl = float3(i.b.xy, i.a.z);
     o.fa = i.c;
     o.fb = i.d;
+    o.last = i.b.zw;
     return o;
 }

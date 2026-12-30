@@ -17,11 +17,13 @@ struct PSInput {
     VK(location(0)) float3 uvl : TEXCOORD0;
     VK(location(1)) nointerpolation float4 fa : TEXCOORD1;
     VK(location(2)) nointerpolation float4 fb : TEXCOORD2;
+    VK(location(3)) nointerpolation float2 last : TEXCOORD3;
 };
 
 float4 main(PSInput i) : SV_Target0
 {
-    float4 p = pics.Sample(lin, i.uvl);
+    /* Hardware clamps the top and left. A small image ends inside the slot. */
+    float4 p = pics.Sample(lin, float3(min(i.uvl.xy, i.last), i.uvl.z));
     float3 c = i.fb.w > 0.5 ? saturate(p.rgb * i.fa.rgb + i.fb.rgb) : p.rgb;
     float a = p.a * i.fa.w;
     if (a < 1.0 / 255.0)

@@ -22,6 +22,9 @@
  *    uses the asm mapper in fl8bilin.c).
  */
 #include "2d_tmap.h"
+#ifndef TN_WATCOM_ABI
+#include "gpuland.h"
+#endif
 
 void gri_uvx_edge(void);                    /* 0x34B890 (2d-core; Shock's name) */
 long *gri_init_vtab(grs_bitmap *bm);        /* 0x34C640 */
@@ -59,6 +62,9 @@ int gri_tluc8_scale_umap_loop(grs_tmap_loop_info *ti)
     uchar *p1 = ti->d + (short)fix_cint32(ti->right.x);
     fix dudx, u0;
 
+#ifndef TN_WATCOM_ABI
+    int captured = port_gl_shc && grd_bm.bits == port_gl_sh_base;
+#endif
     if (p1 <= p0)
         return 1;
     dudx = tm_fix_div(ti->right.u - ti->left.u, ti->right.x - ti->left.x);
@@ -73,6 +79,10 @@ int gri_tluc8_scale_umap_loop(grs_tmap_loop_info *ti)
                 uchar t = s[u >> 16];
                 if ((mode & GRL_TRANS) && t == 0)
                     continue;
+#ifndef TN_WATCOM_ABI
+                if (captured)
+                    port_gl_cover(p, 0);
+#endif
                 t = tluc(t, p);
                 *p = (mode & GRL_CLUT) ? ti->clut[t] : t;
             }

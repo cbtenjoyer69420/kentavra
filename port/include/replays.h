@@ -13,6 +13,9 @@ void port_music_pause(int on);
 void replay_capture_finish(void);
 void replay_capture_poll(void);
 int replay_menu_open(void);
+enum ReplayAction { RP_PHOTO_MODE, RP_LIVE_CAM, RP_LIBRARY };
+int replay_mission_available(void);
+void replay_mission_action(enum ReplayAction action);
 int replay_live(void);
 int replay_hold(void);
 int replay_auto(void);
@@ -41,7 +44,10 @@ void replay_after_present(void);
  * events and ticks, their two uint32 byte lengths, DemoInfo and index.
  * V8 adds four 74-byte suit records immediately before DemoInfo.
  * V9 extends each to 80 bytes for exact speed, armor and energy.
- * VA adds five optional mod names between the suit records and DemoInfo. */
+ * VA adds five optional mod names between the suit records and DemoInfo.
+ * VB extends VA for missions containing drives. The high bit of a
+ * packet's tick marks a DriveSample immediately before that tick. These
+ * frames share the paused mission tick and advance only the index time. */
 typedef struct {
     char magic[8];
     uint32_t mission, frames, duration, index, map_crc;
@@ -110,6 +116,16 @@ typedef struct {
     ReplayEffects effects;
     uint8_t pixels[RP_MAX_PIXELS * 2 + RP_CHASE_SIZE + sizeof(ReplayEffects)];
 } ReplayFrame;
+#define RP_DRIVE_GRID 8
+typedef struct {
+    float position[3], front[3], right[3], up[3];
+    float travel[4], spin[4], steer[4], contact[4];
+    float floor[RP_DRIVE_GRID+1][RP_DRIVE_GRID+1];
+    float eye[3], yaw, pitch, follow, time;
+    uint32_t braking;
+} DriveSample;
+void replay_capture_drive(const DriveSample *sample, uint32_t elapsed_ms);
+
 typedef struct {
     ReplayHeader head;
     int16_t terrain[RP_SIDE][RP_SIDE];
@@ -126,6 +142,8 @@ typedef struct {
     struct ZSTD_DCtx_s *decoder;
     char path[1296];
     int16_t sound[44100 * 2];
+    int driving;
+    DriveSample drive;
 } Replay;
 int replay_wanted(void);
 void replay_arm(int on);
