@@ -211,6 +211,9 @@ void CtrlApplySlots(void)
          * any head yaw once on entry so the sight stays on target. */
         GameEntity *player = &game_entities[game_player_entity];
         int align = !was_direct || (game_ctl_sum.flags & 3);
+        /* Plus mouse motion is silent. Drop any pending head servo movement on entry. */
+        if (!was_direct)
+            memset(ml_whirr, 0, sizeof ml_whirr);
         player->heading = plus_heading(player->heading, align ? (short)hud_441355 : 0, ml_turn);
         if (align) hud_441355 = 0;
         ml_turn = ml_align = 0;
@@ -294,7 +297,7 @@ void CtrlApplySlots(void)
         if (ml_turn)
             mis103_2C9180(3, ml_turn, &changed);
         snd = 0;                        /* the turning loop, by the mouse's rule */
-        changed = ml_whirr_gate(&ml_whirr[0], (short)(hud_441355 - before));
+        changed = !direct && ml_whirr_gate(&ml_whirr[0], (short)(hud_441355 - before));
     } else
         ml_whirr[0].on = 0;             /* the keys turn: the game's rule */
     if (ml_align) {                     /* the player turns toward the view, the head back */
@@ -354,7 +357,7 @@ void CtrlApplySlots(void)
         else if (ml_look)
             mis103_2C9180(1, ml_look, &changed);
         snd = 1;                        /* the looking loop, by the mouse's rule */
-        changed = ml_whirr_gate(&ml_whirr[1], (short)(hud_441357 - before));
+        changed = !direct && ml_whirr_gate(&ml_whirr[1], (short)(hud_441357 - before));
     } else
         ml_whirr[1].on = 0;
 #endif
