@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "miles_int.h"
+#include "music_player.h"
 #include "replays.h"
 #include "platform.h"
 #include "port.h"
@@ -568,7 +569,7 @@ static const char *prefix_file(const char *ext, char *host, int size)
  * also has one setup per DOS driver (SBPro2, AdLib, MPU-401, AWE32). */
 int port_music_variant(int dos_gm)
 {
-    return xmi_output == MUSIC_NONE ? dos_gm : xmi_output != MUSIC_FM;
+    return xmi_output == MUSIC_NONE || xmi_output == MUSIC_PLAYER ? dos_gm : xmi_output != MUSIC_FM;
 }
 
 int port_music_setup(int dos_driver)
@@ -590,6 +591,7 @@ static int open_music(const char *drv)
     char base[64], host[1100];
     int k, gm = 0, opl3 = 0;
     const char *mode = port_music_mode;
+    if (player_active()) return MUSIC_PLAYER;
 
     int is_auto = strcmp(mode, "auto") == 0;
 
@@ -635,8 +637,63 @@ static int open_music(const char *drv)
     return MUSIC_NONE;
 }
 
+/* Playlist MIDI uses an internal output, independent of the game's muted
+ * sequences. Open the bank on the window thread only when a MIDI is queued. */
+static int playlist_synth;
+
+int playlist_synth_open(void)
+{
+    if (xmi_output != MUSIC_PLAYER) return -1;
+    if (playlist_synth) return 1;
+    char host[1100];
+    if ((!strcmp(cue_synth, "soundfont") && sf_open(NULL) == 0) || sf_open_gm_capture() == 0)
+        playlist_synth = MUSIC_SF;
+    else if (prefix_file(".opl", host, sizeof host) && fm_open(host, 1) == 0)
+        playlist_synth = MUSIC_FM;
+    else {
+        port_log("Playlist: no local MIDI synthesizer available\n");
+        return 0;
+    }
+    return 1;
+}
+
+void playlist_synth_msg(int status, int a, int b)
+{
+    if (playlist_synth == MUSIC_SF) sf_msg(status, a, b);
+    if (playlist_synth == MUSIC_FM) fm_msg(status, a, b);
+}
+
+void playlist_synth_reset(void)
+{
+    if (!playlist_synth) return;
+    for (int ch = 0; ch < 16; ch++) {
+        playlist_synth_msg(0xb0 | ch, 64, 0);
+        playlist_synth_msg(0xb0 | ch, 123, 0);
+        playlist_synth_msg(0xb0 | ch, 120, 0);
+    }
+}
+
+void playlist_synth_render(int32_t *mix, int frames, int gain)
+{
+    int32_t samples[2 * 512];
+    while (frames > 0) {
+        int n = SDL_min(frames, 512);
+        memset(samples, 0, 2 * n * sizeof *samples);
+        if (playlist_synth == MUSIC_SF) sf_render(samples, n);
+        if (playlist_synth == MUSIC_FM) fm_render(samples, n);
+        for (int i = 0; i < 2*n; i++)
+            mix[i] += (int)(((int64_t)samples[i] * gain) >> 14);
+        mix += 2*n;
+        frames -= n;
+    }
+}
+
 static void close_music(int o)
 {
+    if (o == MUSIC_PLAYER) {
+        o = playlist_synth;
+        playlist_synth = MUSIC_NONE;
+    }
     if (o == MUSIC_FM)
         fm_close();
     else if (o == MUSIC_GM)
@@ -648,7 +705,7 @@ static void close_music(int o)
 static const char *music_name(int o)
 {
     return o == MUSIC_FM ? "FM (OPL emulator)" : o == MUSIC_GM ? "General MIDI" :
-           o == MUSIC_SF ? "SoundFont (FluidSynth)" : "nothing";
+           o == MUSIC_SF ? "SoundFont (FluidSynth)" : o == MUSIC_PLAYER ? port_music_mode : "nothing";
 }
 
 void *AIL_install_MDI_driver_file(char *name, void *io)

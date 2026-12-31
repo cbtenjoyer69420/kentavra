@@ -9,13 +9,19 @@ using System.Text.RegularExpressions;
 
 class Workspace
 {
+    public static bool ValidModName(string name)
+    {
+        return Regex.IsMatch(name, @"^[a-zA-Z0-9_-][a-zA-Z0-9 _-]{0,62}\z") &&
+            !name.Equals("off", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(" ");
+    }
+
     public readonly string root, dest, history, mod;
     public Workspace(string folder, string modFolder)
     {
         root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
         mod = Path.GetFullPath(modFolder).TrimEnd(Path.DirectorySeparatorChar);
         var name = Path.GetFileName(mod);
-        Res.Check(Regex.IsMatch(name, @"^[a-zA-Z0-9_-][a-zA-Z0-9 _-]{0,62}\z") && !name.Equals("off", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(" "), "Choose a mod name of 1 to 63 letters, digits, spaces, _ or -.");
+        Res.Check(ValidModName(name), "Choose a mod name of 1 to 63 letters, digits, spaces, _ or -.");
         Res.Check(String.Equals(Path.GetFileName(Path.GetDirectoryName(mod)), "Mods", StringComparison.OrdinalIgnoreCase), "Choose a folder under Kentavra's Mods folder.");
         dest = Path.Combine(mod, "Resources");
         Res.Check(!mod.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) && !mod.Equals(root, StringComparison.OrdinalIgnoreCase), "Choose a separate Mods folder outside TNOVA.");

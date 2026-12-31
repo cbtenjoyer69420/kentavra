@@ -279,8 +279,21 @@ void physics_2D3B54(void)
     while (i) {
         if (!off) {
             ent = G3A_IDX15(*(short *)game_cls5[i]);
-            if (ENT(ent).active && ordn_objtype[ENT(ent).type][0x13])
+            if (ENT(ent).active && ordn_objtype[ENT(ent).type][0x13]) {
+#ifndef TN_WATCOM_ABI
+                /* A hit sets life to zero and relies on a collision message
+                 * to retire the ray. If that message never arrives the ray
+                 * and its whole tracer chain would occupy slots forever.
+                 * A shot fired earlier this frame may still be queued. */
+                if (port_reap_rays && ((ProjRec *)game_cls5[i])->life == 0) {
+                    long j = 0;
+                    while (j < phys_nrec && phys_cols[j].ent != ent) j++;
+                    if (j == phys_nrec && killobj_count < killobj_max)
+                        KillObjMark(ent, 1);
+                }
+#endif
                 weapphys_2D9540(ent, 1, 0);
+            }
         }
         i = *(short *)(game_cls5[i] + 2);
         off = *(ushort *)game_cls5[i] >> 15;

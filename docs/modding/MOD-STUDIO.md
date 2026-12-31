@@ -19,7 +19,21 @@ Studio creates `Mods/<folder>/mod.json` on export. Use **File → Mod details** 
 }
 ```
 
-**Replay compatibility.** The library checks recorded suits against local profiles and warns before playback if content is missing. New recordings using resource or visual packs include those folder names in the TNFRPLA format. Use an updated player to open them. Earlier recordings only identify custom suits if they have a V8 or V9 loadout. The checks use names and content types, without verifying identical versions or every individual asset. **Play anyway** keeps the current installation unchanged.
+## Client-only mods
+
+Connect Studio to a workspace under the game's `Mods` folder. Open **File → Client-only mods**, choose installed folders and click **Save locally**. Restart the game. Studio writes only `Mods/client.ini`. Your active resource mod and exported profiles stay unchanged. Select **(Use original)** to undo a choice.
+
+| Choice | What this PC loads |
+| --- | --- |
+| Music tracks | Cue files from `Resources/Music`. Adaptive playlist assignments take priority. Unassigned cues can still use the active resource mod or soundtrack. |
+| Menu layout | The Kentavra buttons from `Resources/Menu.kmn`. Original menu labels edited inside a RES archive still require resource activation. |
+| Suit art | The chosen folder's PBA sprites, lights, atlas, rig and clips. Match its rig to the equipped suit. Each equipped suit has its own selection. |
+
+For example, choose **CrabTank** under **Equipped suit** and **CrabTank Low** under **Display art from**. Equip CrabTank in Mission Outfitting. Only its appearance changes. The original suit still supplies its ratings, equipment, weapon defaults and jump exhaust emitters. A skin folder's gameplay files never load through this setting.
+
+Cockpit, effect and scenery packs remain local under **Options → Mods**. First-person arm packs can change the muzzle position and aim. Replays store the resolved shots. A future multiplayer implementation would need to account for those coordinates. Keep suit profiles, pilots, weapons, projectiles, maps and RES archives consistent across simulations.
+
+**Replay compatibility.** The library checks recorded suits and shared resources by name and content type. These checks cannot verify identical versions. New recordings omit local pack names and ignore the four historical visual slots when checking older recordings. If an old recording names an unavailable resource folder, the viewer cannot determine its contents and still warns. **Play anyway** keeps your installation unchanged.
 
 ## Make a first edit
 
@@ -133,7 +147,7 @@ For indexed images, export the PNG first and keep the dimensions. Import maps pi
 
 **Pilot Studio** edits one roster slot at a time. **Export pilot to mod** lists the affected archives before writing them and keeps an undo history under the mod's backup folder. **Undo last apply** checks that the affected mod files still match. Slots 16–23 share one radio bank and 24–31 share another. Existing campaign records may retain earlier stats. The separate legacy Pilot Studio executable has its own write modes.
 
-**Music tracks** accepts your own MID, MIDI, OGG, MP3 and FLAC files. Native FLAC supports mono or stereo at 4–192 kHz. Studio preserves the uploaded file, and Kentavra decodes it during playback. **Preview** uses the Windows MIDI device or installed Windows media codecs. Codec support varies by PC. Use **Set primary** to set a default for a cue and **+ Add alternate** to keep the original in rotation. For example `Resources/Music/track02-01.mid` plays on the first preparation of the main menu cue, followed by `track02.mid` or the original if no primary exists on the next preparation. Alternates advance on preparation, including preloaded cues. A looping cue repeats its current version until it is prepared again. A new process restarts the rotation.
+**Music tracks** accepts MID, MIDI, PCM WAV, OGG, MP3 and FLAC files. Use mono or stereo WAV or FLAC at 4–192 kHz. The 30-second limit for speech does not apply to music. Studio preserves the original file, and Kentavra decodes it during playback. **Preview** uses the Windows MIDI device or installed Windows media codecs. Codec support varies by PC. Use **Set primary** to set a default for a cue and **+ Add alternate** to keep the original in rotation. For example `Resources/Music/track02-01.mid` plays on the first preparation of the main menu cue, followed by `track02.mid` or the original if no primary exists on the next preparation. Alternates advance on preparation, including preloaded cues. A looping cue repeats its current version until it is prepared again. A new process restarts the rotation.
 
 **MIDI playback.** Use Standard MIDI File format 0 or 1 with ticks per quarter note. The engine merges tracks, follows tempo changes and dispatches channel messages at 120 Hz through the selected music driver. It ignores SysEx. Files are limited to 16 MB, 256 tracks, 262144 events and one hour. Unsupported files fall back to the next available source. **Preview** for MIDI uses the Windows MIDI device, which may sound different from the game. The game keeps its original triggers and transitions, so longer pieces can be interrupted. Keep music enabled. **Export file** copies an imported track in its original format.
 

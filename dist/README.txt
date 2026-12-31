@@ -72,7 +72,7 @@ Freefall writes only next to tnfree.exe, never into your game folder or into
 AppData:
   Saves\       the game's config and saved games
   CD\          the copy of the CD files
-  Music\       optional music packs and SoundFonts
+  Music\       optional playlists, music packs and SoundFonts
   Mods\        optional graphics packs (see Mods\README.txt)
   tnfree.ini   Freefall's settings
   tnfree.log   messages (attach it when you report a problem)
@@ -368,9 +368,24 @@ An option that needs another one shows grey until that one is on.
                         SoundFont (AWE32) (the Sound Blaster AWE32 sound, see
                         SOUNDFONT MUSIC), OPL3 FM (the Sound Blaster 16 /
                         Pro 2 sound), OPL2 FM (the AdLib / first Sound
-                        Blaster sound) or Off; heard at once, the piece
-                        carrying on (as --music). At first it shows what the
-                        game's own sound setup chose.
+                        Blaster sound), Playlist, Winamp or Off.
+    Winamp              Start Winamp on Windows and open your queue there.
+                        The game shows the track and controls playback.
+                        Volume and the queue stay with Winamp.
+    Play files          Pick songs or an M3U, M3U8 or PLS playlist from
+                        any local drive. Supports MIDI, WAV, OGG, MP3
+                        and FLAC. See Music\README.txt for details.
+    Play folder         Queue a folder and its subfolders in path order.
+    Playlist file       The arrows cycle through playlists in Music.
+    Assign music cues   Keep the adaptive score. Pick a planet or All planets,
+                        then a cue. Use Browse files or Add folder.
+                        For playlists, click a song and Add selected track.
+                        Add more songs to the same cue for automatic shuffle.
+                        Use the Shuffle arrows and Remove shown track to edit.
+                        Turn Playlist overrides off to keep the assignments
+                        and hear the original score or your music pack.
+    Player controls     Click Prev, Play, Pause, Stop or Next below the
+                        track title. Click Pause again to resume.
     SoundFont for AWE32 The SoundFont the SoundFont music plays: each .sf2
                         or .dls file in the Music folder, and Windows' own
                         gm.dls. The help line says how much of the game's
@@ -554,7 +569,8 @@ COMMAND LINE AND tnfree.ini
   --cd DIR         the CD contents or CD image, if not found automatically
   --user DIR       keep saves, CD copy and tnfree.ini in DIR instead
   --music M        gm (Windows General MIDI), soundfont (AWE32), opl3
-                   (Sound Blaster 16 FM), opl2 (AdLib FM) or off
+                   (Sound Blaster 16 FM), opl2 (AdLib FM), playlist,
+                   winamp or off
   --fps N          at most N frames a second (default 25; 0 = no limit)
   --mouselook      Advanced controls
   --preset P       choose a preset at start: classic, vanilla+ or freefall

@@ -1,3 +1,64 @@
+WINAMP AND PLAYLISTS
+====================
+
+Open O, Music & Movies. Play folder queues songs from a folder and all
+its subfolders in path order. Press Esc during a scan to cancel it.
+Play files lets you select songs or one .m3u, .m3u8 or .pls playlist
+on any local drive. Songs stay where they are. The game saves the paths.
+
+Use MP3, Ogg Vorbis, FLAC, mono or stereo PCM WAV (4-192 kHz), or MIDI
+(.mid and .midi, Standard MIDI File format 0 or 1). Playlist mode plays
+MIDI through the selected SoundFont, Windows GM bank or OPL3.
+
+Playlist entries can be absolute or relative to the playlist itself.
+For example, Flight.m3u8 could contain the following two tracks.
+
+  Tracks\First song.mp3
+  Tracks\Second song.flac
+
+The Playlist file arrows cycle through playlists in this Music folder.
+Missing files are skipped and the queue repeats. Adjust Music volume on
+the Gameplay page. Playlist files can hold up to 4096 entries and 4 MiB.
+Direct folder imports can be larger. Each audio file can be up to 256 MiB
+and each MIDI file up to 16 MiB. Streams and UNC paths are unsupported.
+Use UTF-8 for non-English paths.
+
+To control the desktop player, open Winamp and select Winamp in the game.
+The queue and volume stay in Winamp. The game never starts or stops the
+desktop app. Both modes replace the mission soundtrack and music pack.
+
+On Music & Movies, click Prev, Play, Pause, Stop or Next below the track
+title. Click Pause again to resume.
+
+ADAPTIVE PLAYLISTS
+==================
+
+Open Music & Movies, Assign music cues. Pick a planet and a cue. Use Add
+folder to add songs from all subfolders. Add the folder again to include
+new songs. Browse files adds selected songs or opens a playlist for Add
+selected track. Adding songs turns on Playlist overrides. MIDI cues play
+through the game's current synthesizer.
+
+When a PLS includes KentavraCue entries, click Apply cue map to add its
+songs to their saved planets and cues. Your previous choices stay in place.
+You can apply the same file again without creating duplicate assignments.
+
+Add more tracks to each cue, even from different playlists. The game
+shuffles the list when the cue returns, using each playable track before
+repeating. Use the Shuffle arrows to browse the list. Remove shown track
+takes just that song out of this cue.
+
+All planets sets a default for NewHope, Thatcher, Saara, Karros and the
+simulator. A choice for one planet takes priority. NewHope's night
+exploration uses its normal exploration choice unless assigned separately.
+Menus & loading covers the main menu, base and loading screens.
+
+The game controls fades and changes between cues. Short exploration, peril
+and battle tracks repeat while the cue lasts. Other tracks follow the
+normal cue's timing. The game skips missing files. If the entire list is
+unavailable, it tries the shared list or the normal score. Turning
+Playlist overrides off preserves all your choices.
+
 MUSIC PACKS
 ===========
 
@@ -11,7 +72,7 @@ with the music files at the zip's top or in one folder in it. Zip them with
 no compression ("Store" in 7-Zip): OGG and MP3 files hardly get smaller, and
 the game starts each piece a little sooner. A folder and a zip of the same
 name: the folder is used.
-Files can be OGG or MP3, named track01 to track46, or after the composer's
+Files can be OGG, FLAC, WAV or MP3, named track01 to track46 or after the composer's
 soundtrack file names (Main, Sim2explor, ...).
 Then choose the pack on the options screen (O, Music & Movies,
 Music pack) or with music_pack=Remastered in tnfree.ini. Missing tracks fall

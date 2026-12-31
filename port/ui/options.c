@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include "port.h"
 #include "platform.h"
+#include "music_player.h"
 #include "keys.h"
 #include "drive.h"
 #include "screen.h"
@@ -81,9 +82,10 @@ void port_set_game_fps(int rate)
 
 /* the options: Preset and the settings options.c keeps (screen.c keeps the rest) */
 enum { O_PRESET, O_FPS, O_CTRL, O_SENS, O_INV, O_TCAM, O_TLABEL, O_MAPCONE, O_SHOWFPS, O_MUSIC, O_PACK,
-       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_CAR, O_CARTREES, O_COUNT };
+       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_CAR, O_CARTREES,
+       O_PLAYLIST, O_COUNT };
 /* the pages: the five settings pages and Mods, the key bindings, the first start's question */
-enum { PG_GAMEPLAY, PG_DISPLAY, PG_DETAIL, PG_COCKPIT, PG_SOUND, PG_MODS, PG_KEYS, PG_WELCOME };
+enum { PG_GAMEPLAY, PG_DISPLAY, PG_DETAIL, PG_COCKPIT, PG_SOUND, PG_MODS, PG_CUES, PG_KEYS, PG_WELCOME };
 static int page;                        /* the page shown */
 /* the Keys page */
 static int ksel, kcol, ktop, capturing, replay_keys, from_replay;
@@ -108,10 +110,10 @@ int port_aim_box_now(void)
 /* "Auto-aim highlight" (Gameplay page, hudmain.c port_hud_aim_sign): while a shot would go to
  * the locked target, the crosshair's bright green middle turns red.  On in the Freefall preset. */
 int port_aim_sign;
-#define NMUSIC 5
+#define NMUSIC 7
 #define MUSIC_OPL3 2                    /* index of "opl3" (owner's order) */
-static const char *music_modes[NMUSIC] = { "gm", "soundfont", "opl3", "opl2", "off" };
-static const char *music_names[NMUSIC] = { "General MIDI", "SoundFont (AWE32)", "OPL3 FM", "OPL2 FM", "Off" };
+static const char *music_modes[NMUSIC] = { "gm", "soundfont", "opl3", "opl2", "playlist", "winamp", "off" };
+static const char *music_names[NMUSIC] = { "General MIDI", "SoundFont (AWE32)", "OPL3 FM", "OPL2 FM", "Playlist", "Winamp", "Off" };
 
 /* ------------------------------------------------------------------ Mod set: the same name for the
  * cockpit, arms, effects and objects packs (a mod's folders: Mods/<name>.zip, fxpack.c) */
@@ -321,7 +323,7 @@ static const char *opt_labels[O_COUNT] = {
     "Preset", "Frame rate", "Controls style", "Mouse sensitivity", "Invert mouse", "Auto target camera",
     "Target label", "Head view cone", "Show FPS", "Music", "Music pack", "Mod set", "Fullscreen", "SoundFont for AWE32",
     "Show enemies without MFD", "Radar without MFD (Experimental)", "Auto-aim", "Auto-aim highlight",
-    "Mission select", "DiegoCar", "Car tree collision",
+    "Mission select", "DiegoCar", "Car tree collision", "Playlist file",
 };
 
 static int music_index(void)            /* "fm" (earlier builds) is OPL3; "auto" is set to what it
@@ -337,6 +339,8 @@ static int music_index(void)            /* "fm" (earlier builds) is OPL3; "auto"
 /* 0: the line needs another setting first (drawn grey, Left/Right do nothing) */
 static int opt_usable(int i)
 {
+    if (i == O_PLAYLIST) return !strcmp(port_music_mode, "playlist");
+    if (i == O_PACK) return !player_active();
     if (i == O_SOUNDFONT)               /* only the SoundFont (AWE32) music plays it */
         return !strcmp(port_music_mode, "soundfont");
     if (i == O_RADAR)                   /* drawn at the 3D picture's pixels */
@@ -419,6 +423,9 @@ static void opt_value(int i, char *buf, size_t n)
     case O_MUSIC:
         snprintf(buf, n, "%s", music_names[music_index()]);
         break;
+    case O_PLAYLIST:
+        snprintf(buf, n, "%s", music_list_label(0));
+        break;
     case O_PACK:
         snprintf(buf, n, "%.30s", port_music_pack[0] ? port_music_pack : "Off (game's music)");
         break;
@@ -500,7 +507,9 @@ static const char *opt_help_v(int i, int v)
                                                 "A window you can resize; Alt+Enter too";
     case O_MUSIC: {
         static const char *const help[NMUSIC] = { "Windows' MIDI synth", "Sound Blaster AWE32 sound",
-                                                  "Sound Blaster 16 FM sound", "AdLib FM sound", "No music" };
+                                                  "Sound Blaster 16 FM sound", "AdLib FM sound",
+                                                  "Play local M3U, M3U8 or PLS files from Music",
+                                                  "Control the Winamp desktop player", "No music" };
         return v < NMUSIC ? help[v] : "";
     }
     case O_SOUNDFONT:
@@ -509,7 +518,8 @@ static const char *opt_help_v(int i, int v)
         if (port_soundfont_note()[0])
             return port_soundfont_note();
         return "For SoundFont music: .sf2 / .dls in Music";
-    case O_PACK: return "OGG / MP3 files: a folder or zip in Music";
+    case O_PLAYLIST: return "Click the name to browse any drive. Arrows cycle Music";
+    case O_PACK: return "OGG / MP3 / FLAC files in a Music folder or zip";
     case O_MODSET:
         mods_read();
         if (!mods.nsets)
@@ -601,9 +611,11 @@ static void opt_change(int i, int dir)
         port_fullscreen = !port_fullscreen;
         break;
     case O_MUSIC:
+        cue_remember_synth();
         snprintf(port_music_mode, sizeof port_music_mode, "%s",
                  music_modes[(music_index() + NMUSIC + (dir < 0 ? -1 : 1)) % NMUSIC]);
         port_music_reopen();            /* at once, the piece carries on */
+        player_update();
         break;
     case O_SOUNDFONT: {                 /* each .sf2 / .dls / .sbk in Music/, Windows' gm.dls */
         static char fonts[32][64];
@@ -619,6 +631,9 @@ static void opt_change(int i, int dir)
             port_music_reopen();
         break;
     }
+    case O_PLAYLIST:
+        player_choose(dir);
+        break;
     case O_PACK: {                      /* Off, then each folder and zip in Music/ */
         static char packs[32][64];
         int n = port_music_packs(packs, 32), k, cur = -1;
@@ -804,8 +819,10 @@ static void blit(const GaBitmap *b, int x, int y)  /* 0 is see-through */
  * buttons (one for each value, the chosen one orange), a slider, a picker (arrows either side), a
  * preview picture, a button.  The values are options.c's (O_), screen.c's (S_), the game's own
  * (sound) or the pages */
-enum { G_END, G_PANEL, G_BUTTONS, G_SLIDER, G_HEADER, G_PICK, G_PREVIEW, G_PRESS, G_BOX };
-enum { SRC_OPT, SRC_SCR, SRC_GAME, SRC_PAGE, SRC_MODS, SRC_BOX };
+enum { G_END, G_PANEL, G_BUTTONS, G_SLIDER, G_HEADER, G_PICK, G_PREVIEW, G_PRESS, G_BOX, G_TRACK, G_ROWS, G_ASSIGNMENT };
+enum { SRC_OPT, SRC_SCR, SRC_GAME, SRC_PAGE, SRC_MODS, SRC_BOX, SRC_PLAYER, SRC_CUES };
+enum { C_OPEN, C_ON, C_SCOPE, C_CUE, C_POOL, C_CLEAR, C_FILE, C_TRACK, C_PAGE, C_ASSIGN, C_BACK, C_BROWSE };
+enum { TRACK_ROWS = 9, SHELL_SCOPE = 6 };
 enum { BX_KEYS, BX_CLOSE, BX_WEB, BX_GAME, BX_CAR, BX_PHOTO, BX_FREECAM, BX_REPLAYS };
 typedef struct {
     unsigned char kind, src, id, cols;  /* cols: buttons a row (0: all in one) */
@@ -892,14 +909,31 @@ static const Page pages[PG_KEYS] = {
         { { G_BUTTONS, SRC_SCR, S_MAP, 0, "Map smoothing", ONOFF },
           { G_BUTTONS, SRC_OPT, O_RADAR, 0, "Radar without MFD (experimental)", ONOFF }, { G_END } } },
     [PG_SOUND] = {
-        { { G_BUTTONS, SRC_OPT, O_MUSIC, 1, "Music", "General MIDI|SoundFont (AWE32)|OPL3 FM|OPL2 FM|Off" },
+        { { G_BUTTONS, SRC_OPT, O_MUSIC, 1, "Music", "General MIDI|SoundFont (AWE32)|OPL3 FM|OPL2 FM|Playlist|Winamp|Off" },
+          { G_PICK, SRC_OPT, O_PLAYLIST, 0, "Playlist file" },
+          { G_BUTTONS, SRC_CUES, C_BROWSE, 0, NULL, "Play files...|Play folder..." },
           { G_PICK, SRC_OPT, O_SOUNDFONT, 0, "SoundFont for AWE32" },
-          { G_PICK, SRC_OPT, O_PACK, 0, "Music pack" }, { G_END } },
+          { G_PICK, SRC_OPT, O_PACK, 0, "Music pack" },
+          { G_BUTTONS, SRC_CUES, C_OPEN, 0, NULL, "Assign music cues" }, { G_END } },
         { { G_BUTTONS, SRC_SCR, S_VIDEOS, 0, "Smooth videos", "Off|30 fps" },
           { G_BUTTONS, SRC_SCR, S_MOVIES, 0, "Movie size", "Classic|Fill screen" },
           { G_BUTTONS, SRC_GAME, GAME_SUIT, 0, "Suit speech", "Voice|Text" },
           { G_BUTTONS, SRC_GAME, GAME_DROP, 0, "Dropship speech", "Voice|Text" },
-          { G_BUTTONS, SRC_GAME, GAME_BRIEF, 0, "Briefings", "Video|Text" }, { G_END } } },
+          { G_BUTTONS, SRC_GAME, GAME_BRIEF, 0, "Briefings", "Video|Text" }, { G_PANEL },
+          { G_TRACK, SRC_PLAYER },
+          { G_BUTTONS, SRC_PLAYER, PLAYER_PREV, 0, NULL, "Prev|Play|Pause|Stop|Next" }, { G_END } } },
+    [PG_CUES] = {
+        { { G_BUTTONS, SRC_CUES, C_ON, 0, "Playlist overrides", ONOFF },
+          { G_PICK, SRC_CUES, C_SCOPE, 0, "Planet" },
+          { G_ROWS, SRC_CUES, C_CUE, 9, "Music cue" },
+          { G_ASSIGNMENT, SRC_CUES, C_POOL },
+          { G_BUTTONS, SRC_CUES, C_CLEAR, 0, NULL, "Remove shown track" }, { G_END } },
+        { { G_PICK, SRC_CUES, C_FILE, 0, "Playlist file" },
+          { G_BUTTONS, SRC_CUES, C_BROWSE, 0, NULL, "Browse files...|Add folder..." },
+          { G_ROWS, SRC_CUES, C_TRACK, TRACK_ROWS, "Tracks" },
+          { G_PICK, SRC_CUES, C_PAGE, 0, "Track page" },
+          { G_BUTTONS, SRC_CUES, C_ASSIGN, 0, NULL, "Add selected track" },
+          { G_BUTTONS, SRC_CUES, C_BACK, 0, NULL, "Back to Music & Movies" }, { G_END } } },
     [PG_MODS] = {
         { { G_PICK, SRC_OPT, O_MODSET, 0, "Mod set" },
           { G_PICK, SRC_SCR, S_CKPACK, 0, "Cockpit mod" },
@@ -916,7 +950,7 @@ static const Group boxes[] = { { G_BOX, SRC_BOX, BX_KEYS }, { G_BOX, SRC_BOX, BX
 static const char *page_help[PG_KEYS] = { "Controls, auto-aim, mouse, sound, difficulty", "Frame rate, 3D resolution, filters",
                                           "How far land and objects show, sky, water, trees",
                                           "Target label and camera, maps", "Music, music packs, movies, speech",
-                                          "Mod zips from the Mods folder" };
+                                          "Mod zips from the Mods folder", "Choose a planet and cue, then browse for music" };
 #define WEBSITE "https://cyber1on.github.io/terranova-freefall-site/"
 
 /* the preview pictures (built into tnfree, dist/Previews/<name>.jpg; see pic_get), one for each
@@ -989,10 +1023,227 @@ static int game_o_ok(void)
     return port_game_options_up || (!port_game_dialog_up && !port_game_typing && !port_missions_open);
 }
 
+/* The native table has six shell cues and five groups of eight mission
+ * cues. The NewHope night sequence shares entry 8 with daytime exploration. */
+static const char *const scopes[] = { "All planets", "NewHope", "Thatcher", "Saara", "Karros",
+                                      "Simulator", "Menus & loading" };
+static const char *const phases[] = { "Drop", "Exploration", "Peril", "Battle", "Peril to exploration",
+                                      "Battle to peril", "Victory", "Failure", "Night exploration" };
+static const char *const shell_cues[] = { "Startup", "Main menu", "Shell", "Base", "Loading intro", "Loading" };
+static int scope, phase = 1, selected_song = -1, song_count, song_page, assigned_pos;
+static const char *cue_error;
+static int picking_music, picking_slot, picking_folder, scanning_folder;
+static char music_notice[96];
+static Uint64 music_notice_until;
+
+static int phase_count(void) { return scope == SHELL_SCOPE ? 6 : scope == 1 ? 9 : 8; }
+
+static int cue_slot(int row)
+{
+    if (scope == SHELL_SCOPE) return row + 1;
+    if (scope == 0) return CUE_DEFAULT + row;
+    if (row == 8) return CUE_NIGHT;
+    return 7 + 8*(scope - 1) + row;
+}
+
+static int track_pages(void) { return song_count ? (song_count + TRACK_ROWS-1)/TRACK_ROWS : 1; }
+static void reset_track_page(void)
+{
+    song_count = cue_catalog_count();
+    song_page = 0;
+    selected_song = -1;
+    cue_error = NULL;
+}
+
+static void browse_cues(int dir)
+{
+    cue_browse(dir);
+    reset_track_page();
+}
+
+static int cue_running(void)
+{
+    return cue_enabled() && !player_active() && strcmp(port_music_mode, "off");
+}
+
+static void apply_cues(int on)
+{
+    cue_enable(on);
+    if (on && (player_active() || !strcmp(port_music_mode, "off"))) {
+        SDL_strlcpy(port_music_mode, cue_synth, sizeof port_music_mode);
+        port_music_reopen();
+        player_update();
+    }
+    port_music_pack_changed();
+    port_save_settings();
+}
+
+static void free_picks(char **files)
+{
+    if (files) for (int i = 0; files[i]; i++) SDL_free(files[i]);
+    SDL_free(files);
+}
+
+static void music_ready(const char *error, int added)
+{
+    picking_music = scanning_folder = 0;
+    music_notice_until = SDL_GetTicks() + 5000;
+    if (error) {
+        SDL_strlcpy(music_notice, error, sizeof music_notice);
+        return;
+    }
+    if (picking_folder)
+        snprintf(music_notice, sizeof music_notice, picking_slot ? "Added %d new tracks to this cue" :
+                 "Queued %d tracks from folder", added);
+    if (picking_slot) {
+        reset_track_page();
+        if (added) {
+            assigned_pos = cue_count(picking_slot)-1;
+            apply_cues(1);
+            return;
+        }
+    } else {
+        if (strcmp(port_music_mode,"playlist")) {
+            cue_remember_synth();
+            SDL_strlcpy(port_music_mode,"playlist",sizeof port_music_mode);
+            port_music_reopen();
+        }
+        player_update();
+    }
+    port_save_settings();
+}
+
+static void SDLCALL finish_music_pick(void *data)
+{
+    char **files = data;
+    if (!files) { music_ready("Could not open the picker", 0); return; }
+    if (!files[0]) picking_music = 0; /* Cancel */
+    else if (picking_folder) {
+        const char *error = music_pick_folder(picking_slot, files[0], music_ready);
+        if (error) music_ready(error, 0);
+        else scanning_folder = 1;
+    } else {
+        int added = 0;
+        const char *error = music_pick_files(picking_slot, (const char *const *)files, &added);
+        music_ready(error, added);
+    }
+    free_picks(files);
+}
+
+/* SDL may return the selection on a worker. Its strings expire on return. */
+static void SDLCALL music_picked(void *unused, const char *const *paths, int filter)
+{
+    (void)unused; (void)filter;
+    int n = 0;
+    while (paths && paths[n]) n++;
+    char **copy = paths ? SDL_calloc(n+1, sizeof *copy) : NULL;
+    for (int i = 0; copy && i < n; i++) {
+        copy[i] = SDL_strdup(paths[i]);
+        if (!copy[i]) { free_picks(copy); copy = NULL; }
+    }
+    if (!SDL_RunOnMainThread(finish_music_pick, copy, false)) free_picks(copy);
+}
+
+static void browse_music(int folder)
+{
+    static const SDL_DialogFileFilter filters[] = {
+        {"Music and playlists", "mid;midi;wav;mp3;ogg;flac;m3u;m3u8;pls"},
+        {"Songs", "mid;midi;wav;mp3;ogg;flac"},
+        {"MIDI", "mid;midi"},
+        {"Playlists", "m3u;m3u8;pls"}
+    };
+    if (picking_music) return;
+    picking_slot = page == PG_CUES ? cue_slot(phase) : 0;
+    picking_folder = folder;
+    picking_music = 1;
+    music_notice[0] = 0;
+    cue_error = NULL;
+    if (folder) SDL_ShowOpenFolderDialog(music_picked, NULL, SDL_GetKeyboardFocus(), NULL, false);
+    else SDL_ShowOpenFileDialog(music_picked, NULL, SDL_GetKeyboardFocus(), filters, SDL_arraysize(filters), NULL, true);
+}
+
+static void go_page(int pg);
+static void edit_cues(int id, int v)
+{
+    int slot = cue_slot(phase);
+    cue_error = NULL;
+    switch (id) {
+    case C_BROWSE: browse_music(v == 1); break;
+    case C_OPEN: go_page(PG_CUES); break;
+    case C_BACK: go_page(PG_SOUND); break;
+    case C_ON: apply_cues(v); break;
+    case C_CUE:
+        if (v < phase_count()) { phase = v; assigned_pos = 0; }
+        break;
+    case C_TRACK:
+        if (v < song_count) {
+            selected_song = v;
+            int pos = cue_find(slot, v);
+            if (pos >= 0) assigned_pos = pos;
+        }
+        break;
+    case C_CLEAR:
+        if (cue_remove(slot, assigned_pos)) {
+            if (assigned_pos >= cue_count(slot)) assigned_pos = 0;
+            if (cue_enabled()) port_music_pack_changed();
+            port_save_settings();
+        }
+        break;
+    case C_ASSIGN:
+        if (v == 1) {
+            int matched;
+            int added = cue_apply_map(&matched);
+            if (matched) {
+                assigned_pos = 0;
+                apply_cues(1);
+                snprintf(music_notice, sizeof music_notice, "Cue map applied. %d new, %d already assigned", added, matched-added);
+            } else SDL_strlcpy(music_notice, "No mapped files found on disk", sizeof music_notice);
+            music_notice_until = SDL_GetTicks() + 5000;
+        } else if (cue_assign(slot, selected_song)) {
+            assigned_pos = cue_count(slot) - 1;
+            apply_cues(1);
+        } else cue_error = "Cannot play that file";
+        break;
+    }
+}
+
+static void step_cues(int id, int dir)
+{
+    cue_error = NULL;
+    switch (id) {
+    case C_SCOPE:
+        scope = (scope + 7 + dir) % 7;
+        if (phase >= phase_count()) phase = 1;
+        assigned_pos = 0;
+        break;
+    case C_POOL: {
+        int n = cue_count(cue_source(cue_slot(phase)));
+        if (n) assigned_pos = (assigned_pos + n + dir) % n;
+        break;
+    }
+    case C_FILE: browse_cues(dir); port_save_settings(); break;
+    case C_PAGE: case C_TRACK:
+        if (track_pages() > 1) {
+            song_page = (song_page + track_pages() + (id == C_TRACK ? -dir : dir)) % track_pages();
+            selected_song = -1;
+        }
+        break;
+    case C_CUE:
+        phase = (phase + phase_count() - dir) % phase_count();
+        assigned_pos = 0;
+        break;
+    }
+}
+
 static int g_usable(const Group *g)
 {
     switch (g->src) {
+    case SRC_CUES:
+        if (g->id == C_CLEAR) return cue_count(cue_slot(phase)) > 0;
+        if (g->id == C_PAGE) return track_pages() > 1;
+        return 1;
     case SRC_OPT: return opt_usable(g->id);
+    case SRC_PLAYER: return player_active();
     case SRC_SCR: return port_screen_usable(g->id);
     case SRC_GAME: return port_game_option_allowed(g->id);
     case SRC_BOX: return g->id != BX_GAME || game_o_ok();
@@ -1032,7 +1283,8 @@ static int g_get(const Group *g)        /* the chosen button; -1 none */
         case GAME_SUIT: case GAME_DROP: return -1;              /* both can be lit (g_lit) */
         }
         return (int)port_game_option(g->id);
-    case SRC_PAGE: return page < PG_MODS ? page : -1;
+    case SRC_CUES: return g->id == C_ON ? cue_running() : -1;
+    case SRC_PAGE: return page == PG_CUES ? PG_SOUND : page < PG_MODS ? page : -1;
     case SRC_MODS: return page == PG_MODS ? 0 : -1;
     }
     return -1;
@@ -1052,6 +1304,8 @@ static int g_lit(const Group *g, int v)
 /* button v of g usable (Auto-aim's 20 px needs the Classic controls; Custom is no choice) */
 static int g_val_usable(const Group *g, int v)
 {
+    if (g->src == SRC_CUES && g->id == C_ASSIGN)
+        return v == 1 ? cue_has_map() : selected_song >= 0 && cue_find(cue_slot(phase), selected_song) < 0;
     if (g->src == SRC_OPT && g->id == O_AIM && v == 2)
         return !port_mouselook;
     if (g->src == SRC_OPT && g->id == O_PRESET && v == 3)
@@ -1059,14 +1313,16 @@ static int g_val_usable(const Group *g, int v)
     return 1;
 }
 
-static void go_page(int pg);
-
 static void g_set(const Group *g, int v)
 {
     int k;
     if (!g_usable(g) || !g_val_usable(g, v) || v < 0)
         return;
     switch (g->src) {
+    case SRC_CUES: edit_cues(g->id, v); break;
+    case SRC_PLAYER:
+        player_command(v);
+        break;
     case SRC_OPT:
         if (g->id == O_PRESET)
             apply_preset(2 - v);
@@ -1075,8 +1331,10 @@ static void g_set(const Group *g, int v)
         else if (g->id == O_MUSIC && v < NMUSIC) {
             /* straight to it: stepping there opened each music between (P132: the SoundFont's
              * synth loaded on the way from General MIDI to OPL3, the window stood still) */
+            cue_remember_synth();
             snprintf(port_music_mode, sizeof port_music_mode, "%s", music_modes[v]);
             port_music_reopen();
+            player_update();
         } else if (g->id == O_AIM)
             port_aim_box = v == 2 ? AIM_CLASSIC : v ? AIM_SMALL : 0;
         else
@@ -1162,6 +1420,8 @@ static int g_click(const Group *g)
 static void g_step(const Group *g, int dir, int wrap)
 {
     int lo, hi, step, n, v, k;
+    if (g->src == SRC_PLAYER) return;
+    if (g->src == SRC_CUES) { step_cues(g->id, dir); return; }
     if (g->kind == G_BUTTONS || g->kind == G_PICK)
         port_game_sound(g_click(g));
     switch (g->kind) {
@@ -1208,10 +1468,34 @@ static const char *g_help(const Group *g)
 {
     static char t[160];
     /* the button under the mouse: its own help (a slider, a list: -1, the value now) */
-    int v = g == hover_g && g->kind == G_BUTTONS ? hover_v : -1;
+    int v = g == hover_g && (g->kind == G_BUTTONS || g->kind == G_ROWS) ? hover_v : -1;
     if (v >= 0 && v == g_get(g))
         v = -1;
     switch (g->src) {
+    case SRC_CUES:
+        switch (g->id) {
+        case C_OPEN: return "Assign playlist tracks to the game's adaptive score";
+        case C_SCOPE: return "Planet assignments take priority over All planets";
+        case C_FILE: return "Click the name to browse any drive. Arrows cycle Music";
+        case C_BROWSE:
+            if (v == 1) return page == PG_CUES ? "Add songs in this folder and subfolders to this cue" :
+                                                  "Play songs in this folder and all subfolders";
+            return page == PG_CUES ? "Add songs to this cue or open a playlist to browse" :
+                                     "Play selected songs or a playlist from any drive";
+        case C_POOL: return "Browse the tracks that shuffle when this cue returns";
+        case C_CLEAR: return "Remove the shown track from this cue only";
+        case C_ON: return "Off keeps your assignments and restores the normal score";
+        case C_BACK: return "Return to the music settings";
+        case C_CUE: return "Stars mark your choices. Numbers show how many shuffle";
+        case C_TRACK: return v >= 0 && cue_song(v) ? cue_song(v) : "Choose a track from this playlist";
+        case C_ASSIGN:
+            if (v == 1) return "Assign all mapped tracks. Keep your existing picks";
+            if (cue_find(cue_slot(phase), selected_song) >= 0) return "Already added to this cue";
+            return "Add tracks to shuffle each time this cue returns";
+        default: return "Browse the tracks in this playlist";
+        }
+    case SRC_PLAYER:
+        return player_active() ? "Click Pause again to resume playback" : "Choose Playlist or Winamp to use these controls";
     case SRC_OPT:
         if (g->id == O_PRESET && preset_now() >= 0 && starting())
             return "Starting...";
@@ -1303,7 +1587,7 @@ static void g_title(const Group *g, char *t, size_t n)
 
 /* ------------------------------------------------------------------ drawing a page
  * Drawing also notes what is where (hits) and the groups that can be chosen */
-enum { H_VAL, H_SLIDER, H_PICK, H_ACT, H_KEY_TAB };
+enum { H_VAL, H_SLIDER, H_PICK, H_BROWSE, H_ACT, H_KEY_TAB };
 typedef struct { short x0, y0, x1, y1; const Group *g; short v; unsigned char what; } Hit;
 static Hit hits[200];
 static int nhits;
@@ -1357,14 +1641,16 @@ static int title(int x, int y, const char *t, int dim)
 
 static int draw_buttons(int x, int y, const Group *g)
 {
-    int n = count(g->vals), cols = g->cols ? g->cols : n, rows = (n + cols - 1) / cols, w = (184 - (cols - 1) * 3) / cols;
+    const char *values = g->src == SRC_CUES && g->id == C_ASSIGN && cue_has_map() ?
+                         "Add track|Apply cue map" : g->vals;
+    int n = count(values), cols = g->cols ? g->cols : n, rows = (n + cols - 1) / cols, w = (184 - (cols - 1) * 3) / cols;
     int i, sel = g_get(g), dis = !g_usable(g);
     char v[48];
     for (i = 0; i < n; i++) {
         int r = i / cols, c = i % cols, bx = x + c * (w + 3), bw = c < cols - 1 ? w : 184 - c * (w + 3), by = y + r * (BH + 3);
         int on = g->src == SRC_MODS ? BLUE_LIT : ORANGE, off = g->src == SRC_MODS ? BLUE : BROWN;
         int col = dis || !g_val_usable(g, i) ? DIM : WHITE;
-        nth(g->vals, i, v, sizeof v);
+        nth(values, i, v, sizeof v);
         int hov = col == WHITE && under(bx, by, bx + bw + 1, by + BH + 1);
         if (g->src == SRC_OPT && g->id == O_PRESET && i == 3) {  /* Custom: lit only when it is so */
             col = sel == 3 ? WHITE : DIM;
@@ -1393,7 +1679,12 @@ static int draw_pick(int x, int y, const Group *g)
 {
     char v[64];
     int dis = !g_usable(g);
-    if (g->src == SRC_OPT)
+    if (g->src == SRC_CUES) {
+        if (g->id == C_SCOPE) SDL_strlcpy(v, scopes[scope], sizeof v);
+        else if (g->id == C_FILE) SDL_strlcpy(v, music_list_label(1), sizeof v);
+        else if (g->id == C_POOL) SDL_strlcpy(v, cue_track(cue_source(cue_slot(phase)), assigned_pos), sizeof v);
+        else snprintf(v, sizeof v, "%d / %d", song_page+1, track_pages());
+    } else if (g->src == SRC_OPT)
         opt_value(g->id, v, sizeof v);
     else
         port_screen_value(g->id, v, sizeof v);
@@ -1402,7 +1693,8 @@ static int draw_pick(int x, int y, const Group *g)
     box(x + 21, y, x + 184 - 21, y + BH, dis ? BROWN : ORANGE);
     ctext(x + 21, x + 184 - 21, y + 3, v, dis ? DIM : under(x, y, x + 185, y + BH + 1) ? LIGHT : WHITE);
     hit(x, y, x + 20, y + BH + 1, g, -1, H_PICK);
-    hit(x + 21, y, x + 164, y + BH + 1, g, 1, H_PICK);
+    int browse = (g->src == SRC_OPT && g->id == O_PLAYLIST) || (g->src == SRC_CUES && g->id == C_FILE);
+    hit(x + 21, y, x + 164, y + BH + 1, g, 1, browse ? H_BROWSE : H_PICK);
     hit(x + 164, y, x + 185, y + BH + 1, g, 1, H_PICK);
     return y + BH + 3;
 }
@@ -1411,12 +1703,15 @@ static int group_h(const Group *g)
 {
     int n;
     switch (g->kind) {
+    case G_ROWS: return TH + 3 + g->cols * (BH + 3);
+    case G_ASSIGNMENT: return TH + 3 + BH + 3;
     case G_BUTTONS:
         n = count(g->vals);
         return (g->title ? TH + 3 : 0) + (n + (g->cols ? g->cols : n) - 1) / (g->cols ? g->cols : n) * (BH + 3);
     case G_PRESS: return BH + 3;
     case G_HEADER: return TH + 3;
     case G_PREVIEW: return 60;
+    case G_TRACK: return TH + 3 + 2 * BH + 3;
     case G_SLIDER: case G_PICK: return TH + 3 + BH + 3;
     }
     return 0;
@@ -1430,11 +1725,72 @@ static int panel_h(const Group *g)      /* the panel's groups up to G_PANEL / G_
     return h + 3 - GAP;
 }
 
+static int draw_cue_rows(int x, int y, const Group *g)
+{
+    int tracks = g->id == C_TRACK;
+    for (int i = 0; i < g->cols; i++, y += BH+3) {
+        char line[160];
+        int row = tracks ? song_page * TRACK_ROWS + i : i;
+        int lit = row == (tracks ? selected_song : phase);
+        if (tracks) {
+            const char *name = cue_song(row);
+            if (!name) {
+                if (!i) ctext(x, x+184, y+3, *cue_list ? "No supported tracks" : "Browse for songs", WHITE);
+                continue;
+            }
+            snprintf(line, sizeof line, "%s%d. %s", cue_find(cue_slot(phase), row) >= 0 ? "* " : "", row+1, name);
+        } else {
+            if (row >= phase_count()) continue;
+            int n = cue_count(cue_slot(row));
+            const char *label = scope == SHELL_SCOPE ? shell_cues[row] : phases[row];
+            if (n > 1) snprintf(line, sizeof line, "%s *%d", label, n);
+            else snprintf(line, sizeof line, "%s%s", label, n ? " *" : "");
+        }
+        box(x, y, x+184, y+BH, lit ? ORANGE : BROWN);
+        ctext(x, x+184, y+3, line, !lit && under(x,y,x+185,y+BH+1) ? ORANGE : WHITE);
+        hit(x, y, x+185, y+BH+1, g, row, H_VAL);
+    }
+    return y;
+}
+
 static int draw_group(int x, int y, const Group *g)
 {
     char t[96];
     int dis = !g_usable(g);
     switch (g->kind) {
+    case G_ASSIGNMENT: {
+        int slot = cue_slot(phase), source = cue_source(slot);
+        int n = cue_count(source);
+        const char *name = cue_track(source, assigned_pos);
+        if (n > 1) {
+            snprintf(t, sizeof t, "%s  %d / %d", source == slot ? "Shuffle" : "Inherited", assigned_pos+1, n);
+            add_order(g);
+            return draw_pick(x, title(x, y, cue_error ? cue_error : t, 0), g);
+        }
+        y = title(x, y, cue_error ? cue_error : name && source != slot ? "Inherited track" : "Assigned track", 0);
+        box(x, y, x+184, y+BH, BLACK);
+        ctext(x, x+184, y+3, name ? name : "Game soundtrack", name ? ORANGE : WHITE);
+        return y+BH+3;
+    }
+    case G_TRACK: {
+        char track[256];
+        player_status(t, sizeof t, track, sizeof track);
+        y = title(x, y, t, dis);
+        box(x, y, x + 184, y + 2 * BH, BLACK);
+        int split = 0, width = 0, col = dis ? DIM : ORANGE;
+        for (int i = 0; track[i]; i++) {
+            int glyph;
+            width += ga_glyph(&ofont, (unsigned char)track[i], &glyph);
+            if (width > 180) break;
+            if (track[i] == ' ') split = i;
+        }
+        if (width > 180 && split) {
+            track[split] = 0;
+            ctext(x, x + 184, y + 3, track, col);
+            ctext(x, x + 184, y + BH + 3, track + split + 1, col);
+        } else ctext(x, x + 184, y + BH / 2 + 3, track, col);
+        return y + 2 * BH + 3;
+    }
     case G_HEADER:
         return title(x, y, g->title, 0);
     case G_PREVIEW:
@@ -1460,6 +1816,7 @@ static int draw_group(int x, int y, const Group *g)
         y = title(x, y, t, dis && title_bg == BLACK);
     title_bg = BLACK;
     switch (g->kind) {
+    case G_ROWS: return draw_cue_rows(x, y, g);
     case G_BUTTONS: return draw_buttons(x, y, g);
     case G_SLIDER: return draw_slider(x, y, g);
     case G_PICK: return draw_pick(x, y, g);
@@ -1615,6 +1972,7 @@ static void preview_first(void)         /* a page's first group with pictures */
 static void go_page(int pg)
 {
     page = pg;
+    if (pg == PG_CUES) browse_cues(0);
     if (pg < PG_KEYS)
         last_page = pg;
     if (pg == PG_KEYS) {
@@ -1632,7 +1990,11 @@ static void draw_page(void)
     column(colx[1], pages[page].mid, -1);
     column(colx[2], pages[page].right, -1);
     h = hover_g ? hover_g : focus_g;
-    bottom(h ? g_help(h) : page_help[page], "KEY BINDINGS", "CLOSE");
+    const char *help = h ? g_help(h) : page_help[page];
+    if (scanning_folder) help = "Scanning folder and subfolders... Esc to cancel";
+    else if ((page == PG_SOUND || page == PG_CUES) && *music_notice && SDL_GetTicks() < music_notice_until)
+        help = music_notice;
+    bottom(help, "KEY BINDINGS", "CLOSE");
 }
 
 /* ------------------------------------------------------------------ the Keys page */
@@ -1946,8 +2308,9 @@ static void click(int x, int y, int button)
         drag = h->g;
         s_set_tick(h->g, (x - h->x0 - 3) / 6);
         break;
-    case H_PICK:
-        g_step(h->g, button == 3 ? -h->v : h->v, 1);
+    case H_BROWSE: case H_PICK:
+        if (h->what == H_BROWSE && button == 1) browse_music(0);
+        else g_step(h->g, button == 3 ? -h->v : h->v, 1);
         break;
     case H_ACT:
         if (h->g->kind == G_BOX)
@@ -2100,6 +2463,10 @@ static void open_screen(void)
 /* key, mouse: 1 when the event was the options screen's (the game must not see it) */
 int port_options_event(const SDL_Event *e)
 {
+    if (scanning_folder && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_ESCAPE)
+        music_cancel_folder();
+    if (picking_music && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP ||
+        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_WHEEL)) return 1;
     if (port_options_open && from_replay) return screen_event(e);
     static int o_held;                  /* an O this screen took: its release is this screen's too */
     if (page != PG_WELCOME && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_O) {

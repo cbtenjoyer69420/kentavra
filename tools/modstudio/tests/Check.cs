@@ -356,6 +356,8 @@ class Check
         Reject(() => Arsenal.Encode("Bad", true, new int[12]));
         Reject(() => Arsenal.Encode("No link", false, Arsenal.Launcher(0, -1), sprite));
         Reject(() => Tracks.Inspect(System.Text.Encoding.ASCII.GetBytes("fLaC"), ".flac"));
+        Assert(Tracks.Inspect(Audio.Wav(new byte[31 * 11025]), ".wav").Contains("11025 Hz"), "long WAV music");
+        Reject(() => Tracks.Inspect(Audio.Wav(new byte[0]), ".wav"));
         var menu = MenuEditor.EncodeLayout(new[] { new Rectangle(4, 454, 144, 24), new Rectangle(170, 440, 144, 24), new Rectangle(324, 440, 144, 24) }, new[] { "Options", "Missions", "Replays" });
         ToolPanel.SaveAsset(w, Path.Combine(w.dest, "Menu.kmn"), menu);
         Assert(menu.Length == 112, "legacy menu format");
@@ -760,6 +762,31 @@ class Check
         Assert(PoseEditor.SuitProfile(suit, 1).SequenceEqual(File.ReadAllBytes(suit)), "suit roundtrip");
         w.Activate(true);
         Assert(w.ActiveMod == Path.GetFileName(w.mod), "active mod");
+        var local = new ClientModSettings(w);
+        string localArt = Path.Combine(Path.GetDirectoryName(w.mod), "Local Art");
+        Directory.CreateDirectory(Path.Combine(localArt,"Resources","Music"));
+        Directory.CreateDirectory(Path.Combine(localArt,"PBA"));
+        File.Copy(Path.Combine(pba,"pose.krg"), Path.Combine(localArt,"PBA","pose.krg"));
+        File.Copy(suit,Path.Combine(localArt,"PBA","suit.txt"));
+        File.WriteAllBytes(Path.Combine(localArt,"Resources","Menu.kmn"),new byte[0]);
+        Reject(() => local.Set("weapons","Local Art"));
+        Reject(() => local.Set("music","../Other"));
+        byte[] originalSuit = File.ReadAllBytes(suit);
+        using (var client = new ClientMods(w))
+        {
+            var lists = client.Controls.OfType<ComboBox>().OrderBy(c => c.Top).ToArray();
+            lists[0].SelectedItem = lists[1].SelectedItem = lists[3].SelectedItem = "Local Art";
+            lists[2].SelectedItem = "Local Art";
+            lists[2].SelectedItem = Path.GetFileName(w.mod);
+            Screen(client,"client-mods");
+            client.Controls.OfType<Button>().Single(b => b.Text == "Save locally").PerformClick();
+        }
+        var savedLocal = new ClientModSettings(w);
+        Assert(savedLocal.Get("music") == "Local Art" && savedLocal.Get("menu") == "Local Art" &&
+            savedLocal.Get("skin." + Path.GetFileName(w.mod)) == "Local Art", "local overrides");
+        Assert(w.ActiveMod == Path.GetFileName(w.mod) && originalSuit.SequenceEqual(File.ReadAllBytes(suit)),
+            "preserve equipped suit and active resources");
+        Reject(() => local.Save());
         for (int modelId = 0; modelId < 11; modelId++)
             using (var sprites = new SuitSprites(w, modelId, null))
             {

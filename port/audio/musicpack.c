@@ -3,7 +3,7 @@
  * A pack is a folder in Music/ next to tnfree.exe (with --user, in that folder), or a zip file
  * there (Music/MyPack.zip, read as it is through modzip.c: the files at the zip's top or in one
  * folder in it; a folder of the same name comes first), holding OGG or
- * FLAC or MP3 files named after the game's music table entries (track07.ogg, track08.mp3, ...) or after
+ * FLAC, WAV or MP3 files named after the game's music table entries (track07.ogg, track08.mp3, ...) or after
  * the composer's MIDI soundtrack files (Nh1drop.mp3, Main.ogg, ...; the list is in
  * docs/modding/MUSIC-PACKS.md).  Names are matched without regard to case, spaces, '-' or '_'.
  * tnfree.ini music_pack=<folder> (or the options screen) chooses the pack; empty is off.  A
@@ -23,6 +23,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "miles_int.h"
+#include "music_player.h"
+#include "mod_catalog.h"
 #include "port.h"
 #include "platform.h"
 #include "sharp3d.h"
@@ -50,7 +52,9 @@ char port_music_dir[1024];              /* the Music folder */
 #define CHUNK 2048                      /* frames decoded at a time */
 
 struct MpTrack {
-    void *file;                         /* the compressed file */
+    void *file;                         /* compressed file, or decoded WAV samples */
+    Uint32 wav_frames, wav_pos;
+    ModMidi *midi;                      /* local Standard MIDI file */
     stb_vorbis *ogg;
     drmp3 mp3;
     drflac *flac;
@@ -62,6 +66,14 @@ struct MpTrack {
 
 static int decode(MpTrack *t, int16_t *out, int frames)
 {
+    if (t->wav_frames) {
+        int n = (int)SDL_min((Uint32)frames, t->wav_frames - t->wav_pos);
+        const int16_t *src = (const int16_t *)t->file + t->wav_pos * t->channels;
+        if (t->channels == 2) memcpy(out, src, 2 * n * sizeof *src);
+        else for (int i = 0; i < n; i++) out[2*i] = out[2*i+1] = src[i];
+        t->wav_pos += n;
+        return n;
+    }
     if (t->flac) {
         int n = (int)drflac_read_pcm_frames_s16(t->flac,frames,out);
         if (t->channels==1)
@@ -83,7 +95,9 @@ static int decode(MpTrack *t, int16_t *out, int frames)
 
 static void seek_start(MpTrack *t)
 {
-    if (t->flac)
+    if (t->wav_frames)
+        t->wav_pos = 0;
+    else if (t->flac)
         drflac_seek_to_pcm_frame(t->flac, 0);
     else if (t->is_mp3)
         drmp3_seek_to_pcm_frame(&t->mp3, 0);
@@ -122,19 +136,108 @@ static int refill(MpTrack *t)
     return 0;
 }
 
-static MpTrack *open_file(const char *path)
+/* Keep the source rate for the music mixer's existing resampler. Local
+ * WAVs go straight to SDL so a large PCM file isn't read into RAM twice. */
+static MpTrack *open_wave(const char *path, SDL_IOStream *io)
 {
-    size_t len;
-    void *data = port_mod_load(path, &len);     /* from the disk or the pack's zip */
+    SDL_AudioSpec spec;
+    Uint8 *pcm = NULL;
+    Uint32 bytes = 0;
+    if (!io || !SDL_LoadWAV_IO(io, true, &spec, &pcm, &bytes)) {
+        port_log("Music: cannot read WAV %s (%s)\n", path, SDL_GetError());
+        return NULL;
+    }
+    if ((spec.channels != 1 && spec.channels != 2) || spec.freq < 4000 || spec.freq > 192000 ||
+        !bytes || bytes > 256u*1024*1024) {
+        port_log("Music: expected mono or stereo WAV at 4-192 kHz in %s\n", path);
+        SDL_free(pcm);
+        return NULL;
+    }
+    if (spec.format != SDL_AUDIO_S16) {
+        SDL_AudioSpec dst = spec;
+        dst.format = SDL_AUDIO_S16;
+        Uint8 *converted = NULL;
+        int size = 0;
+        bool ok = SDL_ConvertAudioSamples(&spec, pcm, (int)bytes, &dst, &converted, &size);
+        SDL_free(pcm);
+        if (!ok || size <= 0) { SDL_free(converted); return NULL; }
+        pcm = converted;
+        bytes = (Uint32)size;
+    }
+    Uint32 frames = bytes / (sizeof(int16_t) * spec.channels);
+    MpTrack *t = frames ? SDL_calloc(1, sizeof *t) : NULL;
+    if (!t) { SDL_free(pcm); return NULL; }
+    t->file = pcm;
+    t->wav_frames = frames;
+    t->channels = spec.channels;
+    t->rate = spec.freq;
+    t->step = (uint32_t)(((uint64_t)t->rate << 16) / MIX_RATE);
+    return t;
+}
+
+/* Some MP3s carry a RIFF/WAVE wrapper (format tag 0x55). SDL's WAV
+ * reader handles PCM, so give the compressed data chunk to dr_mp3.
+ * Keep the allocation base in t->file for the lifetime of the decoder. */
+static const void *wave_mp3_data(const Uint8 *p, size_t size, size_t *payload_len)
+{
+    int mp3 = 0;
+    while (size >= 8) {
+        Uint32 n;
+        memcpy(&n, p+4, sizeof n);
+        n = SDL_Swap32LE(n);
+        if (n > size-8) break;
+        if (!memcmp(p, "fmt ", 4))
+            mp3 = n >= 2 && p[8] == 0x55 && p[9] == 0;
+        else if (mp3 && n && !memcmp(p, "data", 4)) {
+            *payload_len = n;
+            return p+8;
+        }
+        size_t step = 8 + n + (n & 1);
+        if (step > size) break;
+        p += step;
+        size -= step;
+    }
+    return NULL;
+}
+
+static MpTrack *decode_file(const char *path, void *data, size_t len)
+{
     MpTrack *t;
     int err = 0;
+    const void *mp3 = data;
+    size_t mp3_len = len;
 
     if (!data)
         return NULL;
+    if (len >= 12 && !memcmp(data, "RIFF", 4) && !memcmp((char *)data + 8, "WAVE", 4)) {
+        mp3 = wave_mp3_data((const Uint8 *)data + 12, len-12, &mp3_len);
+        if (!mp3) {
+            t = open_wave(path, SDL_IOFromConstMem(data, len));
+            SDL_free(data);
+            return t;
+        }
+    }
     t = SDL_calloc(1, sizeof *t);
+    if (!t) {
+        SDL_free(data);
+        return NULL;
+    }
     t->file = data;
-    if (len>=4 && !memcmp(data,"fLaC",4)) {
-        t->flac=drflac_open_memory(data,len,NULL);
+    /* Start dr_flac at the actual stream marker. A large ID3v2 cover
+     * before it can exceed the decoder's initial search window. */
+    const Uint8 *stream = data;
+    size_t remaining = len;
+    while (remaining >= 10 && !memcmp(stream, "ID3", 3)) {
+        if ((stream[6] | stream[7] | stream[8] | stream[9]) & 0x80) break;
+        size_t tagsize = ((size_t)stream[6] << 21) | ((size_t)stream[7] << 14) |
+                         ((size_t)stream[8] << 7) | stream[9];
+        tagsize += 10 + (stream[3] == 4 && (stream[5] & 0x10) ? 10 : 0);
+        if (tagsize > remaining) break;
+        stream += tagsize;
+        remaining -= tagsize;
+    }
+    if (remaining >= 4 && !memcmp(stream, "fLaC", 4)) {
+        t->flac=drflac_open_memory(stream,remaining,NULL);
         if (!t->flac || t->flac->channels>2 || t->flac->sampleRate<4000 || t->flac->sampleRate>192000) {
             port_log("Music pack: expected mono or stereo FLAC at 4–192 kHz in %s\n",path);
             mp_free(t);
@@ -146,7 +249,7 @@ static MpTrack *open_file(const char *path)
         stb_vorbis_info i = stb_vorbis_get_info(t->ogg);
         t->channels = i.channels;
         t->rate = (int)i.sample_rate;
-    } else if (drmp3_init_memory(&t->mp3, data, len, NULL)) {
+    } else if (drmp3_init_memory(&t->mp3, mp3, mp3_len, NULL)) {
         t->is_mp3 = 1;
         t->channels = (int)t->mp3.channels;
         t->rate = (int)t->mp3.sampleRate;
@@ -168,6 +271,39 @@ static MpTrack *open_file(const char *path)
     t->step = (uint32_t)(((uint64_t)t->rate << 16) / MIX_RATE);
     return t;
 }
+
+static MpTrack *open_file(const char *path)
+{
+    size_t len = 0;
+    void *data = port_mod_load(path, &len);
+    return decode_file(path, data, len);
+}
+
+MpTrack *mp_open_local(const char *path)
+{
+    SDL_PathInfo info;
+    size_t len = 0;
+    if (!SDL_GetPathInfo(path, &info) || info.type != SDL_PATHTYPE_FILE ||
+        !info.size || info.size > 256u * 1024 * 1024) return NULL;
+    const char *ext = strrchr(path, '.');
+    if (ext && !SDL_strcasecmp(ext, ".wav")) return open_wave(path, SDL_IOFromFile(path, "rb"));
+    if (ext && (!SDL_strcasecmp(ext, ".mid") || !SDL_strcasecmp(ext, ".midi"))) {
+        if (info.size > 16u*1024*1024) return NULL;
+        void *bytes = SDL_LoadFile(path, &len);
+        ModMidi *m = mod_midi_parse(bytes, len, 0);
+        SDL_free(bytes);
+        if (!m) return NULL;
+        MpTrack *t = SDL_calloc(1, sizeof *t);
+        if (!t) { mod_midi_free(m); return NULL; }
+        t->midi = m;
+        return t;
+    }
+    void *data = SDL_LoadFile(path, &len);
+    return decode_file(path, data, len);
+}
+
+ModMidi *mp_midi(MpTrack *t) { return t->midi; }
+int mp_ended(const MpTrack *t) { return t->midi ? t->midi->tick > t->midi->length : t->ended; }
 
 /* the composer's MIDI soundtrack names of the music table entries (as the database viewer) */
 static const char *const set_prefix[5] = { "NH", "Tha", "Sar", "Kar", "Sim" };
@@ -208,7 +344,7 @@ static void squash(const char *s, char *out, int size)
     out[n] = 0;
 }
 
-/* the file name's extension if it is .ogg, .flac or .mp3 (the name without it into base) */
+/* Match a supported music file and put its name without the extension into base. */
 static int audio_file(const char *name, char *base, int size)
 {
     const char *dot, *sl = pack_zip ? strrchr(name, '/') : NULL;
@@ -216,7 +352,8 @@ static int audio_file(const char *name, char *base, int size)
     if (sl)                             /* in a zip: the name without its folder */
         name = sl + 1;
     dot = strrchr(name, '.');
-    if (!dot || (SDL_strcasecmp(dot, ".ogg") && SDL_strcasecmp(dot, ".mp3") && SDL_strcasecmp(dot, ".flac")))
+    if (!dot || (SDL_strcasecmp(dot, ".ogg") && SDL_strcasecmp(dot, ".mp3") &&
+                 SDL_strcasecmp(dot, ".flac") && SDL_strcasecmp(dot, ".wav")))
         return 0;
     n = (int)(dot - name);
     if (n >= size)
@@ -303,37 +440,68 @@ static void scan_pack(void)
 }
 
 /* the pack's file for music table entry `entry` (sequence num), or NULL (no pack, no file) */
-MpTrack *mp_open(int entry, int num, int loop, ModMidi **midi, int *choice)
+MpTrack *mp_open(int entry, int num, int loop, ModMidi **midi, int *choice, unsigned *cue_choice)
 {
     char want[3][64], path[1400], a[256], b[256];
     MpTrack *t = NULL;
     int k, w, nw = 1;
 
+    /* Keep the original XMIDI clock and callbacks. Sustain the ambient and
+     * combat tracks until the game ends their cue, even with short songs. */
+    t = cue_open(entry, num, cue_choice);
+    if (t) {
+        int phase = entry >= 7 ? (entry - 7) % 8 : -1;
+        t->loop = loop || (phase >= 1 && phase <= 3);
+        if (t->midi) {
+            /* Adaptive MIDI runs on the same clock and output as MIDI mods. */
+            t->midi->loop = t->loop;
+            *midi = t->midi;
+            t->midi = NULL;
+            mp_free(t);
+            return NULL;
+        }
+        return t;
+    }
+    *cue_choice = 0;
+
     /* Choose once per prepared cue. An options change reuses the same
      * variant, without advancing the rotation or interrupting a MIDI. */
-    if (port_resource_dir[0] && entry >= 1 && entry <= 46) {
+    const char *roots[] = {mod_client_music, port_resource_dir};
+    for (int layer = 0; layer < 2 && !t && entry >= 1 && entry <= 46; layer++) {
+        const char *root = roots[layer];
+        if (!*root || (layer && !SDL_strcasecmp(root, roots[0]))) continue;
         static unsigned rotation[47];
-        static const char *ext[] = {"mid","ogg","mp3","flac"};
+        static const char *ext[] = {"mid","ogg","mp3","flac","wav"};
         int available[17], n = 0;
         if (*choice < 0) {
             for (int slot = 1; slot <= 16; slot++) {
-                for (int k = 0; k < 4; k++) {
-                    snprintf(path,sizeof path,"%s/Music/track%02d-%02d.%s",port_resource_dir,entry,slot,ext[k]);
+                for (int k = 0; k < (int)SDL_arraysize(ext); k++) {
+                    snprintf(path,sizeof path,"%s/Music/track%02d-%02d.%s",root,entry,slot,ext[k]);
                     if (port_mod_type(path) == 1) {
                         available[n++] = slot;
                         break;
                     }
                 }
             }
+            /* A client override owns just its cues. Leave other cues and
+             * their alternate rotation to the active resource mod. */
+            if (!layer && !n) {
+                int present = 0;
+                for (int k = 0; k < (int)SDL_arraysize(ext) && !present; k++) {
+                    snprintf(path,sizeof path,"%s/Music/track%02d.%s",root,entry,ext[k]);
+                    present = port_mod_type(path) == 1;
+                }
+                if (!present) continue;
+            }
             available[n++] = 0; /* original cue, or its primary override */
             *choice = available[rotation[entry]++ % n];
         }
         for (int slot = *choice; ; slot = 0) {
-            for (int k = midi ? 0 : 1; k < 4 && !t; k++) {
+            for (int k = midi ? 0 : 1; k < (int)SDL_arraysize(ext) && !t; k++) {
                 if (slot)
-                    snprintf(path,sizeof path,"%s/Music/track%02d-%02d.%s",port_resource_dir,entry,slot,ext[k]);
+                    snprintf(path,sizeof path,"%s/Music/track%02d-%02d.%s",root,entry,slot,ext[k]);
                 else
-                    snprintf(path,sizeof path,"%s/Music/track%02d.%s",port_resource_dir,entry,ext[k]);
+                    snprintf(path,sizeof path,"%s/Music/track%02d.%s",root,entry,ext[k]);
                 if (port_mod_type(path) != 1) continue;
                 if (k) t = open_file(path);
                 else {
@@ -388,7 +556,8 @@ void mp_seek_ms(MpTrack *t, unsigned long ms)
 {
     uint64_t frame = (uint64_t)ms * (uint64_t)t->rate / 1000, len;
 
-    len = t->flac ? t->flac->totalPCMFrameCount : t->is_mp3 ? drmp3_get_pcm_frame_count(&t->mp3) : stb_vorbis_stream_length_in_samples(t->ogg);
+    len = t->wav_frames ? t->wav_frames : t->flac ? t->flac->totalPCMFrameCount :
+          t->is_mp3 ? drmp3_get_pcm_frame_count(&t->mp3) : stb_vorbis_stream_length_in_samples(t->ogg);
     mp_rewind(t);
     if (len > 0 && frame >= len) {
         if (!t->loop) {
@@ -397,7 +566,9 @@ void mp_seek_ms(MpTrack *t, unsigned long ms)
         }
         frame %= len;
     }
-    if (t->flac)
+    if (t->wav_frames)
+        t->wav_pos = (Uint32)frame;
+    else if (t->flac)
         drflac_seek_to_pcm_frame(t->flac,frame);
     else if (t->is_mp3)
         drmp3_seek_to_pcm_frame(&t->mp3, frame);
@@ -409,6 +580,7 @@ void mp_free(MpTrack *t)
 {
     if (!t)
         return;
+    mod_midi_free(t->midi);
     if (t->flac)
         drflac_close(t->flac);
     else if (t->is_mp3)
@@ -432,6 +604,10 @@ void mp_render(MpTrack *t, int32_t *mix, int frames, int gain)
 {
     int i;
 
+    if (t->midi) {
+        playlist_synth_render(mix, frames, gain);
+        return;
+    }
     for (i = 0; i < frames && !t->ended; i++) {
         int l, r;
         while (t->pos + 1 >= t->n)

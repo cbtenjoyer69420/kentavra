@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
+#include "music_player.h"
 #include "cockpitpack.h"
 #include "arms.h"
 #include "keys.h"
@@ -4087,6 +4088,7 @@ int port_run(game_entry fn, int argc, char **argv)
         }
         while (SDL_PollEvent(&e))
             handle_event(&e);
+        player_update();
         if (script)
             run_script();
         if (warp_pending)
@@ -4138,6 +4140,7 @@ int port_run(game_entry fn, int argc, char **argv)
     }
     replay_shutdown();
     port_audio_shutdown();
+    player_shutdown();
     replay_renderer_gone();
     vsmooth_stop();
     port_gl_shutdown();
