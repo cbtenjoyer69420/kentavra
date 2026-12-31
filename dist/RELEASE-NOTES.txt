@@ -1,5 +1,19 @@
-TERRA NOVA: FREEFALL - RELEASE NOTES
-====================================
+KENTAVRA - RELEASE NOTES
+========================
+
+1.0.1 - DIEGOCAR
+----------------
+This build is a work in progress. Back up your saves and mods first.
+
+- In a mission, press O and choose Spawn DiegoCar. Press F to get in
+  or out, G to switch cameras and Left Shift to boost. Fire your suit
+  weapon while driving or ram a target at speed.
+- Bring up to three squadmates along. In the driver's seat, press F4
+  and choose F6 Board car. The squad must be within 20 metres.
+- Watch a drive from different angles in mission replays.
+- Mod Studio adds live pose mirroring and 3D part imports.
+- This update fixes terrain rendering issues and stops the looping
+  head servo sound during Plus mouselook.
 
 1.0.0 - INITIAL RELEASE
 -----------------------

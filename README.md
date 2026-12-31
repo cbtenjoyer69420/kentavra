@@ -5,7 +5,7 @@
 
 Kentavra is a development fork of [Replica-/terranova-freefall](https://github.com/Replica-/terranova-freefall/tree/414ddcdbf80d4f277293453817c16dfee2f9b239), built on [Cyber1on's Terra Nova Freefall](https://github.com/Cyber1on/terranova-freefall). It runs **Terra Nova: Strike Force Centauri** on Windows. You need your own English v1.09 Steam or GOG installation.
 
-- [Build the source](#building) or use the packaged Windows artifact from this fork's GitHub Actions. The executable is still named `tnfree.exe`.
+- [Download Kentavra for Windows](https://github.com/cbtenjoyer69420/kentavra/releases/tag/v1.0.1) or [build the source](#building). The executable is still named `tnfree.exe`.
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 - [Add pilots, weapons, projectiles, MIDI, FLAC and animated suits or edit menus and RES archives](docs/modding/MOD-STUDIO.md) with [Kentavra Mod Studio](tools/modstudio). Use `--mod NAME` or `--mod off` to select a resource folder for one run.
@@ -207,6 +207,8 @@ During a mission, **Alt+F** opens live freecam. The battle continues and your pi
 By default, move the mouse to look, use **WASD** to fly, **Space / Ctrl** to rise or descend, **Shift** for a boost and the wheel to set speed. **Q / E** rolls the camera and **Z / C** narrows or widens the field of view. **R** resets to the pilot's eye. **Enter** saves a clean PNG. **V** films a camera move.
 
 ### DiegoCar
+
+Watch the same run [from the roadside](docs/images/diegocar-roadside.gif) or [from above](docs/images/diegocar-overlook.gif).
 
 **O → Gameplay → DiegoCar** controls whether you can spawn a car. It starts on. Switching it off hides the spawn button, lets everyone out and removes the car when play resumes. **Car tree collision** starts off and affects only the car. Both settings are saved.
 
