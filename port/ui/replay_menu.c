@@ -579,12 +579,14 @@ static void check_mods(void)
         if (j==i && !port_pba_read(name,&spec))
             snprintf(missing[missing_count++],96,"%s    /    Suit",name);
     }
-    /* Older V10 recordings also named four optional visual packs. */
-    const char *name=movie.tape.packs[0];
-    if (*name) {
-        if (!mod_has_resources(name))
-            snprintf(missing[missing_count++],96,"%s    /    Resources",name);
-        else if (mod_has_shared_resources(name) && SDL_strcasecmp(name,mod_shared_name))
+    for (int i=0;i<5;i++) {
+        const char *name=movie.tape.packs[i];
+        if (!*name) continue;
+        char dir[1300];
+        if (i) port_pack_dir(replay_pack_kind[i],name,dir,sizeof dir);
+        if (i ? port_mod_type(dir)!=2 : !mod_has_resources(name))
+            snprintf(missing[missing_count++],96,"%s    /    %s",name,replay_pack_kind[i]);
+        else if (!i && SDL_strcasecmp(name,port_resource_name))
             snprintf(missing[missing_count++],96,"%s    /    Resources inactive",name);
     }
 }

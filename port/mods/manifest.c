@@ -6,7 +6,6 @@
 #include "sharp3d.h"
 #include "mod_catalog.h"
 #include "platform.h"
-#include "port.h"
 #include "pba.h"
 extern char port_user_dir[1024];
 
@@ -95,93 +94,6 @@ int mod_has_resources(const char *set)
     char **contents=SDL_GlobDirectory(path,"*",0,&count);
     SDL_free(contents);
     return count>0;
-}
-
-/* Legacy active.txt can select a music or layout mod. Treat everything
- * else under Resources conservatively, including unrecognised folders. */
-int mod_has_shared_resources(const char *set)
-{
-    if (!set || !pba_name_valid(set) || !SDL_strcasecmp(set,"off")) return 0;
-    char path[1200];
-    snprintf(path,sizeof path,"%s/%s/Resources",port_mods_dir,set);
-    int count=0;
-    char **names=SDL_GlobDirectory(path,"*",0,&count);
-    if (!names) return 1;
-    int shared=0;
-    for (int i=0;i<count;i++)
-        if (SDL_strcasecmp(names[i],"Music") && SDL_strcasecmp(names[i],"Menu.kmn")) {
-            shared=1;
-            break;
-        }
-    SDL_free(names);
-    return shared;
-}
-
-char mod_client_music[1200], mod_client_menu[1200], mod_shared_name[64];
-static char client_settings[16385];
-
-static int client_choice(const char *key, char name[64])
-{
-    size_t n=strlen(key);
-    for (const char *p=client_settings; *p; p+=strspn(p,"\r\n")) {
-        const char *line=p;
-        p+=strcspn(p,"\r\n");
-        size_t len=(size_t)(p-line);
-        if (len<=n+1 || len>n+64 || line[n]!='=' || SDL_strncasecmp(line,key,n)) continue;
-        memcpy(name,line+n+1,len-n-1);
-        name[len-n-1]=0;
-        return pba_name_valid(name) && SDL_strcasecmp(name,"off");
-    }
-    return 0;
-}
-
-/* The caller only reads renderer assets from this folder. Suit profiles,
- * weapon defaults and exhaust emitters always come from the equipped kit. */
-int mod_client_skin(const char *suit, char skin[64])
-{
-    char key[80], path[1200];
-    if (!pba_name_valid(suit)) return 0;
-    snprintf(key,sizeof key,"skin.%s",suit);
-    if (!client_choice(key,skin) || !SDL_strcasecmp(suit,skin)) return 0;
-    snprintf(path,sizeof path,"%s/%s/PBA",port_mods_dir,skin);
-    if (port_mod_type(path)!=2) return 0;
-    char pose[1220];
-    snprintf(pose,sizeof pose,"%s/pose.krg",path);
-    if (port_mod_type(pose)==1) return 1;
-    int count=0;
-    char **png=SDL_GlobDirectory(path,"*.png",SDL_GLOB_CASEINSENSITIVE,&count);
-    SDL_free(png);
-    return count>0;
-}
-
-void mod_client_load(void)
-{
-    char path[1250], name[64];
-    client_settings[0]=mod_client_music[0]=mod_client_menu[0]=mod_shared_name[0]=0;
-    if (*port_resource_name && mod_has_shared_resources(port_resource_name))
-        SDL_strlcpy(mod_shared_name,port_resource_name,sizeof mod_shared_name);
-    port_log("Shared resources: %s\n",*mod_shared_name ? mod_shared_name : "off");
-    snprintf(path,sizeof path,"%s/client.ini",port_mods_dir);
-    SDL_PathInfo info;
-    if (!SDL_GetPathInfo(path,&info) || info.type!=SDL_PATHTYPE_FILE ||
-        !info.size || info.size>=sizeof client_settings) return;
-    size_t size;
-    char *data=SDL_LoadFile(path,&size);
-    if (!data) return;
-    if (size<sizeof client_settings && !memchr(data,0,size))
-        SDL_strlcpy(client_settings,data,sizeof client_settings);
-    SDL_free(data);
-    if (client_choice("music",name)) {
-        snprintf(path,sizeof path,"%s/%s/Resources/Music",port_mods_dir,name);
-        if (port_mod_type(path)==2) {
-            snprintf(mod_client_music,sizeof mod_client_music,"%s/%s/Resources",port_mods_dir,name);
-            port_log("Client music: %s\n",name);
-        }
-    }
-    if (client_choice("menu",name)) {
-        snprintf(path,sizeof path,"%s/%s/Resources/Menu.kmn",port_mods_dir,name);
-        if (port_mod_type(path)==1) SDL_strlcpy(mod_client_menu,path,sizeof mod_client_menu);
-    }
 }
 
 /* Visibility only affects Mission Outfitting. Replay assets remain available. */

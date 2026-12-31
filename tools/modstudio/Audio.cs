@@ -69,12 +69,10 @@ static class Audio
         }
     }
 
-    // Music keeps its original PCM. Only speech is converted to 11025 Hz.
-    public static int WaveInfo(byte[] b, out int rate, out int ch, out int bits, out int len)
+    public static byte[] ReadWave(byte[] b)
     {
-        Res.Check(b.Length >= 12 && Res.I(b, 0) == 0x46464952 && Res.I(b, 8) == 0x45564157, "Choose a PCM WAV file.");
-        rate = ch = bits = len = 0;
-        int p = 0;
+        Res.Check(Res.I(b, 0) == 0x46464952 && Res.I(b, 8) == 0x45564157, "Choose a PCM WAV file.");
+        int rate = 0, ch = 0, bits = 0, p = 0, len = 0;
         for (int a = 12; a <= b.Length - 8;)
         {
             int id = Res.I(b, a), n = Res.I(b, a + 4);
@@ -99,14 +97,6 @@ static class Audio
         }
 
         Res.Check(p > 0 && rate >= 4000 && rate <= 192000 && (ch == 1 || ch == 2) && (bits == 8 || bits == 16 || bits == 24 || bits == 32), "Use mono or stereo 8–32 bit PCM WAV.");
-        Res.Check(len >= bits / 8 * ch, "Empty WAV file.");
-        return p;
-    }
-
-    public static byte[] ReadWave(byte[] b)
-    {
-        int rate, ch, bits, len;
-        int p = WaveInfo(b, out rate, out ch, out bits, out len);
         int stride = bits / 8 * ch, frames = len / stride;
         Res.Check(frames > 0 && frames <= 30 * rate, "Choose a line under 30 seconds.");
         var dst = new byte[(int)Math.Round(frames * 11025.0 / rate)];

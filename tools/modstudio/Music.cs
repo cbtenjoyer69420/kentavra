@@ -20,8 +20,7 @@ class Tracks : ToolPanel
         ".mid",
         ".ogg",
         ".mp3",
-        ".flac",
-        ".wav"
+        ".flac"
     };
     public static string Track(Workspace w, int number, int slot, string ext)
     {
@@ -46,13 +45,6 @@ class Tracks : ToolPanel
     public static string Inspect(byte[] b, string ext)
     {
         Res.Check(b.Length >= 4, "Empty recording.");
-        if (ext == ".wav")
-        {
-            int rate, channels, bits, length;
-            Audio.WaveInfo(b, out rate, out channels, out bits, out length);
-            return "WAV   ·   " + rate + " Hz   ·   " + bits + " bit   ·   " + (channels == 1 ? "mono" : "stereo");
-        }
-
         if (ext == ".flac")
         {
             Res.Check(b.Length > 42 && Encoding.ASCII.GetString(b, 0, 4) == "fLaC" && (b[4] & 127) == 0 && Big(b, 5, 3) == 34, "Expected a native FLAC stream.");
@@ -103,7 +95,7 @@ class Tracks : ToolPanel
     {
         ws = w;
         LabelAt("GAME CUE", 14, 8, 362);
-        LabelAt("VERSIONS    /    MIDI, WAV, OGG, MP3 or FLAC", 436, 8, 452);
+        LabelAt("VERSIONS    /    MIDI, OGG, MP3 or FLAC", 436, 8, 452);
         list = Put(new ListBox { BackColor = PanelColor, ForeColor = Light, IntegralHeight = false }, 20, 50, 400, 508);
         versions = Put(new ListBox { BackColor = PanelColor, ForeColor = Light, IntegralHeight = false }, 440, 50, 462, 331);
         detail = LabelAt("", 437, 387, 468, 65);
@@ -205,7 +197,7 @@ class Tracks : ToolPanel
         int i = list.SelectedIndex;
         int slot = add ? Enumerable.Range(1, 16).FirstOrDefault(k => Existing(i, k) == null) : 0;
         Res.Check(!add || slot > 0, "All 16 alternates are in use.");
-        string file = OpenPath("MIDI, WAV, OGG, MP3, FLAC|*.mid;*.midi;*.wav;*.ogg;*.mp3;*.flac");
+        string file = OpenPath("MIDI, OGG, MP3, FLAC|*.mid;*.midi;*.ogg;*.mp3;*.flac");
         if (file == null)
             return;
         var ext = Path.GetExtension(file).ToLowerInvariant();

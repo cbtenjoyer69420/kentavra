@@ -3,7 +3,7 @@
 static struct {
     char names[128][64], next[64], notice[128];
     ModInfo info;
-    int n, row, manifest, suit, hidden, resources, visuals, shared, arms;
+    int n, row, manifest, suit, hidden, resources, visuals;
 } browser;
 
 static void browse_row(int row)
@@ -22,13 +22,10 @@ static void browse_row(int row)
     browser.suit=pba_name_valid(name) && port_pba_read(name,&suit);
     browser.hidden=browser.suit && mod_suit_hidden(name);
     browser.resources=mod_has_resources(name);
-    browser.shared=browser.resources && mod_has_shared_resources(name);
-    browser.visuals=browser.arms=0;
+    browser.visuals=0;
     for (int i=1;i<5;i++)
-        if (port_mod_type(port_pack_dir(replay_pack_kind[i],name,path,sizeof path))==2) {
+        if (port_mod_type(port_pack_dir(replay_pack_kind[i],name,path,sizeof path))==2)
             browser.visuals=1;
-            if (i==2) browser.arms=1;
-        }
 }
 
 static void browse_refresh(void)
@@ -181,21 +178,11 @@ static void draw_mods(void)
         while (*desc==' ') desc++;
     }
     if (browser.suit) button(438,329,450,browser.hidden ? "1    Show suit in Outfitting" : "1    Hide suit from Outfitting",0);
-    if (browser.visuals) button(438,379,450,mod_visual_active(name) ? "2    Disable visual set" :
-        browser.arms ? "2    Apply visuals and arms" : "2    Apply local visuals",0);
+    if (browser.visuals) button(438,379,450,mod_visual_active(name) ? "2    Disable visual set" : "2    Apply visual set",0);
     if (browser.resources) button(438,429,450,SDL_strcasecmp(browser.next,name) ?
         "3    Use resources next launch" : "3    Disable resources next launch",0);
     if (!browser.resources && !browser.suit && !browser.visuals)
         label(438,355,18,GOLD,"No supported content found.");
-    char skin[64];
-    const char *status=browser.notice;
-    if (!*status && browser.arms) status="Arm packs can change where shots start.";
-    else if (!*status && browser.suit && mod_client_skin(name,skin)) {
-        snprintf(line,sizeof line,"Local skin    %s",skin);
-        status=line;
-    } else if (!*status && browser.shared) status="Shared resources. Visual packs stay local.";
-    else if (!*status && browser.suit) status="Suit stats and loadout affect gameplay.";
-    else if (!*status && (browser.resources || browser.visuals)) status="Client-only content";
-    mod_text(438,495,450,17,GOLD,status);
+    mod_text(438,495,450,17,GOLD,browser.notice);
     label(410,577,17,MUTED,"Up / Down    Select mod");
 }

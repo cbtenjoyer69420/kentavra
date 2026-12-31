@@ -9,7 +9,8 @@
 #include "replays.h"
 #include "drive.h"
 #include "sharp3d.h"
-#include "mod_catalog.h"
+#include "arms.h"
+#include "cockpitpack.h"
 #include "player_controls.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
@@ -27,7 +28,6 @@ static unsigned mismatches;
 int demo_writing, demo_reading;
 int port_ai_best_weapon;
 int port_ct_nav;
-int port_reap_rays;
 
 unsigned demo_position(void) { return position; }
 
@@ -80,7 +80,6 @@ void demo_setup(void)
      * Input replays carry the rule in a spare settings bit. */
     port_ai_best_weapon = 0;
     port_ct_nav = 0;
-    port_reap_rays = 0;
     drive_mission_begin();
     arsenal_reset();
     port_pba_reset_motion();
@@ -110,7 +109,6 @@ void demo_setup(void)
         port_pba_active = demo_movie.tape.pba;
         port_ai_best_weapon = !!(demo_movie.tape.ticks[0].settings & DEMO_AI_BEST_WEAPON);
         port_ct_nav = !!(demo_movie.tape.ticks[0].settings & DEMO_CT_NAV);
-        port_reap_rays = !!(demo_movie.tape.ticks[0].look_mode & DEMO_REAP_RAYS);
         DemoInfo *d = &demo_movie.tape.info;
         port_log("TN.REC playback: %u steps, %u bytes, squad %u\n",d->steps,d->bytes,d->members);
         /* Restore the roster, never pointers, filenames or script handles. */
@@ -143,13 +141,14 @@ void demo_setup(void)
     tracking = !game_replay_flag_c && !game_replay_flag_d && !game_replay_req_rec && !game_replay_req_play;
     port_ai_best_weapon = tracking;
     port_ct_nav = tracking;
-    port_reap_rays = tracking;
     replay_arm(tracking && replay_auto());
     if (!tracking) return;
-    /* The four legacy visual slots stay empty. The replay viewer uses its
-     * own local packs and skin preferences with the recorded suit profile. */
-    memset(t->packs,0,sizeof t->packs);
-    SDL_strlcpy(t->packs[0],mod_shared_name,sizeof t->packs[0]);
+    const char *packs[] = {port_resource_name,port_ck_pack,port_arms_pack,port_fx_pack,port_obj_pack};
+    for (int i=0; i<5; i++) {
+        const char *name=packs[i];
+        if (strpbrk(name,"/\\:") || !strcmp(name,".") || !strcmp(name,"..")) name="";
+        SDL_strlcpy(t->packs[i],name,sizeof t->packs[i]);
+    }
     /* Outfitting overrides only the occupied slots on this deployment. */
     for (int i = 0; i < PBA_MEMBERS && i < game_391E4C; i++)
         t->pba.member[i] = port_pba_next.member[i];
@@ -215,8 +214,7 @@ void demo_begin_tick(void)
         t->ticks = q;
     }
     t->ticks[t->info.steps] = (DemoTick){.ticks=tn_ticks, .ticks2=tn_ticks2,
-        .rng=game_rnd_text->curr, .radio=rnd_stream_35B48C.curr,
-        .look_mode=port_look_mode | (port_reap_rays ? DEMO_REAP_RAYS : 0),
+        .rng=game_rnd_text->curr, .radio=rnd_stream_35B48C.curr, .look_mode=port_look_mode,
         .settings=(port_ai_best_weapon ? DEMO_AI_BEST_WEAPON : 0) |
                   (port_ct_nav ? DEMO_CT_NAV : 0) |
                   (port_highfps_fix ? DEMO_FAST : 0) | (port_smooth_fps ? DEMO_SMOOTH : 0) |
@@ -272,7 +270,7 @@ int demo_look(int *turn, int *look, int head)
         t->head = (t->head&~1) | !!head;
         /* Save the states sampled by this physics tick, even if an input
          * event arrived between demo_begin_tick and CtrlApplySlots. */
-        t->look_mode = (t->look_mode & ~3) | port_look_mode;
+        t->look_mode = (t->look_mode&12) | port_look_mode;
         if (port_run_held) t->settings |= DEMO_RUN;
         else t->settings &= ~DEMO_RUN;
     }

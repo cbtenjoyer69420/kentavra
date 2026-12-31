@@ -888,16 +888,11 @@ static int SDLCALL load_thread(void *unused)
             for (int j = 0; j < i; j++)
                 if (!SDL_strcasecmp(name, want_kit.member[j].name)) wearer[i] = wearer[j];
             if (wearer[i]) continue;
-            char dir[1200], skin[64];
+            char dir[1200];
             int pixels = 0;
             port_pack_dir("PBA", name, dir, sizeof dir);
             wearer[i] = &squad_art[i];
-            char path[1240], jet_path[1240];
-            snprintf(jet_path,sizeof jet_path,"%s/jets.kjt",dir);
-            if (mod_client_skin(name,skin)) {
-                snprintf(dir,sizeof dir,"%s/%s/PBA",port_mods_dir,skin);
-                port_log("Client skin: %s uses art from %s\n",name,skin);
-            }
+            char path[1240];
             size_t size;
             for (int state = 0; state < PBA_CLIPS; state++) {
                 snprintf(path, sizeof path, "%s/%s", dir, clip_files[state]);
@@ -910,8 +905,9 @@ static int SDLCALL load_thread(void *unused)
             }
             for (int state = 0; state < EXTRA_GROUPS; state++)
                 load_extras(i,state,dir,name);
-            if (port_mod_type(jet_path) == 1) {
-                unsigned char *bytes = port_mod_load(jet_path, &size);
+            snprintf(path, sizeof path, "%s/jets.kjt", dir);
+            if (port_mod_type(path) == 1) {
+                unsigned char *bytes = port_mod_load(path, &size);
                 int ok = bytes && size <= 5 + 6*PBA_JETS && port_pba_decode_jets(&jets[i], bytes, (unsigned)size);
                 if (!ok) invalid_clips++;
                 port_log("PBA: %s %s jets.kjt\n", name, ok ? "loaded" : "ignored invalid");

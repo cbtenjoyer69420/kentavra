@@ -9,7 +9,6 @@ Kentavra is a development fork of [Replica-/terranova-freefall](https://github.c
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 - [Add pilots, weapons, projectiles, MIDI, FLAC and animated suits or edit menus and RES archives](docs/modding/MOD-STUDIO.md) with [Kentavra Mod Studio](tools/modstudio). Use `--mod NAME` or `--mod off` to select a resource folder for one run.
-- Choose **File → Client-only mods** in Studio for [local suit art, music and menu layouts](docs/modding/MOD-STUDIO.md#client-only-mods). These choices leave the active gameplay resources in place.
 - [Try the CrabTank example mod](examples/README.md). The Windows package includes **CrabTank** and **CrabTank Low**. Pick either suit in **Mission Outfitting** for yourself or a squadmate.
 
 **CrabTank credits.** Nintendo created *Splatoon 3* and the original Crab Tank design, model, textures and animations. This is an unofficial fan adaptation for Kentavra.
@@ -121,7 +120,7 @@ Freefall is not an emulator and does not need DOSBox. The game's program was tur
 - **Picture:** widescreen with 16:9 cockpits and goggles for every suit, sharp 3D up to 6 times the original resolution, up to 144 game frames a second, longer terrain and object distances, true colour sky and fog, water reflection and ripples, sharp maps, a science-fiction infrared view, screen filters (smooth edges, CRT, scanlines).
 - **Controls:** mouse look, a second controls style with its own key bindings, auto-aim, keys you can rebind, a new help screen.
 - **Optional Freefall Mod Pack:** new cockpits with a helmet that moves as you turn, your suit's arms, new explosions and effects, trees, bushes and rocks. Every mod is one zip file in the `Mods` folder, and you can make your own: [docs/modding/](docs/modding/).
-- **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG, FLAC, WAV or MP3 packs play too. [Control Winamp or play local playlists](#winamp-and-playlists).
+- **Music:** the soundtrack recorded as MP3 by Rich "Weeds" Nagel, SoundFont music (GeneralUser GS, and the game's own AWE32 bank), the Sound Blaster's FM music through an OPL3 emulator, General MIDI. Your own OGG, FLAC or MP3 packs play too.
 - **Menus and tools:** an options screen in the game's own style, a Mission Selector, a built-in benchmark, movies smoothed to 30 pictures a second. [Replays and filming](#replays-and-filming) lets you play back a mission, fly the camera and save 1080p clips.
 - **48 bugs of the original game fixed**, each one documented: [docs/BUGS.md](docs/BUGS.md).
 
@@ -153,27 +152,6 @@ The most useful command-line options (the full list is in the player guide):
 | `--check` | Only load and check the original data, then exit |
 
 Please attach `tnfree.log` when you report a problem.
-
-## Winamp and playlists
-
-Open **O → Music & Movies → Assign music cues** to keep Terra Nova's adaptive score. Browse any local drive for MIDI (`.mid` or `.midi`), WAV, MP3, Ogg Vorbis or FLAC. Songs stay in their original folders.
-
-1. Choose **All planets** for a shared default or select **NewHope**, **Thatcher**, **Saara**, **Karros** or **Simulator**. **Menus & loading** covers the main menu, base and loading music.
-2. Choose a cue such as **Exploration**, **Peril** or **Battle**. **Add folder** adds songs from a folder and all its subfolders. **Browse files** adds selected songs or opens one M3U, M3U8 or PLS playlist for **Add selected track**. Adding songs enables overrides and returns to your previous game synthesizer (OPL3 if none was saved).
-3. Add more tracks to the same cue, even from different playlists. The game shuffles them automatically as that cue returns. Use the **Shuffle** arrows to review the list and **Remove shown track** to take one out. Turn **Playlist overrides** off to keep your choices while listening to the normal score.
-
-The game controls cue changes, fades and timing. Each list cycles through its playable tracks before repeating. Short exploration, peril and battle tracks loop until the cue changes. Planet choices take priority over **All planets**. NewHope's **Night exploration** falls back to its regular exploration list. If no assigned track plays, the game tries the shared list, then the usual music mod, pack or game score. [More about cue timing](docs/modding/MUSIC-PACKS.md).
-
-For continuous playback independent of mission events, choose one of the two player modes under **Music**. Both replace the score while keeping speech and sound effects.
-
-- **Winamp** controls a running Windows desktop player. Open Winamp and load your queue there. Kentavra shows the window title and playback state. Use Winamp's own volume control. Switching away or quitting Kentavra leaves Winamp running.
-- **Playlist** plays your files without Winamp. Click **Play folder** to queue an entire folder tree in path order, or **Play files** to choose songs or one playlist. Both switch to Playlist mode. Relative entries start beside the playlist. The **Playlist file** arrows cycle through playlists in Kentavra's `Music` folder. Missing files are skipped and the queue repeats. Adjust **Gameplay → Music volume**.
-
-Standard MIDI Files in formats 0 and 1 work in both modes. Adaptive cues use your game synth. If you switch from SoundFont mode, Playlist uses your selected bank when available. Otherwise it uses the Windows GM bank or OPL3. For WAV, use mono or stereo PCM at 4–192 kHz.
-
-Use **Prev**, **Play**, **Pause**, **Stop** and **Next** under the track title. Click **Pause** again to resume.
-
-The launch options are `--music winamp` and `--music playlist`. Kentavra saves the mode and selected playlist in `tnfree.ini`.
 
 ## Controls
 

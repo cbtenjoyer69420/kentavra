@@ -19,8 +19,7 @@
  *   --music M   music output: opl3 (OPL3 FM synthesis, the Sound Blaster 16 / Pro 2 sound), opl2
  *               (OPL2 FM, the AdLib / Sound Blaster sound), gm (the system's General MIDI
  *               synthesizer), soundfont (the Sound Blaster AWE32 sound: FluidSynth with a
- *               SoundFont from the Music folder and the game's AWE32 bank), playlist, winamp
- *               or off; kept in tnfree.ini.  auto (the default) takes what the
+ *               SoundFont from the Music folder and the game's AWE32 bank) or off; kept in tnfree.ini.  auto (the default) takes what the
  *               game's sound setup chose and is saved as that; fm is opl3 (earlier builds)
  *   --fps N     at most N game frames a second (default 25, as on the PCs of its time); 0 = no
  *               limit.  Above 25 the projectile hit test is fixed so shots still hit (the
@@ -52,10 +51,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
-#include "music_player.h"
 #include "drive.h"
 #include "keys.h"
-#include "mod_catalog.h"
 #include "port.h"
 #include "screen.h"
 #include "sharp3d.h"
@@ -184,8 +181,6 @@ static void ini_write_dirs(const char *game, const char *cd)
     fprintf(f, "show_fps=%s\n", port_show_fps ? "on" : "off");
     fprintf(f, "smooth_videos=%s\n", port_smooth_videos ? "30" : "off");
     fprintf(f, "music_pack=%s\n", port_music_pack);
-    fprintf(f, "playlist=%s\n", player_list);
-    cue_save(f);
     if (port_soundfont[0])
         fprintf(f, "soundfont=%s\n", port_soundfont);
     port_keys_save(f);                  /* key. / advkey.<action>= lines, only the changed ones */
@@ -210,8 +205,7 @@ void port_save_settings(void)
 static int music_mode_ok(const char *m)
 {
     return !strcmp(m, "auto") || !strcmp(m, "fm") || !strcmp(m, "opl3") || !strcmp(m, "opl2") ||
-           !strcmp(m, "gm") || !strcmp(m, "soundfont") || !strcmp(m, "off") ||
-           !strcmp(m, "playlist") || !strcmp(m, "winamp");
+           !strcmp(m, "gm") || !strcmp(m, "soundfont") || !strcmp(m, "off");
 }
 
 /* ---------------------------------------------------------------- folder dialog */
@@ -367,7 +361,7 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc) {
             snprintf(music, sizeof music, "%s", argv[++i]);
             if (!music_mode_ok(music)) {
-                port_log("--music takes opl3, opl2, gm, soundfont, playlist, winamp, off or auto\n");
+                port_log("--music takes opl3, opl2, gm, soundfont, off or auto\n");
                 return 1;
             }
         } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
@@ -529,12 +523,6 @@ int main(int argc, char **argv)
     {                               /* music packs (musicpack.c): Music/<pack> */
         char v[128] = "x";
         snprintf(port_music_dir, sizeof port_music_dir, "%s/Music", own_dir);
-        ini_read("playlist", player_list, sizeof player_list);
-        FILE *settings = fopen(ini_path, "r");
-        cue_load(settings);
-        if (settings) fclose(settings);
-        if (SDL_getenv("FREEFALL_VIEWER") && SDL_getenv("FREEFALL_VIEWER_MUSIC"))
-            SDL_strlcpy(port_music_dir, SDL_getenv("FREEFALL_VIEWER_MUSIC"), sizeof port_music_dir);
         snprintf(port_mods_dir, sizeof port_mods_dir, "%s/Mods", own_dir);     /* mod packs (fxpack.c) */
         ini_read("music_pack", v, sizeof v);
         ini_old |= !strcmp(v, "x");
@@ -628,7 +616,6 @@ int main(int argc, char **argv)
     if (SDL_getenv("FREEFALL_VIEWER") && SDL_getenv("FREEFALL_VIEWER_MODS"))
         SDL_strlcpy(port_mods_dir,SDL_getenv("FREEFALL_VIEWER_MODS"),sizeof port_mods_dir);
     if (!port_resource_mod(port_mods_dir,resource_mod) && resource_mod) return 1;
-    mod_client_load();
     if (!mod_additions_load() && check) return 2;
     if (check && resource_mod && port_resource_dir[0]) {
         char dir[1200], path[1240];

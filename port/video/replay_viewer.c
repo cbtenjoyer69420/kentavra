@@ -288,7 +288,6 @@ void replay_viewer_start(const Replay *r)
         SDL_SetEnvironmentVariable(env,"FREEFALL_VIEWER",r->map,true);
         SDL_SetEnvironmentVariable(env,"FREEFALL_VIEWER_INI",port_replay_ini(),true);
         SDL_SetEnvironmentVariable(env,"FREEFALL_VIEWER_MODS",port_mods_dir,true);
-        SDL_SetEnvironmentVariable(env,"FREEFALL_VIEWER_MUSIC",port_music_dir,true);
         SDL_SetEnvironmentVariable(env,"FREEFALL_HIDDEN","1",true);
         SDL_SetEnvironmentVariable(env,"SDL_AUDIO_DRIVER","dummy",true);
         SDL_SetPointerProperty(p,SDL_PROP_PROCESS_CREATE_ARGS_POINTER,args);

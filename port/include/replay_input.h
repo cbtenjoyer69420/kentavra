@@ -6,9 +6,6 @@
 #include "pba.h"
 enum { DEMO_FAST = 1, DEMO_SMOOTH = 2, DEMO_ADVANCED = 4, DEMO_TARGET_CAM = 8, DEMO_RUN = 16,
        DEMO_AI_BEST_WEAPON = 32, DEMO_CT_NAV = 64, DEMO_CAR_SPAWN = 128 };
-/* look_mode bits 0..1 are the camera, 2..3 are car aim assist. */
-enum { DEMO_REAP_RAYS = 16 };
-extern int port_reap_rays;
 enum { DEMO_BOOST=256, DEMO_FIRE=512, DEMO_RAM=1024, DEMO_DRIVE_V2=2048, DEMO_TREES=4096,
        DEMO_LOCK=8192, DEMO_REMOVE=16384,
        DEMO_AIM_OFF=32768, DEMO_AIM_SMALL=65536, DEMO_AIM_CLASSIC=98304, DEMO_AIM_MASK=98304 };

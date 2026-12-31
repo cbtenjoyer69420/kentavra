@@ -1,24 +1,6 @@
 # Music packs
 
-Music packs can replace the game's FM or General MIDI score with Ogg Vorbis, FLAC, WAV or MP3 recordings. You can also assign local songs directly to game cues.
-
-## Assigning songs, folders and playlists
-
-In **O → Music & Movies → Assign music cues**, choose a planet and a cue. **Add folder** scans the chosen folder and its subfolders for songs, skipping directory links, playlists and duplicate assignments. Press Esc during the scan to cancel. **Browse files** lets you add one or more songs from any local drive or open one M3U, M3U8 or PLS file. Relative paths start beside that playlist. Pick a track on the right and click **Add selected track**. The arrows cycle through playlists in `Music`. Use the track page arrows or mouse wheel for long lists.
-
-You can mix MP3, Ogg Vorbis, FLAC, PCM WAV and Standard MIDI Files (`.mid` or `.midi`, formats 0 and 1). Adaptive MIDI uses the selected game synth. The game saves file paths in `tnfree.ini`. To include new songs in a folder, add it again. For continuous playback, use **Play folder** or **Play files** on the main **Music & Movies** page.
-
-PLS files may include a `KentavraCueN` key for each `FileN`. For example, `KentavraCue3=10` assigns the third file to NewHope Battle. In **Assign music cues**, open the PLS with **Browse files** and click **Apply cue map** to add all mapped songs. Existing picks stay in place, missing files are skipped and applying the same map twice does not duplicate songs. Simply opening the file leaves assignments untouched.
-
-Use the track numbers 1–46 in the table below, 47–54 for the eight **All planets** defaults in the same order as tracks 7–14, or 55 for NewHope Night exploration. Several files can share a cue.
-
-Each list shuffles automatically. When the game prepares the cue again, it picks a track it hasn't used this round. With two or more playable tracks, the first pick of a new round always differs from the last pick. Reopening the settings keeps the current track. Shuffling starts fresh when you restart the game.
-
-An asterisk marks direct assignments in both columns. Use the **Shuffle** arrows to browse the assigned tracks or click a starred song in the playlist. **Remove shown track** takes just that song out of the selected cue. You can also remove a missing file with the arrows.
-
-**All planets** supplies a shared list for each cue across NewHope, Thatcher, Saara, Karros and Simulator. Adding a song for one planet gives it a separate list. Remove its last song to use the shared list again. NewHope's night exploration falls back to its daytime exploration list. Edit inherited tracks at their source. **Menus & loading** covers entries 01–06.
-
-The game still directs transitions and fades. The chosen exploration, peril or battle track loops until the game changes the cue. Other tracks follow the cue's normal looping rules. If a file goes missing, the game tries other tracks for that cue, then inherited lists, then the normal mod, music pack or synthesizer. **Playlist overrides → Off** disables your assignments without erasing them. The separate **Winamp** and **Playlist** player modes play continuously outside this system.
+Terra Nova: Freefall can play OGG, FLAC or MP3 files in place of the game's FM or General MIDI music. It is off unless you choose a pack.
 
 ## Using a pack
 
@@ -46,7 +28,7 @@ A piece with no file in the pack plays the original music, so a pack can replace
 
 ## Making a pack
 
-- Name each file after its track, `track01` to `track46`, or after the composer's MIDI soundtrack file (the **Soundtrack name** column, as in the Database Viewer's music page), ending in `.ogg`, `.flac`, `.wav` or `.mp3`. Upper and lower case, spaces, `-` and `_` do not matter, so `nh7vict.mp3` and `NH5 battle peril trans.ogg` work too.
+- Name each file after its track, `track01` to `track46`, or after the composer's MIDI soundtrack file (the **Soundtrack name** column, as in the Database Viewer's music page), ending in `.ogg`, `.flac` or `.mp3`. Upper and lower case, spaces, `-` and `_` do not matter, so `nh7vict.mp3` and `NH5 battle peril trans.ogg` work too.
 - The NH set's soundtrack files are numbered differently from the other sets (`NH1explor`, `Nh2peril`); the regular spelling (`NH2explor`, `NH3peril`) works as well.
 - `NH1night` is the Explore piece of the night missions (it has no track number). Without it, the pack's `track08` / `NH1explor` file plays there.
 - Mono or stereo, any sample rate (44100 Hz is best).

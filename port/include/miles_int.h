@@ -29,7 +29,7 @@ void sf_msg(int status, int d1, int d2);
 void sf_render(int32_t *mix, int frames);        /* adds frames (stereo) to mix */
 
 /* ---- the XMIDI sequencer (xmidi.c) */
-enum { MUSIC_NONE, MUSIC_FM, MUSIC_GM, MUSIC_SF, MUSIC_PLAYER };
+enum { MUSIC_NONE, MUSIC_FM, MUSIC_GM, MUSIC_SF };
 extern int xmi_output;                           /* MUSIC_* */
 void xmi_tick(void);                             /* one 1/120 s step of every sequence */
 void xmi_all_off(void);
@@ -39,15 +39,7 @@ void xmi_render_packs(int32_t *mix, int frames);  /* music pack files of the pla
 
 /* ---- music packs (musicpack.c) */
 typedef struct MpTrack MpTrack;
-MpTrack *mp_open_local(const char *path);
-ModMidi *mp_midi(MpTrack *t);
-ModMidi *player_midi(void);
-int playlist_synth_open(void); /* 1 ready, 0 unavailable, -1 waiting for the music driver */
-void playlist_synth_msg(int status, int a, int b);
-void playlist_synth_reset(void);
-void playlist_synth_render(int32_t *mix, int frames, int gain);
-int mp_ended(const MpTrack *t);
-MpTrack *mp_open(int entry, int num, int loop, ModMidi **midi, int *choice, unsigned *cue_choice);
+MpTrack *mp_open(int entry, int num, int loop, ModMidi **midi, int *choice);  /* NULL: no pack or no file for the entry */
 void mp_seek_ms(MpTrack *t, unsigned long ms);
 void mp_free(MpTrack *t);
 void mp_rewind(MpTrack *t);

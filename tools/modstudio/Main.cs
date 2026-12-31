@@ -481,11 +481,6 @@ partial class MainWindow : StudioForm
             return item;
         };
         add(file, "Connect game...", Keys.Control | Keys.G, Connect);
-        add(file, "Client-only mods...", Keys.None, () =>
-        {
-            if (Connected())
-                using (var editor = new ClientMods(ws)) editor.ShowDialog(this);
-        });
         add(file, "Mod details...", Keys.None, () =>
         {
             if (ws == null) Connect();

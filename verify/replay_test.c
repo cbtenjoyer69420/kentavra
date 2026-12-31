@@ -253,7 +253,7 @@ int main(void)
         steps[i].end = demo_record.info.bytes;
         steps[i].rng = i*17;
         steps[i].turn = -i;
-        steps[i].look_mode = i%3 | ((i&1) ? DEMO_REAP_RAYS : 0);
+        steps[i].look_mode = i%3;
         steps[i].settings = DEMO_ADVANCED | ((i&2) ? DEMO_RUN : 0);
         steps[i].head=i&1;
         steps[i].mount=0x12345603;
@@ -309,7 +309,6 @@ int main(void)
         const DemoTick *t=&r.tape.ticks[r.step-1];
         CHECK((t->head&1)==(i&1) && (t->mount&0xffffff03)==0x12345603);
         CHECK((t->look_mode&3)==(i+20)%3);
-        CHECK(!!(t->look_mode & DEMO_REAP_RAYS) == !!((i+20)&1));
         CHECK(demo_load_drive(t)==drive_inputs[i+20]);
         CHECK(r.frame.effects.time==(i+20)*40 && r.frame.units[0].x==(i+20)*7);
         CHECK(r.frame.pic.count==2+(i&1));

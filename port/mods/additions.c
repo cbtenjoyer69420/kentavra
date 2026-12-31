@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "additions.h"
-#include "mod_catalog.h"
 #include "pba.h"
 #include "weapon_mount.h"
 #include "platform.h"
@@ -230,23 +229,10 @@ static int load_defaults(const unsigned char *data, size_t size, ExtraWeapon **f
     return 1;
 }
 
-static void client_menu(void)
-{
-    if (!*mod_client_menu) return;
-    size_t size=0;
-    unsigned char *data=port_mod_load(mod_client_menu,&size);
-    int ok=data && menu(data,size);
-    port_log("Client menu: %s %s\n",ok ? "loaded" : "ignored invalid",mod_client_menu);
-    SDL_free(data);
-}
-
 int mod_additions_load(void)
 {
     ExtraWeapon *files[ADD_LIMIT+1] = {0};
-    if (!port_resource_dir[0]) {
-        client_menu();
-        return 1;
-    }
+    if (!port_resource_dir[0]) return 1;
     char path[1400];
     int errors = 0, custom_menu = 0;
     int rounds = 0;
@@ -290,7 +276,6 @@ int mod_additions_load(void)
         SDL_free(bytes);
     }
     port_log("Mod profiles: %d pilots, %d weapons, %d menu layouts\n",extra_pilot_count,extra_weapon_count,custom_menu);
-    client_menu();
     return !errors;
 }
 

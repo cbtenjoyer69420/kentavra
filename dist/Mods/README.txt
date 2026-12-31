@@ -18,13 +18,6 @@ Mods\Name\Resources and Mods\Name\PBA. Activate a resource folder in
 Mod Studio or use tnfree.exe --mod Name. Use --mod off to bypass resource
 overrides for one run. Select custom suits in Mission Outfitting.
 
-Use File > Client-only mods in Studio to pick local music, menu layout
-and suit art. Click Save locally and restart. These choices live in
-Mods\client.ini and leave Mods\active.txt alone. For example, set the
-equipped suit to CrabTank and display art from CrabTank Low. Equip
-CrabTank in Outfitting to use its original stats with the lighter art.
-First-person arm packs can affect muzzle placement and aim.
-
 Zip packs
 ---------
 
