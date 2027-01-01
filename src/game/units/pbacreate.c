@@ -19,6 +19,7 @@
 #ifndef TN_WATCOM_ABI
 #include "pba.h"
 #include "additions.h"
+#include "pvp.h"
 #include <string.h>
 #endif
 
@@ -66,6 +67,19 @@ uchar damage_27D720(short *ent, short *slot, uchar f21, uchar kind, uchar b2, uc
     G3B_ENT(*ent).f23 = tmpl[0];
     G3B_ENT(*ent).f24 = tmpl[0xC];
 #ifndef TN_WATCOM_ABI
+    if (port_pvp && ent == &game_player_entity && kind >= 3 && kind <= 8) {
+        /* Hegemony PBAs have four inline systems. Preserve those, including
+         * initial damage, and supply systems 4..7 and an ASF for the pilot.
+         * Only the local player may use the shared eight-system buffer. */
+        uchar *rec = (uchar *)&game_pba[*slot] + 6;
+        uchar pilot = 14 + kind % 3;
+        DamageInitSystems(1, pilot, game_441369, 8);
+        memcpy(game_441369, RP(rec, 0x96), 4 * 5);
+        RP(rec, 0x96) = game_441369;
+        RW(rec, 0x9A) = 8;
+        rec[1] = PBAT_B(pilot, 0x1A);
+        damage_27E200((UnitTabRec *)(rec + 3), tmpl[0xD]);
+    }
     if (spec) port_pba_entity[member] = *ent;
     if (spec && spec->name[0]) {
         if (!PBAT_B(kind, 0x1B))

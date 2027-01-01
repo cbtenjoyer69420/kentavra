@@ -30,6 +30,68 @@ class Check
         throw new Exception("Expected unsafe output to be blocked");
     }
 
+    static byte[] CheckMultiplayer()
+    {
+        var match = new MatchDefaults { Mode = 5, Map = 15, Mission = 31, HostHog = true, Allowed = MatchDefaults.All };
+        var encoded = match.Encode();
+        Assert(encoded.Length == 12 && encoded[7] == 3 && encoded[8] == 255 && encoded[11] == 127,
+               "multiplayer profile layout");
+        Assert(MatchDefaults.Read(encoded).Encode().SequenceEqual(encoded), "multiplayer profile round trip");
+        Reject(() => MatchDefaults.Read(encoded.Take(11).ToArray()));
+        match.Allowed &= ~(7u << 22);
+        Reject(() => match.Encode());
+        match.Mode = 4;
+        match.Mission = 18;
+        Reject(() => match.Encode());
+        match.Mission = 5;
+        match.Allowed = (1u << 22) | (1u << 15) | (1u << 14);
+        Reject(() => match.Encode());
+        match.Allowed = 1u << 4 | 1u << 22;
+        Reject(() => match.Encode());
+        return encoded;
+    }
+
+    static byte[] CheckMenus()
+    {
+        Rectangle[] boxes;
+        string[] labels;
+        MenuEditor.DecodeLayout(null, out boxes, out labels);
+        Assert(boxes.Length == 5 && labels[4] == "Multiplayer" && boxes[4].Location == new Point(4, 4), "default multiplayer button");
+
+        // Occupy both corners and force the placement search to revisit an earlier button.
+        boxes[0].Location = new Point(492, 4);
+        boxes[1].Location = new Point(4, 28);
+        boxes[2].Location = new Point(4, 4);
+        var three = MenuEditor.EncodeLayout(boxes.Take(3).ToArray(), labels.Take(3).ToArray());
+        Assert(three.Length == 112 && three[3] == '1', "legacy menu format");
+        MenuEditor.DecodeLayout(three, out boxes, out labels);
+        Assert(boxes[3].Location == new Point(492, 28) && boxes[4].Location == new Point(4, 52), "legacy button placement");
+        boxes[3].Location = new Point(4, 52);
+        labels[3] = "Workshop";
+        var four = MenuEditor.EncodeLayout(boxes.Take(4).ToArray(), labels.Take(4).ToArray());
+        Assert(four.Length == 148 && four[3] == '2', "four-button menu format");
+        MenuEditor.DecodeLayout(four, out boxes, out labels);
+        Assert(labels[3] == "Workshop" && labels[4] == "Multiplayer" && boxes[4].Location == new Point(4, 76), "four-button upgrade");
+
+        boxes[4].Location = new Point(240, 48);
+        labels[4] = "Squad LAN";
+        var five = MenuEditor.EncodeLayout(boxes, labels);
+        Assert(five.Length == 184 && System.Text.Encoding.ASCII.GetString(five, 0, 4) == "KMN3" &&
+            Res.U(five, 148) == 240 && Res.U(five, 150) == 48 && Studio.TextOf(Res.Cut(five, 152, 32)) == labels[4], "multiplayer layout");
+        MenuEditor.DecodeLayout(five, out boxes, out labels);
+        Assert(five.SequenceEqual(MenuEditor.EncodeLayout(boxes, labels)), "five-button round trip");
+        Reject(() => MenuEditor.DecodeLayout(five.Take(148).ToArray(), out boxes, out labels));
+        var bad = (byte[])five.Clone();
+        for (int i = 152; i < bad.Length; i++) bad[i] = (byte)'x';
+        Reject(() => MenuEditor.DecodeLayout(bad, out boxes, out labels));
+        MenuEditor.DecodeLayout(five, out boxes, out labels);
+        boxes[4] = boxes[0];
+        Reject(() => MenuEditor.EncodeLayout(boxes, labels));
+        boxes[4].Location = new Point(497, 100);
+        Reject(() => MenuEditor.EncodeLayout(boxes, labels));
+        return five;
+    }
+
     static string output;
     static void Screen(Form f, string name)
     {
@@ -356,12 +418,11 @@ class Check
         Reject(() => Arsenal.Encode("Bad", true, new int[12]));
         Reject(() => Arsenal.Encode("No link", false, Arsenal.Launcher(0, -1), sprite));
         Reject(() => Tracks.Inspect(System.Text.Encoding.ASCII.GetBytes("fLaC"), ".flac"));
-        var menu = MenuEditor.EncodeLayout(new[] { new Rectangle(4, 454, 144, 24), new Rectangle(170, 440, 144, 24), new Rectangle(324, 440, 144, 24) }, new[] { "Options", "Missions", "Replays" });
-        ToolPanel.SaveAsset(w, Path.Combine(w.dest, "Menu.kmn"), menu);
-        Assert(menu.Length == 112, "legacy menu format");
-        var four = MenuEditor.EncodeLayout(new[] { new Rectangle(4,454,144,24), new Rectangle(172,440,144,24),
-            new Rectangle(324,440,144,24), new Rectangle(492,4,144,24) }, new[] { "Options","Missions","Replays","Mods" });
-        Assert(four.Length == 148 && four[3] == '2', "four-button menu format");
+        ToolPanel.SaveAsset(w, Path.Combine(w.dest, "Menu.kmn"), CheckMenus());
+        ToolPanel.SaveAsset(w, Path.Combine(w.dest, "Multiplayer.kmp"), CheckMultiplayer());
+        using (var match = new MultiplayerEditor(w))
+            Assert(match.Controls.OfType<CheckedListBox>().Sum(box => box.Items.Count) == 27,
+                   "stock weapons, suits and auxiliary systems");
         Assert(File.Exists(Path.Combine(w.mod,"mod.json")), "export includes mod metadata");
         // One note and its release, for the parser and playback smoke test.
         byte[] mid =
@@ -455,7 +516,11 @@ class Check
         using (var f = new MotionEditor(w, Motion.Starter(1), heldArt))
             Screen(f, "motion");
         using (var f = new MenuEditor(w))
+        {
+            f.Controls.OfType<ComboBox>().Single(c => c.Items.Contains("Multiplayer")).SelectedItem = "Multiplayer";
+            Assert(f.Controls.OfType<TextBox>().Any(c => c.Text == "Squad LAN"), "edit multiplayer caption");
             Screen(f, "menus");
+        }
         using (var template = new SuitSprites(w, 1, null))
         {
             for (int j = 0; j < 6; j++)

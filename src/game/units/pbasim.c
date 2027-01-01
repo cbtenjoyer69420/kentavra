@@ -1,5 +1,6 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp.h"
 #endif
 /* Terra Nova: r:\prj\tn\v109\tn\src\tn\pbasim.c (module M058) -- the PBA / soldier simulator.
  *
@@ -293,7 +294,13 @@ void pbasim_289B94(ulong dt)
         fire_292180();
     if (game_359708 == 0x1D)
         pbasim_28B498();
+#ifndef TN_WATCOM_ABI
+    /* Use custom-map boundaries in the arena. Only campaign missions
+     * can end when one pilot leaves the mission area. */
+    if (game_35CD9C != 0 || (port_pvp && pvp_mode != PVP_COOP))
+#else
     if (game_35CD9C != 0)
+#endif
         pbasim_28B5B0(game_player_slot, 0x200000);
     else if (pbasim_28B654(game_player_slot)) {
         game_35A95C = 1;
@@ -599,6 +606,8 @@ long pbasim_28A878(long slot, long x, long y, long z, long target, long real, lo
     if (*w == 0)
         return ((ulong)(p + 0x45) & ~0xFFul) | 6;
 #ifndef TN_WATCOM_ABI
+    if (port_pvp && slot == game_player_slot && (uchar)real && !pvp_can_fire())
+        return 6;
     int trigger = p[0xCE] < 4 ? PBA_FIRE1+p[0xCE] : PBA_FIRE;
     ExtraWeapon *variant = equipped(mod_squad_member(PBA_ENT(slot)),p[0xCE],*w);
 #endif
@@ -644,7 +653,10 @@ long pbasim_28A878(long slot, long x, long y, long z, long target, long real, lo
 #ifndef TN_WATCOM_ABI
         if ((uchar)real) {
             port_pba_trigger(PBA_ENT(slot),trigger,game_time);
-            if ((short)slot == game_player_slot) port_arms_fired();
+            if ((short)slot == game_player_slot) {
+                port_arms_fired();
+                if (port_pvp) pvp_fired(p[0xCE], ox, oy, oz, x, y, z, (short)target);
+            }
         }
 #endif
         return 0;

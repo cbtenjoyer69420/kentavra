@@ -36,6 +36,7 @@
 #include "g4_a.h"
 #ifndef TN_WATCOM_ABI
 #include "drive.h"
+#include "pvp.h"
 #endif
 #include "g6_b.h"     /* added at the G5-G8 merge */
 #include "g8_b.h"     /* added at the G5-G8 merge */
@@ -75,7 +76,7 @@ void aimain_249B1C(void)
     *(uchar *)&game_hook_mask &= 0xF7;
 }
 
-void aimain_249B2C(void)
+static void flush_mailboxes(void)
 {
     int i;
 
@@ -85,6 +86,12 @@ void aimain_249B2C(void)
         MsgFlush((MsgAddr *)(G4_SQUAD(i) + 3));
     for (i = 0; i < GAME_MAX_BRAINS; i++)
         MsgFlush((MsgAddr *)(G4_BRAIN(i) + 1));
+}
+
+void aimain_249B2C(void)
+{
+    int i;
+    flush_mailboxes();
     for (i = 0; i < GAME_MAX_SIDES; i++)
         game_sides[i].active = 0;
     for (i = 0; i < GAME_MAX_SQUADS; i++) {
@@ -146,6 +153,13 @@ void AISquadLoop(void)
 {
     int i, s;
 
+#ifndef TN_WATCOM_ABI
+    /* Competitive matches have human pilots and no AI squad orders. */
+    if (port_pvp && pvp_mode != PVP_COOP) {
+        flush_mailboxes();
+        return;
+    }
+#endif
     aiglue_253814();
     aimain_249DCC();
     for (i = 0; i < GAME_MAX_SQUADS; i++)

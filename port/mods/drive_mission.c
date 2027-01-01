@@ -3,6 +3,7 @@
 #include "g3_a.h"
 #include "g8_c.h"
 #include "drive.h"
+#include "pvp.h"
 #include "platform.h"
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -31,8 +32,31 @@ static int present;
 static DrivePose vehicle;
 static unsigned next_hit[GAME_MAX_ENTITIES];
 
+/* A passenger still owns a separate parked (or rolling) car. Keep the
+ * last confirmed seat pose for dismounts after a driver disappears. */
+static DrivePose match_poses[MATCH_CARS];
+static int match_count, match_occupants;
+static uint8_t match_drivers[GAME_MAX_ENTITIES], match_pose_index[MATCH_CARS];
+static uint8_t match_shared[MATCH_CARS+2]; /* indexed by drive_match_driver() */
+static unsigned match_code, car_generation;
+static SDL_AtomicInt ride_seat, ride_offer; /* offer is driver + 1, -1 while waiting */
+static struct {
+    DrivePose pose;
+    unsigned code, generation;
+    int grounded;
+} ride;
+
+static void clear_ride(void)
+{
+    memset(&ride,0,sizeof ride);
+    SDL_SetAtomicInt(&ride_seat,0);
+    SDL_SetAtomicInt(&ride_offer,0);
+}
+
 void drive_mission_begin(void)
 {
+    clear_ride();
+    match_code=0;
     vehicle=(DrivePose){0};
     present=0;
     SDL_SetAtomicInt(&lock_request,0);
@@ -63,6 +87,7 @@ void drive_trigger(int down)
         SDL_CompareAndSwapAtomicInt(&trigger,HELD,0);
 }
 int drive_seated(void) { return game_in_mission && !game_35B77C && SDL_GetAtomicInt(&status)==SEATED; }
+int drive_riding(void) { return SDL_GetAtomicInt(&ride_seat); }
 
 /* Camera choice is local to the display and never changes recorded input. */
 int drive_view(void)
@@ -89,6 +114,7 @@ int drive_key(int code,int down,int repeat)
             code==SDL_SCANCODE_A ? LEFT_KEY : code==SDL_SCANCODE_D ? RIGHT_KEY :
             code==SDL_SCANCODE_SPACE ? BRAKE_KEY : code==SDL_SCANCODE_LSHIFT ? DEMO_BOOST : 0;
     if (!bit) return 0;
+    if (drive_riding()) return 1;
     int old=SDL_GetAtomicInt(&keys);
     SDL_SetAtomicInt(&keys,down ? old|bit : old&~bit);
     return 1;
@@ -99,13 +125,24 @@ int drive_hint(char *text,int length)
     int mode=SDL_GetAtomicInt(&status);
     if (game_35B77C || hud_38FC80) return 0;
     if (mode==SEATED) {
+        int seat=drive_riding();
+        if (seat) {
+            const char *place=seat==1 ? "FRONT RIGHT" : seat==2 ? "REAR LEFT" : "REAR RIGHT";
+            SDL_snprintf(text,length,"PASSENGER   %s   %d KM/H",place,SDL_GetAtomicInt(&kmh));
+            return 1;
+        }
         int hit=SDL_GetAtomicInt(&ram);
         SDL_snprintf(text,length,"%d KM/H   BOOST %d%%",SDL_GetAtomicInt(&kmh),SDL_GetAtomicInt(&charge));
         int n=SDL_GetAtomicInt(&riders);
-        if (n) SDL_snprintf(text+strlen(text),length-strlen(text),"   Squad %d/%d",n&15,n>>4);
+        if (n) SDL_snprintf(text+strlen(text),length-strlen(text),port_pvp ? "   Riders %d/%d" : "   Squad %d/%d",n&15,n>>4);
         if (hit) SDL_snprintf(text+strlen(text),length-strlen(text),"    RAM -%d HP",hit);
     }
-    else if (mode==NEARBY) SDL_snprintf(text,length,"DIEGOCAR      F  Enter vehicle");
+    else if (mode==NEARBY) {
+        int offer=SDL_GetAtomicInt(&ride_offer);
+        if (offer<0) SDL_snprintf(text,length,"Requesting seat    F  Cancel");
+        else if (offer) SDL_snprintf(text,length,"DIEGOCAR P%d    F  Ride as passenger",offer);
+        else SDL_snprintf(text,length,"DIEGOCAR      F  Enter vehicle");
+    }
     else return 0;
     return 1;
 }
@@ -149,30 +186,47 @@ static int squad_member(int seat)
 
 int drive_passenger(int id)
 {
+    /* Do not bracket or acquire the other people in our own cabin.
+     * Their bodies remain ordinary targets to every outside observer. */
+    if (port_pvp && id!=game_player_entity) {
+        int car=drive_match_driver(game_player_entity);
+        return car && drive_match_driver(id)==car;
+    }
     if (!present || !vehicle.seated || id<=0) return 0;
     for (int i=0;i<3;i++) if (vehicle.passengers[i]==id) return 1;
     return 0;
 }
 
-static float road_height(float x,float y);
+static void collect_buildings(CarVec origin);
+static float supported_height(const DiegoCar *c,float x,float y);
 
 /* Seat zero is the driver. Use horizontal offsets even after a rollover. */
-static void leave_seat(int id,int seat)
+static void dismount(int id,int seat,const DiegoCar *c,int grounded)
 {
-    DiegoCar *c=&vehicle.car;
     float yaw=atan2f(c->front.y,c->front.x), x=seat>=2 ? -1.4f : 1.0f, y=seat&1 ? 3.f : -3.f;
     x*=c->scale/CAR_OLD_SCALE;
     y+=copysignf(1.5f*(c->scale-CAR_OLD_SCALE),y);
     CarVec p={c->pos.x+cosf(yaw)*x-sinf(yaw)*y,c->pos.y+sinf(yaw)*x+cosf(yaw)*y,c->pos.z};
     /* Dismount on foot when the car is grounded. An airborne exit
      * still carries the occupants along the same ballistic path. */
-    int grounded=0;
-    for (int i=0;i<4;i++) grounded|=c->wheel[i].load>0;
-    float floor=(c->scale==CAR_OLD_SCALE ? ground : road_height)(p.x,p.y)+1.1f;
-    grounded=grounded && c->scale!=CAR_OLD_SCALE;
+    p.x=SDL_clamp(p.x,.1f,EDGE-.1f);
+    p.y=SDL_clamp(p.y,.1f,EDGE-.1f);
+    float floor=(c->scale==CAR_OLD_SCALE ? ground(p.x,p.y) : supported_height(c,p.x,p.y))+1.1f;
     p.z=grounded ? floor : fmaxf(p.z,floor);
     move_suit(id,p,grounded ? (CarVec){0} : c->velocity);
     next_hit[id]=game_time+1000;
+}
+
+static int wheel_contact(const DiegoCar *c)
+{
+    for (int i=0;i<4;i++) if (c->wheel[i].load>0) return 1;
+    return 0;
+}
+
+static void leave_seat(int id,int seat)
+{
+    const DiegoCar *c=&vehicle.car;
+    dismount(id,seat,c,c->scale!=CAR_OLD_SCALE && wheel_contact(c));
 }
 
 /* Positive entries are riding, negative entries have orders to board.
@@ -186,7 +240,7 @@ int drive_boarding(int id)
 
 void drive_order(int id,int board)
 {
-    if (!present || !vehicle.seated) return;
+    if (port_pvp || !present || !vehicle.seated) return;
     for (int i=0;i<3;i++) {
         int e=squad_member(i);
         if (!e || (id && id!=e)) continue;
@@ -229,11 +283,18 @@ static void passengers(void)
 }
 
 /* Both views and the mounted suit weapon use the same independent sight. */
+CarVec drive_eye(const DiegoCar *c)
+{
+    int seat=drive_riding();
+    if (!seat) return car_point(c,-.09f,-.32f,.77f);
+    return car_point(c,seat==1 ? -.09f : -.84f,seat==2 ? -.38f : .38f,seat==1 ? .77f : .83f);
+}
+
 void drive_angles(unsigned short *yaw,unsigned short *pitch)
 {
     *yaw=game_entities[game_player_entity].heading+hud_441355;
     *pitch=hud_441357;
-    const DiegoCar *c=&vehicle.car;
+    const DiegoCar *c=ride.code ? &ride.pose.car : &vehicle.car;
     if (c->scale!=CAR_OLD_SCALE) {
         /* Follow the slope in the direction we look. The camera, lock
          * and muzzle must agree even when looking out of a side window. */
@@ -295,14 +356,14 @@ static int assisted(CarVec offset,CarVec dir,int pixels)
 int drive_assisted(void)
 {
     CarVec point;
-    if (!vehicle.seated || !drive_target(&point)) return 0;
-    CarVec eye=car_point(&vehicle.car,-.09f,-.32f,.77f);
+    if ((!vehicle.seated && !ride.code) || !drive_target(&point)) return 0;
+    CarVec eye=drive_eye(&drive_pose()->car);
     return assisted(cv_sub(point,eye),sight_line(),port_aim_box_now());
 }
 
 static void acquire(const DiegoCar *c)
 {
-    CarVec eye=car_point(c,-.09f,-.32f,.77f),dir=sight_line();
+    CarVec eye=drive_eye(c),dir=sight_line();
     float best=.985f;
     short chosen=0;
     /* The helmet's target rectangles are in a different camera. Use
@@ -326,7 +387,7 @@ static void acquire(const DiegoCar *c)
 
 static void fire_weapon(const DiegoCar *c,unsigned aim)
 {
-    CarVec dir=sight_line(),eye=car_point(c,-.09f,-.32f,.77f);
+    CarVec dir=sight_line(),eye=drive_eye(c);
     int locked=0;
     CarVec target=cv_add(eye,cv_mul(dir,60)),point;
     if (!c->legacy && drive_target(&point)) {
@@ -463,13 +524,13 @@ static void collect_buildings(CarVec origin)
 
 /* Support tires on top of the same collision prism that stops a fall.
  * A tire alongside a wall must never treat the wall as a steep ramp. */
-static float road_height(float x,float y)
+static float supported_height(const DiegoCar *c,float x,float y)
 {
     float h=ground(x,y);
     for (int i=0;i<nbuildings;i++) {
         const CarBuilding *b=buildings+i;
         float z=b->base.z+b->height;
-        if (z<=h || vehicle.car.pos.z<z+.75f*vehicle.car.scale) continue;
+        if (z<=h || c->pos.z<z+.75f*c->scale) continue;
         float dx=x-b->base.x,dy=y-b->base.y;
         if (b->radius>0) {
             if (dx*dx+dy*dy<=b->radius*b->radius) h=z;
@@ -485,6 +546,11 @@ static float road_height(float x,float y)
         }
     }
     return h;
+}
+
+static float road_height(float x,float y)
+{
+    return supported_height(&vehicle.car,x,y);
 }
 
 static void hit_buildings(DiegoCar *c,CarVec start)
@@ -515,6 +581,9 @@ static void impacts(DiegoCar *c,CarVec start,int combat)
     for (int i=1;i<GAME_MAX_ENTITIES;i++) {
         GameEntity *e=&game_entities[i];
         if (i==game_player_entity || drive_passenger(i) || !e->active || e->cls<1 || e->cls>4) continue;
+        /* Remote bodies belong to their pilots. A local bumper must not
+         * knock the replica away from its network position. */
+        if (port_pvp && pvp_is_remote(i)) continue;
         if (e->cls==4 && !e->body && c->scale!=CAR_OLD_SCALE) continue;
         CarVec rel=cv_sub(location(e),start);
         if (fabsf(rel.x)>12 || fabsf(rel.y)>12 || fabsf(rel.z)>6) continue;
@@ -561,13 +630,54 @@ static void impacts(DiegoCar *c,CarVec start,int combat)
     }
 }
 
+static void new_generation(void)
+{
+    if (!++car_generation) ++car_generation;
+}
+
+static float entry_distance(const DiegoCar *c,CarVec p)
+{
+    CarVec delta=cv_sub(c->pos,p);
+    float reach=4.8f+2.28f*(c->scale-CAR_OLD_SCALE);
+    float d=cv_dot(delta,delta);
+    return d<reach*reach ? d : -1.f;
+}
+
+static void place_rider(GameEntity *pilot)
+{
+    unsigned seat=match_place(ride.code);
+    CarVec p=car_point(&ride.pose.car,seat==1 ? .44f : -.98f,seat==2 ? -.53f : .53f,0);
+    place_pilot(pilot,p);
+}
+
+static void leave_ride(void)
+{
+    int id=game_player_entity;
+    if (ride.code) {
+        drive_stop_fire();
+        drive_clear_keys();
+        SDL_SetAtomicInt(&cabin,0);
+        if (id>0 && id<GAME_MAX_ENTITIES && game_entities[id].active && game_entities[id].body) {
+            collect_buildings(ride.pose.car.pos);
+            dismount(id,match_place(ride.code),&ride.pose.car,ride.grounded);
+        }
+    }
+    if (id>0 && id<GAME_MAX_ENTITIES) match_drivers[id]=vehicle.seated ? MATCH_CARS+1 : 0;
+    if (!vehicle.seated) SDL_SetAtomicInt(&status,present ? PARKED : ABSENT);
+    clear_ride();
+    /* Retire the request serial even after a timeout. A delayed snapshot
+     * of the disappearing driver must not put us back in that seat. */
+    pvp_ride(-1);
+}
+
 void drive_tick(void)
 {
     if (!game_in_mission || game_paused || game_player_entity<=0 ||
         game_player_entity>=GAME_MAX_ENTITIES) return;
+    if (port_pvp && !pvp_can_fire()) return;
     GameEntity *pilot=&game_entities[game_player_entity];
     if (!pilot->active || !pilot->body || game_35B77C) {
-        if (vehicle.seated) {
+        if (vehicle.seated || ride.code) {
             drive_stop_fire();
             drive_order(0,0);
             drive_mission_begin();
@@ -578,15 +688,18 @@ void drive_tick(void)
     do {
         fire=SDL_GetAtomicInt(&trigger);
     } while ((fire&PRESSED) && !SDL_CompareAndSwapAtomicInt(&trigger,fire,fire&HELD));
-    if (hud_38FC80 && vehicle.seated) {
+    if (hud_38FC80 && (vehicle.seated || ride.code)) {
         drive_clear_keys();
         fire=0;
     }
     unsigned input=SDL_GetAtomicInt(&keys)|SDL_SetAtomicInt(&command,0);
-    if (!drive_enabled()) input=present ? DEMO_REMOVE : 0;
+    if (!drive_enabled()) {
+        if (ride.code || SDL_GetAtomicInt(&ride_offer)<0) leave_ride();
+        input=present ? DEMO_REMOVE : 0;
+    }
     if (present || (input&DEMO_CAR_SPAWN))
         input|=DEMO_DRIVE_V2|(drive_trees() ? DEMO_TREES : 0);
-    if (vehicle.seated || (input&(DEMO_CAR_SPAWN|DOOR))) {
+    if (vehicle.seated || ride.code || (input&(DEMO_CAR_SPAWN|DOOR))) {
         int box=port_aim_box_now();
         input|=box==AIM_CLASSIC ? DEMO_AIM_CLASSIC : box==AIM_SMALL ? DEMO_AIM_SMALL : DEMO_AIM_OFF;
     }
@@ -603,8 +716,28 @@ void drive_tick(void)
         drive_mission_begin();
         return;
     }
+    if (port_pvp && !vehicle.seated) {
+        int offer=SDL_GetAtomicInt(&ride_offer);
+        if ((controls&DOOR) && (ride.code || offer)) {
+            controls&=~DOOR;
+            if (ride.code || offer<0) leave_ride();
+            else {
+                SDL_SetAtomicInt(&ride_offer,-1);
+                pvp_ride(offer-1);
+            }
+        }
+        if (ride.code) {
+            /* Only consume the passenger's own look and suit weapon controls.
+             * Their unattended car can finish rolling under its own brake. */
+            controls&=~DEMO_CAR_SPAWN;
+            place_rider(pilot);
+            if (controls&DEMO_LOCK) acquire(&ride.pose.car);
+            if (controls&DEMO_FIRE) fire_weapon(&ride.pose.car,controls&DEMO_AIM_MASK);
+        } else if ((controls&DEMO_CAR_SPAWN) && offer<0) leave_ride();
+    }
     if ((controls&DEMO_CAR_SPAWN) && !vehicle.seated) {
         float yaw=pilot->heading*RAD;
+        new_generation();
         vehicle=(DrivePose){0};
         /* Older recordings have no aim mode and use the smaller chassis. */
         float scale=(controls&DEMO_AIM_MASK) ? CAR_SCALE : CAR_OLD_SCALE;
@@ -629,9 +762,7 @@ void drive_tick(void)
     }
     if (!present) return;
     c->legacy=!(controls&DEMO_DRIVE_V2);
-    CarVec delta=cv_sub(c->pos,p);
-    float reach=4.8f+2.28f*(c->scale-CAR_OLD_SCALE);
-    int near_car=cv_dot(delta,delta)<reach*reach;
+    int near_car=entry_distance(c,p)>=0;
     if (controls&DOOR) {
         if (vehicle.seated) {
             if (c->legacy) {
@@ -647,9 +778,15 @@ void drive_tick(void)
             }
             vehicle.seated=0;
             c->boosting=0;
+            if (port_pvp) {
+                match_drivers[game_player_entity]=0;
+                match_shared[MATCH_CARS+1]=0;
+            }
             drive_clear_keys();
             near_car=1;
         } else if (near_car) {
+            /* A quick exit and re-entry can fit between two snapshots. */
+            new_generation();
             SDL_SetAtomicInt(&cabin,0);
             vehicle.seated=1;
             vehicle.rolling=0;
@@ -675,7 +812,7 @@ void drive_tick(void)
         hit_buildings(c,old);
         if (controls&DEMO_TREES) hit_trees(c,old);
         if (game_time>=ram_until) SDL_SetAtomicInt(&ram,0);
-        if (vehicle.seated) passengers();
+        if (vehicle.seated && !port_pvp) passengers();
         impacts(c,old,(controls&DEMO_RAM) || vehicle.rolling);
         if (vehicle.seated) {
             pilot->heading+=(int)((atan2f(c->front.y,c->front.x)-angle)/RAD);
@@ -685,8 +822,7 @@ void drive_tick(void)
             SDL_SetAtomicInt(&charge,c->fuel*100/CAR_FUEL);
             SDL_SetAtomicInt(&kmh,(int)(cv_dot(c->velocity,c->front)*3.6f));
         } else {
-            delta=cv_sub(c->pos,location(pilot));
-            near_car=cv_dot(delta,delta)<reach*reach;
+            near_car=entry_distance(c,location(pilot))>=0;
             if (cv_dot(c->velocity,c->velocity)<.04f && cv_dot(c->omega,c->omega)<.01f &&
                 c->wheel[0].load+c->wheel[1].load+c->wheel[2].load+c->wheel[3].load>9000) {
                 c->velocity=c->omega=(CarVec){0};
@@ -694,12 +830,244 @@ void drive_tick(void)
             }
         }
     } else c->time+=game_frame_dt*.001f;
-    SDL_SetAtomicInt(&status,vehicle.seated ? SEATED : near_car ? NEARBY : PARKED);
+    if (vehicle.seated || ride.code) SDL_SetAtomicInt(&status,SEATED);
+    else SDL_SetAtomicInt(&status,near_car || SDL_GetAtomicInt(&ride_offer) ? NEARBY : PARKED);
 }
 
-const DrivePose *drive_pose(void) { return present ? &vehicle : NULL; }
+const DrivePose *drive_owned_pose(void) { return present ? &vehicle : NULL; }
+const DrivePose *drive_pose(void) { return ride.code ? &ride.pose : drive_owned_pose(); }
 void drive_restore(const DrivePose *pose)
 {
+    clear_ride();
     present=pose!=NULL;
     if (pose) vehicle=*pose;
+}
+
+void drive_match_motion(MatchMotion *out)
+{
+    *out=(MatchMotion){.stamp=game_time};
+    if (!present) return;
+    out->generation=car_generation ? car_generation : 1;
+    const DiegoCar *c=&vehicle.car;
+    out->grounded=wheel_contact(c) || (!vehicle.seated && !vehicle.rolling);
+    float speed[]={c->velocity.x,c->velocity.y,c->velocity.z};
+    for (int i=0;i<3;i++) out->velocity[i]=(int16_t)lroundf(SDL_clamp(speed[i]*100,-32768.f,32767.f));
+}
+
+void drive_match_ram(int hp)
+{
+    if (!present || !vehicle.seated || hp<=0) return;
+    SDL_SetAtomicInt(&ram,hp);
+    ram_until=game_time+850;
+}
+
+void drive_match_capture(MatchCar *out,unsigned epoch)
+{
+    *out=(MatchCar){.epoch=epoch};
+    if (!present) return;
+    const DiegoCar *c=&vehicle.car;
+    out->x=lroundf(c->pos.x*256);
+    out->y=lroundf(c->pos.y*256);
+    out->z=lroundf(c->pos.z*256);
+    out->flags=CAR_PRESENT | (vehicle.seated ? CAR_SEATED : 0) |
+               (vehicle.brake ? CAR_BRAKING : 0) | (c->boosting ? CAR_BOOSTING : 0);
+    out->phase=(unsigned)(c->time*8)&3;
+    CarVec axes[]={c->front,c->right,c->up};
+    for (int i=0;i<3;i++) {
+        out->axes[i*3]=lroundf(axes[i].x*127);
+        out->axes[i*3+1]=lroundf(axes[i].y*127);
+        out->axes[i*3+2]=lroundf(axes[i].z*127);
+    }
+    for (int i=0;i<4;i++) {
+        const CarWheel *w=c->wheel+i;
+        out->travel[i]=lroundf(w->travel*256);
+        out->steer[i]=lroundf(SDL_clamp(w->steer,-1.f,1.f)*127);
+        out->spin[i]=(uint8_t)lroundf(w->spin/(RAD*256));
+    }
+    if (!match_car_valid(out)) *out=(MatchCar){.epoch=epoch};
+}
+
+static CarVec match_axis(const int8_t *v)
+{
+    return (CarVec){v[0]/127.f,v[1]/127.f,v[2]/127.f};
+}
+
+void drive_match_show(const MatchCar cars[MATCH_CARS],const short pilots[MATCH_CARS],int local)
+{
+    match_count=match_occupants=match_code=0;
+    memset(match_drivers,0,sizeof match_drivers);
+    memset(match_shared,0,sizeof match_shared);
+    memset(match_pose_index,0,sizeof match_pose_index);
+    if (!cars || !pilots) return;
+    for (int i=0;i<MATCH_CARS;i++) {
+        const MatchCar *s=cars+i;
+        int id=pilots[i];
+        if (i==local) {
+            if (present && vehicle.seated && id>0 && id<GAME_MAX_ENTITIES)
+                match_pose_index[i]=match_drivers[id]=MATCH_CARS+1;
+            continue;
+        }
+        if (!(s->flags&CAR_PRESENT) || !match_car_valid(s)) continue;
+        CarVec front=match_axis(s->axes), right=match_axis(s->axes+3);
+        CarVec up=cv_cross(front,right);
+        /* Remove quantization skew without flattening a bank or rollover. */
+        if (cv_dot(up,match_axis(s->axes+6))<.9f) continue;
+        DrivePose *pose=match_poses+match_count++;
+        *pose=(DrivePose){.seated=!!(s->flags&CAR_SEATED),.brake=!!(s->flags&CAR_BRAKING)};
+        if (pose->seated && id>0 && id<GAME_MAX_ENTITIES)
+            match_pose_index[i]=match_drivers[id]=match_count;
+        DiegoCar *c=&pose->car;
+        c->scale=CAR_SCALE;
+        c->pos=(CarVec){s->x/256.f,s->y/256.f,s->z/256.f};
+        c->front=cv_mul(front,1.f/sqrtf(cv_dot(front,front)));
+        c->up=cv_mul(up,1.f/sqrtf(cv_dot(up,up)));
+        c->right=cv_cross(c->up,c->front);
+        c->time=s->phase*.125f;
+        c->boosting=!!(s->flags&CAR_BOOSTING);
+        for (int j=0;j<4;j++) {
+            CarWheel *w=c->wheel+j;
+            w->travel=s->travel[j]/256.f;
+            w->steer=s->steer[j]/127.f;
+            w->spin=s->spin[j]*(RAD*256);
+            w->center=car_point(c,(j<2?.5f:-.5f)*CAR_BASE,(j&1?.5f:-.5f)*CAR_TRACK,w->travel-.55f);
+        }
+        c->steer=.5f*(c->wheel[0].steer+c->wheel[1].steer);
+    }
+    /* Resolve occupied seats after the driver list is complete. The rider
+     * may precede the driver, own a parked car or have no vehicle at all. */
+    for (int i=0;i<MATCH_CARS;i++) {
+        int id=pilots[i];
+        unsigned code=cars[i].seat;
+        if (!code || id<=0 || id>=GAME_MAX_ENTITIES || !match_car_valid(cars+i)) continue;
+        int driver=match_driver(code);
+        if (driver==i || !match_pose_index[driver]) continue;
+        match_drivers[id]=match_pose_index[driver];
+        match_shared[match_drivers[id]]=1;
+        if (driver==local) match_occupants++;
+        if (i==local) match_code=match_seat(driver,match_place(code));
+    }
+}
+
+void drive_match_ride(const MatchMotion motion[MATCH_CARS],unsigned eligible,int pending)
+{
+    int id=game_player_entity;
+    if (!port_pvp || !pvp_can_fire() || id<=0 || id>=GAME_MAX_ENTITIES ||
+        !game_entities[id].active || !game_entities[id].body) {
+        if (ride.code) {
+            drive_stop_fire();
+            drive_clear_keys();
+            SDL_SetAtomicInt(&cabin,0);
+        }
+        if (!vehicle.seated) SDL_SetAtomicInt(&status,present ? PARKED : ABSENT);
+        clear_ride();
+        return;
+    }
+    GameEntity *pilot=&game_entities[id];
+    SDL_SetAtomicInt(&riders,vehicle.seated ? (3<<4)|match_occupants : 0);
+    if (!drive_enabled() || !motion || vehicle.seated) {
+        if (ride.code || match_code || pending) leave_ride();
+        if (!vehicle.seated) SDL_SetAtomicInt(&status,present ? PARKED : ABSENT);
+        SDL_SetAtomicInt(&ride_offer,0);
+        return;
+    }
+    unsigned driver=match_driver(match_code);
+    const MatchMotion *m=motion+driver;
+    if (ride.code && (ride.code!=match_code || ride.generation!=m->generation)) {
+        leave_ride();
+        return;
+    }
+    if (match_code) {
+        int index=match_pose_index[driver];
+        if (!m->generation || !index || index>match_count) {
+            leave_ride();
+            return;
+        }
+        const DrivePose *next=match_poses+index-1;
+        float yaw=atan2f(next->car.front.y,next->car.front.x);
+        if (!ride.code) {
+            drive_clear_keys();
+            drive_stop_fire();
+            SDL_SetAtomicInt(&cabin,0);
+            pilot->heading=(ushort)(int)(yaw/RAD);
+        } else {
+            /* Carry the body rotation without overwriting the gunner's look. */
+            float old=atan2f(ride.pose.car.front.y,ride.pose.car.front.x);
+            pilot->heading+=(int)((yaw-old)/RAD);
+        }
+        ride.pose=*next;
+        ride.generation=m->generation;
+        ride.grounded=m->grounded;
+        ride.code=match_code;
+        CarVec v={m->velocity[0]*.01f,m->velocity[1]*.01f,m->velocity[2]*.01f};
+        /* Keep airborne dismounts within the network pilot speed limit. */
+        float speed2=cv_dot(v,v);
+        if (speed2>255*255) v=cv_mul(v,255.f/sqrtf(speed2));
+        ride.pose.car.velocity=v;
+        place_rider(pilot);
+        SDL_SetAtomicInt(&kmh,(int)(cv_dot(v,ride.pose.car.front)*3.6f));
+        SDL_SetAtomicInt(&ride_offer,0);
+        SDL_SetAtomicInt(&ride_seat,match_place(ride.code));
+        SDL_SetAtomicInt(&status,SEATED);
+        return;
+    }
+    CarVec p=location(pilot);
+    float nearest=present ? entry_distance(&vehicle.car,p) : -1;
+    int offer=0;
+    for (int i=0;i<MATCH_CARS;i++) {
+        int index=match_pose_index[i];
+        if (!(eligible&(1u<<i)) || !motion[i].generation || !index || index>match_count) continue;
+        float d=entry_distance(&match_poses[index-1].car,p);
+        if (d>=0 && (nearest<0 || d<nearest)) {
+            nearest=d;
+            offer=i+1;
+        }
+    }
+    SDL_SetAtomicInt(&ride_offer,pending ? -1 : offer);
+    SDL_SetAtomicInt(&status,pending || nearest>=0 ? NEARBY : present ? PARKED : ABSENT);
+}
+
+int drive_match_driver(int id)
+{
+    return id>0 && id<GAME_MAX_ENTITIES ? match_drivers[id] : 0;
+}
+
+/* The EDMS ignore list holds one pair per body. Replacing that pair for
+ * each rider would re-enable earlier hits. Resolve seats at contact time,
+ * including other pilots' replicated shots and both directions of a lob. */
+static int cabin_body(int object)
+{
+    if ((unsigned)object>=EDMS_MAX_OBJ) return 0;
+    int ph=edms_on2ph[object];
+    if (ph<=0 || ph>=EDMS_MAX_OBJ) return 0;
+    int id=phys_ent[ph];
+    if (id<=0 || id>=GAME_MAX_ENTITIES || !game_entities[id].active ||
+        game_entities[id].body!=ph) return 0;
+    return id;
+}
+
+int drive_match_ignore(int first,int second)
+{
+    if (!port_pvp || (!match_count && !match_occupants)) return 0;
+    int a=cabin_body(first), b=cabin_body(second);
+    if (!a || !b) return 0;
+    if (game_entities[a].cls==5) a=obj_owner(a);
+    else if (game_entities[b].cls==5) b=obj_owner(b);
+    int car=drive_match_driver(a);
+    return a!=b && match_shared[car] && car==drive_match_driver(b);
+}
+
+int drive_match_shooter(int projectile)
+{
+    if (!port_pvp || projectile<=0 || projectile>=GAME_MAX_ENTITIES ||
+        game_entities[projectile].cls!=5) return 0;
+    int owner=obj_owner(projectile);
+    if (!match_shared[drive_match_driver(owner)]) return 0;
+    int ph=game_entities[owner].body;
+    return ph>0 && ph<EDMS_MAX_OBJ && phys_ent[ph]==owner ? ph : 0;
+}
+
+int drive_match_poses(const DrivePose **out)
+{
+    for (int i=0;i<match_count;i++) out[i]=match_poses+i;
+    return match_count;
 }

@@ -21,6 +21,9 @@
  * which they overwrite.
  */
 #include "g1_c.h"
+#ifndef TN_WATCOM_ABI
+#include "pvp.h"
+#endif
 #include "g2_b.h"      /* obj55_288EC0 (owner g2b) */
 #include "g7_a.h"     /* added at the G5-G8 merge */
 #include "g9_b.h"     /* added at the G9/G10 merge */
@@ -197,6 +200,7 @@ void CtrlApplySlots(void)
     game_ctl_sum.flags |= game_ctl_slots[1].flags;
     game_ctl_sum.flags |= game_ctl_slots[2].flags;
 #ifndef TN_WATCOM_ABI
+    if (port_pvp && !pvp_can_fire()) memset(&game_ctl_sum, 0, sizeof game_ctl_sum);
     if (replay_live()) {
         memset(&game_ctl_sum,0,sizeof game_ctl_sum);
         ml_align=0;

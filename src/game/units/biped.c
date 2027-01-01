@@ -1415,6 +1415,13 @@ void biped_2817B0(uchar *b, long k)
     }
 #undef DIMS
     BP_L(b, 0x1F1) = fix_sqrt(G3B_FIXMUL(len0, len0) - G3B_FIXMUL(BP_L(b, 0x1ED), BP_L(b, 0x1ED)));
+#ifndef TN_WATCOM_ABI
+    /* The Mk I's negative heel offset puts both ankles across the
+     * centerline and behind a full walking step. Plant each ankle under
+     * its hip, keeping the original toe length and outward angle. */
+    if (t == 6)
+        BP_L(b, 0x1F5) = BP_L(b, 0x1F1);
+#endif
     if (BP_L(b, 0) == 0xB)
         BP_L(b, 0x1F5) = BP_L(b, 0x1F1);
     BP_L(b, 0x217) = BP_L(b, 0x1D9);

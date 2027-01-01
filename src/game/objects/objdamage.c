@@ -41,6 +41,7 @@
 #include "g2_b2.h"
 #ifndef TN_WATCOM_ABI
 #include "pba.h"
+#include "pvp.h"
 #endif
 #include "g3_c.h"      /* instsim_288554, damage_27D540 (owner g3c) */
 #include "g3_a.h"      /* G3a callees (owner g3a) */
@@ -331,12 +332,32 @@ ushort objdmg_get_hp(long ent)
     return 0;
 }
 
-/* Return true only on the transition to zero HP. */
-static int drain_health(long ent, long amount)
+#ifndef TN_WATCOM_ABI
+/* Keep the local PBA alive in the mission. Zero HP would end the mission
+ * through the HUD even if we skipped the delayed destruction queue. */
+static int pvp_lethal(short victim, short attacker, uchar *sys)
+{
+    if (!port_pvp || victim != game_player_entity)
+        return 0;
+    U16(sys, 3) = 1;
+    if (attacker > 0 && attacker < GAME_MAX_ENTITIES &&
+        (ENT(attacker)->cls == 5 || ENT(attacker)->cls == 8))
+        attacker = (short)obj_owner(attacker);
+    pvp_killed(attacker);
+    return 1;
+}
+#endif
+
+/* Return true only when the mission should destroy the entity. */
+static int drain_health(long ent, long attacker, long amount)
 {
     uchar *parts, *sys, *armor, *wl;
     long np, nsys, nw, v;
 
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && pvp_block_damage((short)ent, (short)attacker))
+        return 0;
+#endif
     if (!static_286794((short)ent, &parts, &sys, &np, &nsys, &armor, &wl, &nw))
         return 0;
     if (U16(sys, 3) == 0)
@@ -345,6 +366,8 @@ static int drain_health(long ent, long amount)
     if (v < 0)
         v = 0;
 #ifndef TN_WATCOM_ABI
+    if (!v && pvp_lethal((short)ent, (short)attacker, sys))
+        return 0;
     if (ENT((short)ent)->cls==1 && v>0 && v < U16(sys,3))
         port_pba_trigger((short)ent,PBA_HURT,game_time);
 #endif
@@ -354,7 +377,7 @@ static int drain_health(long ent, long amount)
 
 void objdmg_drain(long ent, long killer, long amount)
 {
-    if (!drain_health(ent, amount))
+    if (!drain_health(ent, killer, amount))
         return;
     if ((short)killer != 0)
         objdmg_death_add((short)ent, (short)killer);
@@ -532,6 +555,10 @@ void obj_damage(long victim_, long attacker_, long dtype_, uchar *parts, long np
     uchar pct[4];
     uchar mask, m;
 
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && pvp_block_damage(victim, attacker))
+        return;
+#endif
     if (game_359708 == 0x24 && ve->cls == 2 && ve->type == 7 && ae->cls == 8 && ae->type == 0xD) {
         obj_destroy(victim, 1, 0);
         return;
@@ -765,6 +792,8 @@ credit:
         if (v < 0)
             v = 0;
 #ifndef TN_WATCOM_ABI
+        if (!v && pvp_lethal(victim, attacker, sys))
+            return;
         if (ve->cls==1 && v>0 && (before>after || v<U16(sys,3)))
             port_pba_trigger(victim,PBA_HURT,game_time);
 #endif
@@ -874,7 +903,7 @@ void objdmg_death_add(long ent, long killer)
  * static_28808C uses a strict "now > time" comparison. */
 void objdmg_impact(long ent, long shooter, long amount)
 {
-    if (drain_health(ent, amount))
+    if (drain_health(ent, shooter, amount))
         queue_death(ent, (short)shooter, game_time ? game_time - 1 : 0);
 }
 #endif

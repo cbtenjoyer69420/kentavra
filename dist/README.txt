@@ -93,6 +93,130 @@ may warn about it:
 Signed builds are planned for a later 1.x version.
 
 
+LAN MULTIPLAYER
+---------------
+Use tnfree.exe once to set up your game and controls. Use the same
+build on all PCs on a trusted LAN. Players keep their normal mission
+HUD and controls. Pause, help, options and replay playback are
+disabled until you leave multiplayer. With auto-save enabled, each
+pilot records one local replay per round, including rematches.
+Open Replays after leaving the room to watch. Press R in the main
+menu library to change auto-save for the session.
+
+Open Multiplayer in the upper left of the main menu. The host plays
+and runs the server in the same game. Press F2 to set a pilot name.
+Use up to 11 letters, digits, hyphens or underscores. Enter saves,
+Esc cancels and Delete clears the name. Select a game mode.
+
+  1  Duel              Two pilots. First knockout wins.
+  2  Free-for-all      First to five kills wins.
+  3  Team deathmatch   Blue vs Gold. First team to ten kills wins.
+  4  Co-op             Complete the campaign objectives together.
+                       If every pilot goes down, you lose.
+  5  Hegemony vs Centauri    First faction to ten kills wins.
+
+For competitive play, click Map set or press M to switch between 15
+skirmish maps and terrain from 39 campaign entries. Use the arrows to
+choose a battlefield. The colored dots mark the first two starts.
+Campaign terrain leaves out mission actors and objectives. Co-op
+loads the full mission instead.
+
+Open Restrictions to ban weapons, armor or auxiliary systems. Keep
+at least one compatible combination available. Click Apply. Choose
+Player choice to let everyone equip themselves, or switch to Fixed
+kit and click Edit kit to set the same loadout for all pilots.
+
+The host can allow DiegoCar in Restrictions. Enable it in Gameplay.
+F8 spawns your car. Walk up and press F to drive or ride. Press F
+again to cancel boarding or get out. G switches views. Each driver
+can carry three passengers who aim and fire their own weapons.
+In team modes, ride with teammates only. Ramming can knock back
+and damage opponents on foot. The driver gets credit for a kill.
+
+Click Host. Other players click the Host IPv4 field or press J,
+type the address without a port and click Join. If the host has
+several network adapters, use the IPv4 address for the LAN you share.
+
+In Mission Outfitting use the arrows to change armor, weapon mounts
+and auxiliary equipment. Scout suits have two mounts. Heavy weapons
+can occupy both mounts on an arm. Press Ready. Fixed kits ready
+automatically. Duels begin once both pilots are ready. For other
+modes the host clicks Start Match when everyone is ready.
+
+Hegemony vs Centauri
+  Use Side or S to pick the host's side. Pilots alternate factions.
+  Centauri pilots choose Scout, Standard or Heavy. Hegemony pilots
+  choose Stinger, Assault, Juggernaut or Clone Warrior Mk I to III.
+  Both sides need a pilot and a usable kit. Fixed kits have separate
+  Edit Centauri and Edit Hegemony buttons. Regular Team deathmatch
+  lets both teams pick armor from either faction.
+
+In both team modes, select Hegemony armor and press K to switch
+between campaign and custom weapons. Faction mode starts Hegemony
+pilots with their campaign weapons when allowed. The presets use
+these combinations from the original missions.
+
+  Stinger      Pulsar, Particle Beam
+  Assault      Pulsar, Grenade Launcher, Particle Beam
+  Juggernaut   Tripulsar, Grenade Launcher, Particle Beam
+  Clone Mk I   Heavy Particle Beam, Grenade, Tripulsar, Thermal
+  Clone Mk II  Missile Launcher, Railgun, Thermal Disruptor
+  Clone Mk III Heavy Grenade, Heavy Particle Beam, Missile, Railgun
+
+Press K again to restore your custom weapons. The host can also
+select a Hegemony kit in Edit kit. Restrictions can ban each suit or
+disable Hegemony kits altogether. A Multipulsar ban covers both the
+Pulsar and Tripulsar. Grenade Launcher and Particle Beam bans also
+block any Hegemony kit containing that weapon.
+
+Human co-op specialists
+  Mission Outfitting assigns up to two jobs in connected pilot order.
+  You keep your weapons. Additional pilots fight alongside you.
+  Campaign enemies and mission characters remain. No AI specialist
+  or AI squadmate is added. Two humans can cover every required job.
+
+  Mission numbers below are the game's --mission IDs.
+  5, 32           P1 Electronics    P2 Repair
+  21, 24, 25      P1 Electronics    P2 Demolitions
+  23, 27, 31, 34  P1 Demolitions
+  30              P1 Electronics    P2 Flight
+  33              P1 Electronics
+
+  Press U within 48 m of a valid objective. Stay in range for three
+  seconds. Electronics operates the nearest eligible device. On 5,
+  both players use U near the disabled suit, in either order. On 30,
+  repair the aircraft with Electronics before Flight launches it.
+
+  Repair gets five charges per mission. Lock a teammate or let U pick
+  a damaged nearby suit. Each charge restores 30 percent of the
+  maximum for each damaged subsystem. Pilot health and armor stay
+  unchanged. Demolitions gets a five-second fuse to clear the area.
+  Mission 31 uses its scripted fuel dome trigger. In mission 36 the
+  leader carries the Dentonium Module in the normal ASF slot.
+
+The roster and equipment stay locked through rematches. At results
+the host can press Enter to play again. Esc returns to the main menu.
+Leaving as host ends the session. Teams alternate by join order.
+Friendly fire between pilots is off. Outside of duels, a downed pilot
+returns after 3.5 seconds if the round is still going.
+
+tnfree-pvp.bat and tnfree.exe --pvp open the same menu. Direct hosts
+use the default fixed kit. Direct join follows the host's rules.
+
+Direct launch examples
+  tnfree.exe --pvp-host --pvp-mode ffa
+  tnfree.exe --pvp-host --pvp-mode team
+  tnfree.exe --pvp-host --pvp-mode factions
+  tnfree.exe --pvp-host --pvp-mode coop --mission 1
+  tnfree.exe --pvp-join 192.168.1.20
+Add --pvp-port N to all clients to change UDP port 37881.
+
+The server supports up to 16 players including the host. Co-op
+shares the game's fixed pool of suits with the mission's characters.
+The host controls scoring, goals and enemy health. Each PC simulates
+incoming fire and damage to its own suit. Co-op is experimental.
+Scripts and reinforcements can diverge if a unit exists on just one PC.
+
 THE OPTIONS SCREEN (O)
 ----------------------
 Press O in the menus or in a mission, click "Freefall Options" at the

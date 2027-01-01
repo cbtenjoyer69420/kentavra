@@ -15,6 +15,9 @@
  * The tn_replay_* game hooks feed recorded keys / record keys (record-replay of input).
  */
 #include "sup_c.h"
+#ifndef TN_WATCOM_ABI
+#include "pvp.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 LlistHead tnkey_handlers;
@@ -34,6 +37,16 @@ static void dispatch(short code)
      * leftovers, so now and then a key pressed a button somewhere on the screen (and read past
      * the port's smaller event).  Off the screen: such a key does nothing */
     ev.pt.x = ev.pt.y = -1;
+    /* Pause, help and modal dialogs suspend mission frames and networking. */
+    if (port_pvp && ev.type == TNKEY_DOWN) {
+        switch (code) {
+        case 'P': case 'p': case 0x87f:
+        case 'H': case 'h': case '?':
+        case 'O': case 'o': case 0x21b: case 0x458: case 0x478:
+        case 0x635: case 0x636: case 0x637:
+            return;
+        }
+    }
 #endif
     tnkey_dispatch(&ev);
 }

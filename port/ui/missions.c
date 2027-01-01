@@ -38,6 +38,11 @@
 #include "screen.h"
 #include "videosmooth.h"
 #include "gameart.h"
+#include "pvp.h"
+#include "pvp_coop.h"
+#include "pvp_kit.h"
+#include "pvp_weapon_art.h"
+#include "pvp_maps.h"
 
 int port_missions_open;                 /* the screen is up */
 int port_ms_all;                        /* Mission select: All (options.c, tnfree.ini) */
@@ -643,7 +648,12 @@ static int map_load(int m)
     const char *why = "MISSn.RES";
 
     ndots = nlabels = has_drop = 0;
-    SDL_snprintf(dos, sizeof dos, "C:\\TNOVA\\DATA\\MISS%d.RES", m);
+    /* Preview keys 100+i and 200+n are skirmish and campaign terrain.
+     * Only co-op and the Mission Selector draw campaign annotations. */
+    if (m >= 100 && m < 200)
+        SDL_snprintf(dos, sizeof dos, "C:\\TNOVA\\DATA\\%s", pvp_map_file(m-100));
+    else
+        SDL_snprintf(dos, sizeof dos, "C:\\TNOVA\\DATA\\MISS%d.RES", m%100);
     if (!res_open(&mf, dos))
         return 0;
     mn = res_read(&mf, 170, &n, &c);
@@ -674,7 +684,7 @@ static int map_load(int m)
         goto out;
     memset(rgb, 0, sizeof rgb);
     memcpy(rgb + 768 - pn, ppal, pn);
-    if (res_open(&rg, "C:\\TNOVA\\DATA\\RESGAME.RES")) {    /* a mission's own drawn area */
+    if (m < 100 && res_open(&rg, "C:\\TNOVA\\DATA\\RESGAME.RES")) {    /* a mission's own drawn area */
         const uint8_t *l;
         lim = res_read(&rg, 395, &limn, &c);
         l = item(lim, limn, (unsigned)m, &in);
@@ -718,6 +728,14 @@ static int map_load(int m)
             map512[y * 512 + x] = (uint32_t)rgb[c * 3] << 16 | (uint32_t)rgb[c * 3 + 1] << 8 | rgb[c * 3 + 2];
         }
     ok = 1;
+    if (m >= 100) {
+        int cx,cy;
+        if (m >= 200) pvp_campaign_center(m-200,&cx,&cy);
+        else pvp_map_center(m-100,&cx,&cy);
+        dots[ndots++] = (Dot){cx-3,cy,1};
+        dots[ndots++] = (Dot){cx+3,cy,2};
+        goto out;
+    }
     /* the map's labels, the drop point and the forces (MISSn.RES) */
     if ((ann = res_read(&mf, 0xAF, &an, &c)) != NULL && c) {
         unsigned k;
@@ -1071,7 +1089,7 @@ static void draw(void)
     }
 }
 
-static void to_rgba(void)
+static void to_rgba(int mission, int whole)
 {
     uint32_t p32[256];
     int i, y;
@@ -1080,9 +1098,9 @@ static void to_rgba(void)
     for (y = 0; y < H; y++)
         for (i = 0; i < W; i++)
             rgba[y * W + i] = p32[cv[y][i]];
-    if (sel >= 1) {
-        if (list[sel - 1].m != shown_m || whole_map != shown_whole)
-            map_make(list[sel - 1].m, whole_map);
+    if (mission >= 1) {
+        if (mission != shown_m || whole != shown_whole)
+            map_make(mission, whole);
         for (y = 0; y < BH; y++)
             for (i = 0; i < BW; i++)
                 rgba[(BY + y) * W + BX + i] = 0xFF000000u | mapimg[y][i];
@@ -1527,13 +1545,14 @@ static void click(int what, int row, int clicks)
     lit_until = port_now_us() + 250000;
 }
 
-/* the main menu's button (window coordinates of game pixels 172..316 x 440..464) */
-static int on_button(float wx, float wy)
+#include "multiplayer.inc"
+
+static int on_button(int index, float wx, float wy)
 {
     int x, y;
     return port_menu_msbutton && port_video.w == W && port_video.h == H && to_px(wx, wy, &x, &y) &&
-           x >= mod_buttons[1].x && x < mod_buttons[1].x+144 &&
-           y >= mod_buttons[1].y && y < mod_buttons[1].y+24;
+           x >= mod_buttons[index].x && x < mod_buttons[index].x+144 &&
+           y >= mod_buttons[index].y && y < mod_buttons[index].y+24;
 }
 
 /* key, mouse: 1 when the event was the Mission Selector's (the game must not see it) */
@@ -1555,9 +1574,11 @@ int port_missions_event(const SDL_Event *e)
     if (!port_missions_open) {
         if (fade == F_HOLD || fade == F_CLOSE_IN)       /* the menu comes back: its buttons wait */
             return button || e->type == SDL_EVENT_MOUSE_WHEEL;
-        if (button && e->button.button == SDL_BUTTON_LEFT && on_button(e->button.x, e->button.y)) {
+        if (button && e->button.button == SDL_BUTTON_LEFT &&
+            (on_button(1,e->button.x,e->button.y) || on_button(4,e->button.x,e->button.y))) {
             if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                open_screen();          /* (no click sound: the main menu's buttons have none) */
+                if (on_button(4,e->button.x,e->button.y)) mp_open();
+                else open_screen();
                 if (port_missions_open)
                     set_fade(F_OPEN_OUT);
             }
@@ -1567,6 +1588,7 @@ int port_missions_event(const SDL_Event *e)
     }
     if (fade != F_NONE)                 /* fading: nothing is clicked or pressed */
         return e->type != SDL_EVENT_QUIT;
+    if (mp.page) return mp_event(e);
     if (mv && mv_full) {                /* a key or a button: back to the map's box */
         if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             mv_full = 0;
@@ -1732,6 +1754,12 @@ void port_missions_render(SDL_Renderer *r, const SDL_FRect *view)
     float k = fade ? (float)(now - fade_at) / FADE_US : 0;
     rend = r;
     view_was = *view;
+    if (pvp_auto_menu && port_menu_msbutton && port_video.w==W && port_video.h==H && !port_missions_open) {
+        int launch=pvp_auto_menu;
+        pvp_auto_menu=0;
+        if (launch > 0) mp_open();
+    }
+    if (mp.page) mp_update();
     if (k > 1)
         k = 1;
     if (start_step == 1 && now - start_at >= 250000) {  /* the game saw the pointer on its button */
@@ -1814,6 +1842,7 @@ void port_missions_render(SDL_Renderer *r, const SDL_FRect *view)
         if (!menu_gone)                 /* the main menu went away (the game's own doing) */
             menu_gone = now;
         else if (now - menu_gone > 1000000) {
+            if (mp.page) { pvp_disconnect(); mp_page(0); }
             close_screen();
             set_fade(F_NONE);
             return;
@@ -1837,8 +1866,14 @@ void port_missions_render(SDL_Renderer *r, const SDL_FRect *view)
     if (!tex)
         return;
     if (dirty) {
-        draw();
-        to_rgba();
+        if (mp.page) {
+            mp_draw();
+            to_rgba(mp_preview(),0);
+            if (mp.page==MP_KIT || mp.page==MP_EDIT) mp_picture();
+        } else {
+            draw();
+            to_rgba(sel>=1 ? list[sel-1].m : -1,whole_map);
+        }
         SDL_UpdateTexture(tex, NULL, rgba, W * 4);
         dirty = 0;
     }
@@ -1865,7 +1900,13 @@ void port_missions_render(SDL_Renderer *r, const SDL_FRect *view)
         if (k >= 1) {                   /* black: the main menu is back under it */
             int pos = fade_play;
             close_screen();
-            if (pos >= 1 && pos <= nlist) {
+            if (mp.page) {
+                mp_page(0);
+                if (pos == -1) {
+                    pvp_menu_start(&mp.room);
+                    set_fade(F_HOLD);
+                } else set_fade(F_CLOSE_IN);
+            } else if (pos >= 1 && pos <= nlist) {
                 start_mission(pos);
                 set_fade(F_HOLD);
             } else

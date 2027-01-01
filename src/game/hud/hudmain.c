@@ -1,5 +1,6 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp.h"
 #include <string.h>
 #endif
 /* hudmain.c -- Terra Nova module M020 (0x267B50-0x26BB9F; r:\prj\tn\v109\tn\src\tn\hud.c ?):
@@ -382,6 +383,16 @@ void hud_msg_draw(void)
     memcpy(&p0, &v, 4);
     v = layout(1);
     memcpy(&p1, &v, 4);
+#ifndef TN_WATCOM_ABI
+    if (port_pvp) {
+        char *text = (char *)pvp_message();
+        if (text && *text) {
+            short x = (grd_canvas->bm.w - gr_font_string_width(ResGet(0x1F7), text)) / 2;
+            hud_268098(0x1F7, text, x, HIRES ? 24 : 12, 0x1D);
+        }
+        return;
+    }
+#endif
     if (hud_banner_on) {
         signed char n = 0;
         long k;
@@ -703,10 +714,21 @@ void hud_damage_shake(void)
     damage_shake();
 }
 
+static unsigned hud_player_type(void)
+{
+    unsigned type = HENT(game_player_entity)->type;
+#ifndef TN_WATCOM_ABI
+    /* Hegemony suits and Clone Warriors use the same three cockpit classes. */
+    if (port_pvp && type >= 3 && type <= 8)
+        type = 14 + type % 3;
+#endif
+    return type;
+}
+
 void hud_shake_add(long amt)
 {
     long m = hud_shake_max, t;
-    long v = amt >> ((HENT(game_player_entity)->type - 14) & 31);
+    long v = amt >> ((hud_player_type() - 14) & 31);
     if (m != 0 || v >= 0x200) {
         t = m / 2 + v;
         if (v > m)
@@ -807,6 +829,9 @@ void hud_269028(void)
         grd_canvas->gc.fcolor = 0x4E;
         GfxDrawText(0x169, RefGet(0x1720004), 0x50, 0x1E);
     } else if (pbasim_28A9B8(PBA_PLAYER + 6)) {
+#ifndef TN_WATCOM_ABI
+        if (port_pvp) return; /* Leave time to relay defeat before the mission ends. */
+#endif
         pbasim_289B3C();
         pbasim_289B7C();
         game_35B77C = 1;
@@ -1490,6 +1515,13 @@ void hud_status_ticks(uchar *cols, short *r, uchar flag)
 /* The display name of an entity (0: no name for it). */
 uchar hud_26A6D4(short ent, char *out)
 {
+#ifndef TN_WATCOM_ABI
+    /* Both the target brackets and MFD status use this lookup. */
+    if (port_pvp && pvp_is_remote(ent)) {
+        pvp_label(ent,out);
+        return 1;
+    }
+#endif
     GameEntity *e = HENT(ent);
     uchar cls = e->cls, n;
     Ref ref;
@@ -1590,6 +1622,9 @@ void hud_target_label(short ent, LGRect r)
     if (!hud_26A6D4(ent, name))
         return;
 #ifndef TN_WATCOM_ABI
+    int ally = port_pvp && pvp_label(ent, NULL);
+#endif
+#ifndef TN_WATCOM_ABI
     if (hud_label_extra || (port_s3d_on && drive_seated())) {              /* a label the game itself does not draw: its own dice */
         static unsigned dice = 1;
         dice = dice * 1103515245u + 12345u;
@@ -1628,6 +1663,7 @@ void hud_target_label(short ent, LGRect r)
     }
     grd_canvas->gc.fcolor = 0x44;
 #ifndef TN_WATCOM_ABI
+    if (ally) grd_canvas->gc.fcolor = 0x84;
     /* the sharp view: in its picture, sharp and at 3/4 of the size (port/video/sharp3d.c); "Target
      * label: Around the box" draws the name, the distance and the mark apart */
     if (!port_target_label || !hud_label_around(ent == targ_current, line, r))
@@ -1976,7 +2012,7 @@ void hud_26B800(long step)
         if (z < 0)
             z = 0;
     } else {
-        maxz = 3 - (HENT(game_player_entity)->type != 0xE);
+        maxz = 3 - (hud_player_type() != 0xE);
         if (hud_eye.zoom == maxz)
             return;
         z = step + hud_eye.zoom;

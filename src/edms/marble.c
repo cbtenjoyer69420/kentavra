@@ -39,6 +39,9 @@
  */
 #include "edms.h"
 #include "edms_c.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 Q edms_marble_one;                  /* 0x45D61C, 1.0 after marble_static_init */
@@ -226,6 +229,9 @@ void marble_idof(int object)
                 r = fix_sqrt(edms_c_mul(dx, dx) + edms_c_mul(dy, dy) + edms_c_mul(dz, dz));
                 if (!(r < R))
                     continue;
+#ifndef TN_WATCOM_ABI
+                if (drive_match_ignore(object,other)) continue;
+#endif
                 if (I[38] > 0)
                     I[38] = EDMS_Q_MINUS_ONE;
                 marble_collision_callback(object, other, r, R);
@@ -248,6 +254,9 @@ void marble_idof(int object)
                 r = fix_sqrt(edms_c_mul(dx, dx) + edms_c_mul(dy, dy));
                 if (!(r < R))
                     continue;
+#ifndef TN_WATCOM_ABI
+                if (drive_match_ignore(object,other)) continue;
+#endif
                 if (I[38] > 0)
                     I[38] = EDMS_Q_MINUS_ONE;
                 marble_collision_callback(object, other, r, R);

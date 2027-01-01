@@ -17,6 +17,9 @@
  */
 #include "edms.h"
 #include "edms_c.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 
 #define EDMS_BADNESS_DEATH (-9999)
 
@@ -72,6 +75,9 @@ void deadly_idof(int object)
             r = fix_sqrt(edms_c_mul(dx, dx) + edms_c_mul(dy, dy) + edms_c_mul(dz, dz));
             if (!(r < R) || !(r > 0x1999))      /* .1 */
                 continue;
+#ifndef TN_WATCOM_ABI
+            if (drive_match_ignore(object,other)) continue;
+#endif
             if (I[38] > 0)
                 I[38] = EDMS_Q_MINUS_ONE;
             C = edms_on2ph[object];

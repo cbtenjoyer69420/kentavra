@@ -300,3 +300,127 @@ int car_ram_damage(float closing_speed)
     if (closing_speed<=3) return 0;
     return (int)fminf(900,.44f*closing_speed*closing_speed);
 }
+
+typedef struct {
+    CarVec pos,velocity,front,right,up;
+} RamPose;
+
+static int ram_pose(RamPose *p,const MatchCar *car,const MatchMotion *m)
+{
+    if (!car || !m || !match_car_valid(car) || !(car->flags&CAR_SEATED) ||
+        !m->generation || m->grounded>1 || m->reserved) return 0;
+    p->pos=cv_mul((CarVec){car->x,car->y,car->z},1.f/256);
+    p->velocity=cv_mul((CarVec){m->velocity[0],m->velocity[1],m->velocity[2]},.01f);
+    if (cv_dot(p->velocity,p->velocity)>120.f*120.f) return 0;
+    const int8_t *a=car->axes;
+    p->front=unit((CarVec){a[0],a[1],a[2]});
+    p->right=unit((CarVec){a[3],a[4],a[5]});
+    p->up=unit(cv_cross(p->front,p->right));
+    /* Axis lengths alone do not guarantee a right-handed frame. */
+    if (fabsf(cv_dot(p->front,p->right))>.025f ||
+        cv_dot(p->up,unit((CarVec){a[6],a[7],a[8]}))<.999f) return 0;
+    p->right=cv_cross(p->up,p->front);
+    return 1;
+}
+
+static CarVec ram_lerp(CarVec a,CarVec b,float t)
+{
+    return cv_add(a,cv_mul(cv_sub(b,a),t));
+}
+
+static RamPose ram_frame(const RamPose *a,const RamPose *b,float t)
+{
+    RamPose p={0};
+    p.front=unit(ram_lerp(a->front,b->front,t));
+    p.up=unit(cv_cross(p.front,ram_lerp(a->right,b->right,t)));
+    p.right=cv_cross(p.up,p.front);
+    p.velocity=ram_lerp(a->velocity,b->velocity,t);
+    return p;
+}
+
+static int ram_in_map(CarVec p)
+{
+    return p.x>=0 && p.x<=3072 && p.y>=0 && p.y<=3072 && p.z>=-768 && p.z<=1536;
+}
+
+static CarVec ram_local(CarVec d,const RamPose *p)
+{
+    return (CarVec){cv_dot(d,p->front),cv_dot(d,p->right),cv_dot(d,p->up)};
+}
+
+/* Native impacts() chassis and suit radius. Advance the moving sphere
+ * to the box's nearest tangent plane. Re-evaluating the normal there
+ * rounds off the corners and prevents full-speed hits along the flank. */
+static float ram_sweep(CarVec a,CarVec b,CarVec *normal)
+{
+    const float x=2.28f*CAR_SCALE,y=1.12f*CAR_SCALE,z=1.4f*CAR_SCALE/CAR_OLD_SCALE;
+    float t=0;
+    for (int i=0;i<12;i++) {
+        CarVec p=ram_lerp(a,b,t);
+        CarVec closest={limit(p.x,-x,x),limit(p.y,-y,y),limit(p.z,-z,z)};
+        CarVec gap=cv_sub(p,closest);
+        float distance=sqrtf(cv_dot(gap,gap));
+        if (distance<.00001f) return -1; /* already inside */
+        *normal=cv_mul(gap,1.f/distance);
+        float approach=cv_dot(cv_sub(a,b),*normal);
+        if (approach<=.00001f) return -1;
+        if (distance<=.55001f) return t;
+        t+=(distance-.55f)/approach;
+        if (t>1) return -1;
+    }
+    return -1;
+}
+
+int car_ram_contact(const MatchCar *before,const MatchMotion *previous,
+                    const MatchCar *after,const MatchMotion *motion,
+                    CarVec start,CarVec end,CarVec velocity,CarVec *impulse)
+{
+    RamPose a,b;
+    if (!impulse) return 0;
+    *impulse=(CarVec){0};
+    if (!ram_pose(&a,before,previous) || !ram_pose(&b,after,motion) ||
+        before->epoch!=after->epoch || previous->generation!=motion->generation) return 0;
+    uint32_t ms=motion->stamp-previous->stamp;
+    if (!ms || ms>250) return 0;
+    float dt=ms*.001f;
+    CarVec path=cv_sub(b.pos,a.pos), pilot=cv_sub(end,start);
+    float max_move=2+120*dt;
+    if (!ram_in_map(start) || !ram_in_map(end) || !(cv_dot(velocity,velocity)<=120.f*120.f) ||
+        cv_dot(pilot,pilot)>max_move*max_move || cv_dot(path,path)>max_move*max_move) return 0;
+    /* Replication and the fixed 120 Hz solver sample different clocks.
+     * Allow one solver step, braking and some suspension movement. */
+    float speed=sqrtf(fmaxf(cv_dot(a.velocity,a.velocity),cv_dot(b.velocity,b.velocity)));
+    CarVec change=cv_sub(b.velocity,a.velocity);
+    float slack=.08f+speed*(float)STEP+dt*(3+.5f*sqrtf(cv_dot(change,change)));
+    CarVec error=cv_sub(path,cv_mul(cv_add(a.velocity,b.velocity),dt*.5f));
+    if (cv_dot(path,path)<.0001f || cv_dot(error,error)>slack*slack) return 0;
+    float turn=fminf(cv_dot(a.front,b.front),fminf(cv_dot(a.up,b.up),cv_dot(a.right,b.right)));
+    if (turn<cosf(.04f+dt*6)) return 0;
+
+    /* Subdivide only to track rotation. Each subinterval sweeps the
+     * entire relative path, including vertical motion during a jump. */
+    CarVec d0=cv_sub(start,a.pos),d1=cv_sub(end,b.pos);
+    CarVec local=ram_local(d0,&a);
+    int steps=turn>.99999f ? 1 : (ms+31)/32;
+    for (int i=1;i<=steps;i++) {
+        float t=(float)i/steps;
+        RamPose p=i==steps ? b : ram_frame(&a,&b,t);
+        CarVec next=ram_local(ram_lerp(d0,d1,t),&p),normal;
+        float hit=ram_sweep(local,next,&normal);
+        local=next;
+        if (hit<0) continue;
+        t=(i-1+hit)/steps;
+        p=ram_frame(&a,&b,t);
+        CarVec n=cv_add(cv_mul(p.front,normal.x),cv_add(cv_mul(p.right,normal.y),cv_mul(p.up,normal.z)));
+        float into=cv_dot(p.velocity,n);
+        if (into<=3 || cv_dot(path,n)<=0) return 0;
+        int damage=car_ram_damage(into-cv_dot(velocity,n));
+        if (!damage) return 0;
+        /* Match the native pilot launch on a direct hit. Only transfer
+         * the component into the suit on a glancing hit. */
+        *impulse=cv_mul(n,into*(48000.f/65536));
+        impulse->z=into*(19000.f/65536);
+        return damage;
+    }
+    return 0;
+}

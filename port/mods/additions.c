@@ -9,9 +9,12 @@
 #include "platform.h"
 #include "port.h"
 #include "sharp3d.h"
+#include "pvp_coop.h"
+#include "pvp_kit.h"
 
-MenuButton mod_buttons[4] = {
-    {4,454,"Freefall Options"}, {172,440,"Mission Selector"}, {324,440,"Replays"}, {492,4,"Mods"}
+MenuButton mod_buttons[MENU_BUTTON_COUNT] = {
+    {4,454,"Freefall Options"}, {172,440,"Mission Selector"}, {324,440,"Replays"},
+    {492,4,"Mods"}, {4,4,"Multiplayer"}
 };
 ExtraPilot extra_pilots[ADD_LIMIT];
 ModRound mod_rounds[ROUND_LIMIT];
@@ -171,9 +174,11 @@ static int weapon(const unsigned char *d, size_t n)
 
 static int menu(const unsigned char *d, size_t n)
 {
-    int count = n==112 && !memcmp(d,"KMN1",4) ? 3 : n==148 && !memcmp(d,"KMN2",4) ? 4 : 0;
+    int count = n==112 && !memcmp(d,"KMN1",4) ? 3 :
+                n==148 && !memcmp(d,"KMN2",4) ? 4 :
+                n==184 && !memcmp(d,"KMN3",4) ? 5 : 0;
     if (!count) return 0;
-    MenuButton b[4];
+    MenuButton b[MENU_BUTTON_COUNT];
     for (int i = 0; i < count; i++) {
         const unsigned char *p = d+4+36*i;
         b[i].x = word(p);
@@ -186,13 +191,17 @@ static int menu(const unsigned char *d, size_t n)
             if (abs(b[i].x-b[j].x)<144 && abs(b[i].y-b[j].y)<24) return 0;
         memcpy(b[i].label,p+4,32);
     }
-    if (count==3) {
-        b[3]=(MenuButton){492,4,"Mods"};
-        for (int j=0;j<3;j++)
-            if (abs(b[3].x-b[j].x)<144 && abs(b[3].y-b[j].y)<24) {
-                b[3].y+=24;
-                j=-1;
+    /* KMN1 and KMN2 store three and four entries respectively. Fit each
+     * extra button below any custom buttons occupying its corner. */
+    if (count == 3) b[3] = (MenuButton){492,4,"Mods"};
+    if (count < 5) b[4] = (MenuButton){4,4,"Multiplayer"};
+    for (int i = count; i < MENU_BUTTON_COUNT; i++) {
+        for (int j = 0; j < i; j++) {
+            if (abs(b[i].x-b[j].x) < 144 && abs(b[i].y-b[j].y) < 24) {
+                b[i].y += 24;
+                j = -1;
             }
+        }
     }
     memcpy(mod_buttons,b,sizeof b);
     return 1;
@@ -229,12 +238,37 @@ static int load_defaults(const unsigned char *data, size_t size, ExtraWeapon **f
     return 1;
 }
 
+/* KMP1 holds host menu defaults only. All peer-visible choices still
+ * travel through the normal room validation and kit restrictions. */
+ModMatch mod_match;
+static int match_defaults(const unsigned char *data, size_t size)
+{
+    if (!data || size!=12 || memcmp(data,"KMP1",4)) return 0;
+    unsigned mode=data[4], allowed=word(data+8) | (word(data+10)<<16);
+    if (mode<PVP_DUEL || mode>PVP_LAST_MODE || data[5]>PVP_MAP_MAX ||
+        !pvp_coop_valid(data[6]) || data[7]>3 ||
+        (allowed&~(PVP_ALL|PVP_CARS)) || !pvp_default_kit(allowed)) return 0;
+    if (mode==PVP_FACTIONS && (!pvp_side_default(allowed,0) || !pvp_side_default(allowed,1))) return 0;
+    mod_match=(ModMatch){mode,data[5],data[6],data[7]&1u,data[7]>>1,allowed};
+    return 1;
+}
+
 int mod_additions_load(void)
 {
     ExtraWeapon *files[ADD_LIMIT+1] = {0};
     if (!port_resource_dir[0]) return 1;
     char path[1400];
     int errors = 0, custom_menu = 0;
+    snprintf(path,sizeof path,"%s/Multiplayer.kmp",port_resource_dir);
+    if (port_mod_type(path)==1) {
+        size_t size=0;
+        unsigned char *data=port_mod_load(path,&size);
+        if (!match_defaults(data,size)) {
+            port_log("Invalid multiplayer defaults: %s\n",path);
+            errors++;
+        }
+        SDL_free(data);
+    }
     int rounds = 0;
     for (int i=0; i<ROUND_LIMIT; i++) {
         snprintf(path,sizeof path,"%s/Projectiles/%02d.kpr",port_resource_dir,i+1);

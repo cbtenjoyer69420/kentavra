@@ -32,6 +32,8 @@
 #include "cockpitpack.h"
 #include "arms.h"
 #include "additions.h"
+#include "pvp_weapon_art.h"
+#include "pvp.h"
 #include "helmetfx.h"
 #include "edms.h"
 #include "replays.h"
@@ -1306,6 +1308,10 @@ int replay_native(ReplayImage *image, const ReplayShot *shot)
     static g3s_point replay_points[16384];
     point_list = replay_points;
     n_points = sizeof replay_points / sizeof *replay_points;
+    if (shot->count && !shot->step) {
+        drive_restore(NULL);
+        drive_match_show(shot->cars.cars,shot->cars.pilots,-1);
+    } else drive_match_show(NULL,NULL,-1);
     int live = !shot->animated && same_scene(shot);
     static unsigned views, matched;
     if (shot->step) {
@@ -1579,9 +1585,10 @@ static void car_instruments(port_s3d_frame *f,uchar *pixels,int kx,const FfView 
     if ((unsigned)idx<4) {
         uchar *ws=suit+0x45+idx*15;
         int type=*ws;
-        if (type>0 && type<18) {
+        unsigned art=pvp_weapon_art(type);
+        if (art) {
             ExtraWeapon *extra=mod_player_weapon(ws);
-            SDL_snprintf(text,sizeof text,"%.20s",extra ? extra->name : mfd_38FD10[type]);
+            SDL_snprintf(text,sizeof text,"%.20s",extra ? extra->name : pvp_weapon_label(type,mfd_38FD10[art]));
             grs_font *font=ResGet(0x1f7);
             car_text(w-8-gr_font_string_width(font,text),top,0x1d,text);
             if (*(ushort *)(WT(type)+6)>1)
@@ -1625,7 +1632,8 @@ static void car_instruments(port_s3d_frame *f,uchar *pixels,int kx,const FfView 
         }
     }
     if (drive_hint(text,sizeof text)) car_text(7,h-top-2*line,0x1d,text);
-    car_text(7,h-top-line,0x1d,kx==1 ? "SHIFT BOOST  LMB FIRE  RMB LOCK  G VIEW  F EXIT" :
+    car_text(7,h-top-line,0x1d,drive_riding() ? "LMB FIRE   RMB LOCK   G VIEW   F EXIT" :
+        kx==1 ? "SHIFT BOOST  LMB FIRE  RMB LOCK  G VIEW  F EXIT" :
         f->drive_view==DRIVE_CAB ? "SHIFT BOOST   LMB FIRE   RMB LOCK   G CHASE   F EXIT" :
                                   "SHIFT BOOST   LMB FIRE   RMB LOCK   G DRIVER   F EXIT");
     gr_pop_canvas();
@@ -1662,6 +1670,10 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     int driving = !slot && !mirror && !demo_reading && !cam->display && drive_pose() ? drive_view() : DRIVE_FOOT;
     int low_w = w, low_h = h;
     f->drive_view = driving;
+    /* Side displays can use only the native canvas, or a sharp pass
+     * compared against it. Both are mirrored after drawing the scene. */
+    int aux_cars = port_pvp && (slot || mirror) && !demo_reading && !cam->display && !(cam->flags&3);
+    if (aux_cars) drive_match_aux(&v,cam);
     if (!slot && !mirror && game_player_entity > 0 && game_player_entity < GAME_MAX_ENTITIES) {
         if (!demo_reading && !cam->display && !(cam->flags&3) && !port_s3d_wanted())
             drive_world(&v,cam,NULL,NULL);
@@ -1703,8 +1715,11 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         port_map_cone_wide = (fix)(((long long)(w + 2 * e) << 16) / w);
     if (!driving && kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
                                              port_fx_pack[0] || port_obj_pack[0] || pba_any(&port_pba_active) || arsenal_has_poses() || port_tree_size || port_ir_on() ||
-                                             port_tc_mode() || port_gl || port_arms_pack[0])))
+                                             port_tc_mode() || port_gl || port_arms_pack[0]))) {
+        /* A requested sharp view can still resolve to the original size. */
+        if (port_pvp && !slot && !mirror) drive_world(&v,cam,NULL,NULL);
         return;
+    }
     /* Keep the original helmet rectangle for the game's blit handshake.
      * The driving camera owns a separate, square-pixel 16:9 picture. */
     fix zoom = cam->zoom;
@@ -1712,6 +1727,11 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         ushort heading,tilt;
         drive_angles(&heading,&tilt);
         zoom = (fix)(drive_set_view(&v,driving,heading,tilt)*65536);
+        if (port_pvp && replay_wanted()) {
+            /* The suit pass already captured the joints. Change only
+             * the viewpoint when the car supplies the final camera. */
+            replay_round_eye((ReplayEye){v.x,v.y,v.z,v.heading,v.pitch});
+        }
         w = PORT_DRIVE_WIDTH;
         h = PORT_DRIVE_HEIGHT;
         ky = kx;
@@ -1808,6 +1828,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         f->tc = slot ? NULL : (uint32_t *)port_tc_end(&f->tc_rows, port_gl_capturing ? port_gl_far : NULL);
         if (driving==DRIVE_CAB) drive_dashboard(car_map);
         if (!slot && !mirror) drive_world(&v,&hc,f->tc,f->tc_rows);
+        else if (aux_cars) drive_match_aux(&v,&hc);
         if (driving==DRIVE_CAB) drive_dashboard(NULL);
         port_gl_end();
         if (port_s3d_targ_rec) {

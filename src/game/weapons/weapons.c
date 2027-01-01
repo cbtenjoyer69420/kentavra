@@ -29,6 +29,7 @@
 #include "g2_b.h"
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp.h"
 #endif
 #include "g3_c.h"      /* pbasim_28A878, damage_27D540, instsim_288554 (owner g3c) */
 #include "g3_a.h"      /* G3a callees (owner g3a) */
@@ -59,6 +60,7 @@ void weapons_28F020(void)
 uchar weapon_ready(uchar *w, void *store)
 {
     uchar *t;
+    int check_energy;
 #ifndef TN_WATCOM_ABI
     ExtraWeapon *custom = mod_player_weapon(w);
     if (custom && custom->round) return arsenal_ready(custom,w,store);
@@ -66,10 +68,16 @@ uchar weapon_ready(uchar *w, void *store)
     if (S16(w, 2) <= 0)
         return 1;
     t = WT(w[0]);
-    if (U16(t, 6) > 1) {
-        if (U16(w, 4) == 0)
-            return 2;
-    } else {
+    check_energy = U16(t, 6) <= 1;
+    if (!check_energy && U16(w, 4) == 0)
+        return 2;
+#ifndef TN_WATCOM_ABI
+    /* The Heg railgun is the only gun with both a magazine and an
+     * energy cost (RESSIM 0x39B). Keep the AI's original ready check. */
+    if (port_pvp && w[0] == 23 && store == (uchar *)&game_pba[game_player_slot] + 0x86)
+        check_energy = 1;
+#endif
+    if (check_energy) {
         long amt = (long)U16(t, 4) << 16;
         if (amt > objacc_28B854(store, amt, 1, 0))
             return 3;
@@ -85,6 +93,12 @@ void weapon_nop(void)
 
 void weapon_radio(long a, long b)
 {
+#ifndef TN_WATCOM_ABI
+    /* Hegemony guns have no pilot acknowledgments. Their indices in
+     * RESGAME 0x17B belong to unrelated equipment and system messages. */
+    if (port_pvp && a >= 22 && a <= 32)
+        return;
+#endif
     RadioAck((short)((uchar)a * 3 + (uchar)b));
 }
 
@@ -99,6 +113,7 @@ short weapon_fire(uchar *w, long ent, fix x, fix y, fix z, fix tx, fix ty, fix t
     long type, r, tgt = (short)target;
     short hit = 0;
     uchar fired = 0, nozero = (short)target == 0;
+    int use_clip;
     ushort delay;
     uchar *wt;
 
@@ -210,16 +225,23 @@ post:
             delay = (ushort)((ulong)((long)delay * SKILL(2)) / 100);
     }
     U32(w, 0xA) = game_time + delay;
-    if (U16(WT(w[0]), 4)) {
+    use_clip = !U16(wt, 4);
+    if (!use_clip) {
         if (!(game_35CD9C && (game_442F1B & 4) && (short)ent == game_player_entity))
-            objacc_28B854(store, (long)U16(WT(w[0]), 4) << 16, 0, 1);
-    } else {
+            objacc_28B854(store, (long)U16(wt, 4) << 16, 0, 1);
+#ifndef TN_WATCOM_ABI
+        /* A pilot's railgun consumes one round as well as suit power. */
+        if (port_pvp && type == 23 && ((short)ent == game_player_entity || pvp_is_remote((short)ent)))
+            use_clip = U16(w, 4) != 0;
+#endif
+    }
+    if (use_clip) {
         if (game_428BC4 == 0)
             U16(w, 4)--;
         if (game_35CD9C && (game_442F1B & 2) && (short)ent == game_player_entity)
             U16(w, 4)++;
         if (U16(w, 4) == 0 && (short)ent == game_player_entity) {
-            RadioAck((short)(w[0] * 3 + 2));
+            weapon_radio(w[0], 2);
             weapons_290858();
         }
     }
@@ -298,7 +320,7 @@ uchar weapon_use_ammo(long ent, uchar *w, long n)
     S16(w, 2) = (short)nw;
     if ((short)nw == 0) {
         if ((short)ent == game_player_entity)
-            RadioAck((short)(w[0] * 3 + 1));
+            weapon_radio(w[0], 1);
         return 3;
     }
     now = (uchar)(S16(w, 2) * 4 / S16(WT(w[0]), 8));
@@ -309,7 +331,7 @@ uchar weapon_use_ammo(long ent, uchar *w, long n)
     if (now != 1)
         return 0;
     if ((short)ent == game_player_entity)
-        RadioAck((short)(w[0] * 3));
+        weapon_radio(w[0], 0);
     return 1;
 }
 

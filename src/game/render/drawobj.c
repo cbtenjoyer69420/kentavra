@@ -853,6 +853,14 @@ void drawobj_29C1DC(fix *v, fix *a, fix *b, fix t)
         fix ny = dy + fix_mul(v[1] - dy, t);
         fix nz = dz + fix_mul(v[2] - dz, t);
         fix l2 = fix_sqrt(fix_mul(nx, nx) + fix_mul(ny, ny) + fix_mul(nz, nz));
+#ifndef TN_WATCOM_ABI
+        /* Opposing swing and aim vectors can cancel at half weight.
+         * Keep the original limb when there is no direction to normalize. */
+        if (!l2) {
+            v[0] = v[1] = v[2] = 0;
+            return;
+        }
+#endif
         v[0] = muldiv(nx, len, l2);
         v[1] = muldiv(ny, len, l2);
         v[2] = muldiv(nz, len, l2);
@@ -996,6 +1004,19 @@ void drawobj_29C864(GameEntity *e)
 
     if (e->slot == game_player_slot && ragdoll_cam != NULL)
         return;
+#ifndef TN_WATCOM_ABI
+    /* A seated pilot keeps the native HUD box and hit test. Clip the
+     * skeleton to the one pixel the aiming probe actually samples. */
+    int driver = !ff_cam.display && !(ff_cam.flags & 3) && drive_match_driver(ENT_INDEX(e));
+    grs_clip saved_clip;
+    if (driver) {
+        int x = ff_cam.probe_x, y = ff_cam.probe_y;
+        if (!ff_cam.probe || x < 0 || y < 0 || x < grd_clip.left || x >= grd_clip.right ||
+            y < grd_clip.top || y >= grd_clip.bot) return;
+        saved_clip = grd_gc.clip;
+        gr_cset_fix_cliprect(grd_canvas, x << 16, y << 16, (x+1) << 16, (y+1) << 16);
+    }
+#endif
     skel_points(sk);
     drawobj_29C508(e->slot, biped_2820A4(ENT_INDEX(e)));
     drawobj_29C3AC(bp, sk);
@@ -1027,6 +1048,9 @@ void drawobj_29C864(GameEntity *e)
         biped_textures(sk, 0);
     skel_2F6AD0((Skel *)sk);
     ffmem_2C4FE4((void *)D32(sk, 0xC));
+#ifndef TN_WATCOM_ABI
+    if (driver) grd_gc.clip = saved_clip;
+#endif
 }
 
 /* draws a ragdoll (class 6 type 0x21) */

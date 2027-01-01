@@ -537,6 +537,12 @@ partial class MainWindow : StudioForm
             add(tools, b.Text, Keys.None, () => b.PerformClick());
         }
 
+        add(tools, "Multiplayer defaults...", Keys.None, () =>
+        {
+            if (ws == null) Connect();
+            if (ws != null) using (var editor = new MultiplayerEditor(ws)) editor.ShowDialog(this);
+        });
+
         ids.DoubleClick += delegate
         {
             var first = actions.Controls.OfType<Button>().FirstOrDefault(b => b.Text.StartsWith("Edit"));

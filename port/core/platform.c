@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
+#include "pvp.h"
 #include "cockpitpack.h"
 #include "arms.h"
 #include "keys.h"
@@ -405,6 +406,8 @@ void port_frame_limit(void)
     pace_n = frame_n;
     SDL_MemoryBarrierRelease();
     game_frames++;
+    if (!port_pvp) pvp_menu_poll();
+    if (port_pvp) pvp_frame();
     port_game_options_apply();          /* the options screen's sound settings (options.c) */
     if (port_game_options_up || port_game_dialog_up || port_game_paused()) {
         drive_clear_keys();
@@ -3547,7 +3550,7 @@ void port_mission_begin(void)
         port_look_mode = live_look_mode();
         port_run_held = 0;
     }
-    port_hint_mission();
+    if (!port_pvp) port_hint_mission();
 }
 
 /* main loop: capture the pointer while a mission's controls run, release it otherwise */
@@ -3882,7 +3885,10 @@ static void handle_event(SDL_Event *e)
         }
         return;
     }
-    if (e->type != SDL_EVENT_QUIT) {
+    if (port_pvp && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
+        pvp_key(e->key.scancode, e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat))
+        return;
+    if (!port_pvp && e->type != SDL_EVENT_QUIT) {
         int was = port_options_open, was_ms = port_missions_open, was_replay = replay_menu_open();
         if (replay_event(e) || port_options_event(e) || port_missions_event(e)) {
             /* (the Mission Selector keeps the game's pointer where it was: the menu's buttons
@@ -4136,6 +4142,7 @@ int port_run(game_entry fn, int argc, char **argv)
         if (port_now_us() + 2000 < next && shot_prefix)
             SDL_Delay(1);
     }
+    pvp_close();
     replay_shutdown();
     port_audio_shutdown();
     replay_renderer_gone();

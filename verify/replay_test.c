@@ -152,6 +152,145 @@ static int map_pose_test(void)
     return 0;
 }
 
+/* Network rounds have no input tape. Scrub across two keyframes, then
+ * switch maps without publishing another car or sound snapshot. */
+enum { ROUND_ON_FOOT, ROUND_DRIVING, ROUND_BAD_SEAT, ROUND_ORPHAN_SEAT };
+static int round_test(const char *folder, const char *map, unsigned mission, int vehicles)
+{
+    enum { FRAMES=2*RP_GROUP+3, MS=33, REMOTE=GAME_MAX_ENTITIES-1 };
+    int count=vehicles==ROUND_DRIVING ? FRAMES : 3;
+    CHECK(sizeof(MatchCar)==40 && sizeof(ReplayCars)==42*MATCH_CARS);
+    ReplayCars cars[FRAMES]={0};
+    demo_record=(DemoTape){0};
+    game_in_mission=1;
+    memset(game_entities,0,sizeof game_entities);
+    game_entities[1]=(GameEntity){.active=1,.cls=1};
+    game_entities[REMOTE]=(GameEntity){.active=1,.cls=1,.slot=1};
+    game_pba[1].suit=6;
+    replay_round_begin(map,mission);
+    replay_capture_frame();
+    CHECK(replay_wanted() && replay_status()!=RP_RECORDING);
+    for (int i=0;i<count;i++) {
+        game_time=900+i*MS;
+        game_entities[REMOTE].x=50000+i*71;
+        port_video.w=width(i);
+        port_video.h=height(i);
+        vram[port_video.start]=i+7;
+        vram[port_video.start+(height(i)-1)*port_video.pitch+width(i)-1]=i+21;
+        replay_capture_eye((ReplayEye){.x=100+i,.pitch=-i});
+        int32_t joints[RP_JOINTS*3]={0};
+        joints[24]=game_entities[REMOTE].x;
+        replay_capture_pose(REMOTE,joints,RP_JOINTS);
+        replay_capture_world();
+        if (vehicles) {
+            if (i%5) {
+                cars[i].pilots[MATCH_CARS-1]=REMOTE;
+                cars[i].cars[MATCH_CARS-1]=(MatchCar){
+                    .epoch=2,.x=23000+i,.y=37000,.z=-50,.axes={127,0,0,0,127,0,0,0,127},
+                    .flags=CAR_PRESENT | (i&1 ? CAR_SEATED : CAR_BRAKING),
+                    .phase=i%4,.spin={0,0,0,i},.steer={-12,0,0,0}
+                };
+                if (i&1) {
+                    /* Pilot zero rides in the last pilot's car without
+                     * spawning a vehicle of their own. */
+                    cars[i].pilots[0]=1;
+                    cars[i].cars[0]=(MatchCar){.epoch=1,.seat=match_seat(MATCH_CARS-1,1+i%3)};
+                    if (vehicles==ROUND_BAD_SEAT) cars[i].cars[0].seat=UINT8_MAX;
+                    if (vehicles==ROUND_ORPHAN_SEAT) cars[i].cars[MATCH_CARS-1].flags=CAR_PRESENT;
+                }
+            }
+            replay_round_cars(&cars[i]);
+            /* A mixer block spans the first boundary. Skip the third
+             * interval entirely, then run beyond the one-second ring. */
+            if (i && i!=3) {
+                int32_t pcm[2*1500];
+                int n=i*MS*441/10-(i-1)*MS*441/10;
+                if (i==2) n-=2;
+                for (int j=0;j<n;j++) {
+                    pcm[2*j]=100+i;
+                    pcm[2*j+1]=-100-i;
+                }
+                if (i==1) {
+                    pcm[0]=40000; pcm[1]=-40000;
+                    pcm[2*n]=pcm[2*n+2]=222;
+                    pcm[2*n+1]=pcm[2*n+3]=-222;
+                    n+=2;
+                }
+                replay_round_sound(pcm,n);
+            }
+        }
+        replay_capture_frame();
+        CHECK(replay_status()==RP_RECORDING);
+        game_time+=15;
+        replay_capture_world();
+        replay_capture_frame(); /* drop the extra refresh */
+    }
+    replay_capture_finish();
+    CHECK(!replay_wanted() && replay_status()==RP_SAVED);
+    int n;
+    char path[1400];
+    char **files=SDL_GlobDirectory(folder,"*.tnr",0,&n);
+    CHECK(files && n==1);
+    snprintf(path,sizeof path,"%s/%s",folder,files[0]);
+    SDL_free(files);
+    CHECK(replay_load(&r,path) && !strcmp(r.head.magic,"TNFRPLC"));
+    CHECK(r.head.mission==mission && !strcmp(r.map,map) && r.data_end==r.head.index);
+    CHECK(!r.tape.info.steps && !r.tape.events && !r.tape.ticks);
+    CHECK(r.head.frames==count && r.head.duration==(count-1)*MS);
+    if (vehicles==ROUND_BAD_SEAT || vehicles==ROUND_ORPHAN_SEAT) {
+        /* The writer produced a valid checksum. Reject an invalid seat
+         * byte, or a valid byte pointing at a car without a driver. */
+        CHECK(!!match_car_valid(&cars[1].cars[0])==(vehicles==ROUND_ORPHAN_SEAT));
+        CHECK(!match_seats_valid(cars[1].cars));
+        CHECK(!replay_seek(&r,1));
+        replay_close(&r);
+        CHECK(SDL_RemovePath(path));
+        return 0;
+    }
+    CHECK(replay_seek(&r,count-1) && !memcmp(&r.cars,&cars[count-1],sizeof r.cars));
+    int16_t audio[2*48];
+    replay_audio(&r,0,1,audio,2);
+    CHECK(audio[0]==(vehicles ? 32767 : 0) && audio[1]==(vehicles ? -32768 : 0));
+    int ready;
+    do ready=replay_preload(&r); while (ready>=0 && ready<100);
+    CHECK(ready==100 && r.current==0 && r.prepared==count);
+    for (int j=0;j<count;j++) {
+        int i=(j*37)%count;
+        CHECK(replay_seek(&r,i) && !r.step && !r.driving && r.index[i].ms==i*MS);
+        CHECK(r.frame.pic.w==width(i) && r.frame.pic.h==height(i));
+        CHECK(r.frame.pixels[0]==i+7 && r.frame.pixels[width(i)*height(i)-1]==i+21);
+        CHECK(r.frame.eye.x==100+i && r.frame.eye.pitch==-i && r.frame.effects.time==900+i*MS);
+        CHECK(r.frame.pic.player==1 && r.frame.pic.count==2 && r.frame.units[1].id==REMOTE);
+        CHECK(r.frame.units[1].suit==7 && r.frame.units[1].x==50000+i*71);
+        CHECK(r.frame.poses==1 && r.frame.pose[0].id==REMOTE && r.frame.pose[0].joints[24]==50000+i*71);
+        CHECK(!memcmp(&r.cars,&cars[i],sizeof r.cars));
+        if (vehicles && i%5 && (i&1)) {
+            unsigned seat=r.cars.cars[0].seat;
+            CHECK(r.cars.pilots[0]==1 && !r.cars.cars[0].flags && r.cars.cars[0].epoch==1);
+            CHECK(match_driver(seat)==MATCH_CARS-1 && match_place(seat)==1+i%3);
+            CHECK(r.cars.pilots[MATCH_CARS-1]==REMOTE && (r.cars.cars[MATCH_CARS-1].flags&CAR_SEATED));
+        } else CHECK(!r.cars.cars[0].seat);
+        replay_audio(&r,i*MS+1,1,audio,1);
+        int expected=vehicles && i!=2 && i+1<count ? 101+i : 0;
+        CHECK(audio[0]==expected && audio[1]==-expected);
+    }
+    if (vehicles) {
+        replay_audio(&r,32,1,audio,48);
+        CHECK(audio[86]==101 && audio[88]==222 && audio[89]==-222 && audio[90]==222 && audio[92]==102);
+    }
+    uint32_t tail=r.index[2].offset-1;
+    replay_close(&r);
+    if (vehicles) {
+        /* The packet checksum must cover the appended stereo samples. */
+        SDL_IOStream *f=SDL_IOFromFile(path,"r+b");
+        CHECK(f && SDL_SeekIO(f,tail,SDL_IO_SEEK_SET)==tail && SDL_WriteU8(f,0) && SDL_CloseIO(f));
+        CHECK(replay_load(&r,path) && !replay_seek(&r,1));
+        replay_close(&r);
+    }
+    CHECK(SDL_RemovePath(path));
+    return 0;
+}
+
 int main(void)
 {
     CHECK(map_pose_test()==0);
@@ -170,7 +309,11 @@ int main(void)
         for (int j=0;j<i;j++) CHECK(memcmp(projectile_pixels(art[i]),projectile_pixels(art[j]),90));
     }
     char folder[1100], path[1400];
-    snprintf(port_user_dir,sizeof port_user_dir,"replay-test-%llu",(unsigned long long)SDL_GetTicksNS());
+    /* First SDL tick readings regularly repeat across test runs. Avoid
+     * picking up a previous interrupted run's recordings. */
+    SDL_Time now;
+    CHECK(SDL_GetCurrentTime(&now));
+    snprintf(port_user_dir,sizeof port_user_dir,"replay-test-%llu",(unsigned long long)now);
     replay_folder(folder,sizeof folder);
     CHECK(SDL_CreateDirectory(folder));
     port_video.vram = vram;
@@ -503,6 +646,14 @@ int main(void)
     CHECK(replay_load(&r,path) && !replay_seek(&r,22));
     replay_close(&r);
     CHECK(SDL_RemovePath(path));
+    replay_set_auto(0);
+    replay_round_begin("missaren.res",1);
+    CHECK(!replay_wanted());
+    replay_set_auto(1);
+    CHECK(round_test(folder,"misskeep.res",1,ROUND_DRIVING)==0);
+    CHECK(round_test(folder,"miss31.res",31,ROUND_ON_FOOT)==0);
+    CHECK(round_test(folder,"misskeep.res",1,ROUND_BAD_SEAT)==0);
+    CHECK(round_test(folder,"misskeep.res",1,ROUND_ORPHAN_SEAT)==0);
     CHECK(SDL_RemovePath(folder) && SDL_RemovePath(port_user_dir));
     return 0;
 }

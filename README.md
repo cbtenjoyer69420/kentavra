@@ -5,7 +5,8 @@
 
 Kentavra is a development fork of [Replica-/terranova-freefall](https://github.com/Replica-/terranova-freefall/tree/414ddcdbf80d4f277293453817c16dfee2f9b239), built on [Cyber1on's Terra Nova Freefall](https://github.com/Cyber1on/terranova-freefall). It runs **Terra Nova: Strike Force Centauri** on Windows. You need your own English v1.09 Steam or GOG installation.
 
-- [Download Kentavra for Windows](https://github.com/cbtenjoyer69420/kentavra/releases/tag/v1.0.1) or [build the source](#building). The executable is still named `tnfree.exe`.
+- [Download Multiplayer Preview 1](https://github.com/cbtenjoyer69420/kentavra/releases/tag/v1.1.0-mp.1) and [set up a LAN match](#lan-multiplayer). Everyone in the room needs the same build.
+- [Download the stable Windows release](https://github.com/cbtenjoyer69420/kentavra/releases/tag/v1.0.1) or [build the source](#building). The executable is still named `tnfree.exe`.
 - [Record and film a mission](#replays-and-filming) with a seekable timeline, free flight, orbit and HD cockpit cameras.
 - [Set up controls](#controls) for Plus mouselook, running and separate replay bindings.
 - [Add pilots, weapons, projectiles, MIDI, FLAC and animated suits or edit menus and RES archives](docs/modding/MOD-STUDIO.md) with [Kentavra Mod Studio](tools/modstudio). Use `--mod NAME` or `--mod off` to select a resource folder for one run.
@@ -149,9 +150,47 @@ The most useful command-line options (the full list is in the player guide):
 | `--preset classic\|vanilla+\|freefall` | Start with that preset |
 | `--mission N` | A new campaign starts at mission N |
 | `--bench` | Run the built-in benchmark |
+| `--pvp` | Open the Multiplayer menu |
+| `--pvp-host` or `--pvp-join IPv4` | Host or join directly. Both players can add `--pvp-port N` to change UDP port 37881. |
 | `--check` | Only load and check the original data, then exit |
 
 Please attach `tnfree.log` when you report a problem.
+
+## LAN multiplayer
+
+Open **Multiplayer** on each PC. Use the same build on a trusted LAN. Click **Pilot name** or press **F2**, type up to 11 letters, digits, hyphens or underscores, then press **Enter**. A blank name uses your slot number. Names appear on the ready screen and in the cockpit when you identify another pilot.
+
+Choose a mode and map, set the equipment rules, then click **Host**. Other pilots enter the host’s IPv4 address and click **Join**.
+
+| Host key | Mode | Win condition |
+|---|---|---|
+| 1 | Duel | One knockout |
+| 2 | Free-for-all | Five kills |
+| 3 | Team deathmatch | Ten kills for Blue or Gold |
+| 4 | Co-op | Complete the selected mission together |
+| 5 | Hegemony vs Centauri | First faction to ten kills |
+
+**Map set** switches competitive modes between 15 skirmish maps and terrain from 39 campaign entries. Use the arrows to pick a map. Competitive matches have human pilots only. Co-op loads the campaign mission with its objectives and enemies.
+
+**Restrictions** lets the host ban weapons, suits and auxiliary systems. With **Player choice**, each pilot uses **Mission Outfitting** and presses **Ready**. For identical equipment, switch to **Fixed kit** and choose **Edit kit** before hosting. The host validates the loadouts. Duels begin when both pilots are ready. In other modes the host selects **Start Match** once everyone is ready.
+
+In **Hegemony vs Centauri**, click **Side** or press **S** to pick the host's faction. Pilots alternate sides. Centauri pilots choose Scout, Standard or Heavy. Hegemony pilots choose Stinger, Assault, Juggernaut or Clone Warrior Mk I, II or III. The host can edit a fixed kit for each faction. Both factions must have a pilot and a usable kit.
+
+Regular **Team deathmatch** lets both teams pick any armor. In either team mode, press **K** with Hegemony armor to switch between campaign weapons and custom weapons. Hegemony starts with campaign weapons in the faction mode when the host permits them. Banning a weapon family blocks any preset that uses it.
+
+**Two human pilots** can cover every co-op specialist assignment. The mission assigns roles to the first one or two pilots and shows them in Mission Outfitting. Move within 48 m of the relevant objective, press **U** and stay in range for three seconds. The host checks the action. On mission 5, one pilot reboots the disabled suit and the other repairs it. There are no AI squadmates. See the [player guide](dist/README.txt) for the other assignments.
+
+**DiegoCar** starts banned. The host can allow it under **Restrictions**. Enable it in **Gameplay** before entering the room. Press **F8** to spawn your own car. Walk up and press **F** to drive it or to ride with another driver. Press **F** again to cancel boarding or get out. **G** switches views.
+
+Each driver can carry three passengers. The host assigns seats as requests arrive. In team modes you can ride only with teammates. Passengers aim and fire their own weapons. When the driver leaves or disconnects, everyone gets out. Multiplayer replays retain the seat assignments.
+
+Driving into an opponent on foot at over 3 m/s can knock them back and deal damage based on closing speed. The driver gets credit for a kill. Ramming leaves teammates, co-op partners and seated pilots unharmed.
+
+**Enter** as host starts a rematch from the results. **Esc** leaves the match and returns to the main menu. The host leaving ends the session.
+
+With **Replays → Auto-save** enabled, each pilot records a separate file for each round. Open **Replays** after leaving the room. **1** plays your recorded cockpit. **2–5** use the recorded world for clean, chase, orbit and free cameras. Multiplayer files use TNFRPLC and include digital effects and speech. They can take more space than mission input recordings. Press **R** in the main menu replay library to toggle auto-save for this session.
+
+Up to 16 players can connect, including the host. Each client handles damage to its own pilot. Use a trusted, low-latency LAN. Co-op is experimental. Mission actors use the same limited pool of suits, and scripted reinforcements can differ between machines. See the [player guide](dist/README.txt) for commands and mode details.
 
 ## Controls
 
@@ -228,7 +267,7 @@ While driving, open the squad menu with **F4** for everyone or **F1–F3** for o
 | G | Switch between chase and driver views |
 | F | Get out with your passengers |
 
-Ramming a PBA knocks it back and takes off HP based on closing speed. The readout shows how much HP the last hit took. Friendly units can take damage too. Boost works in midair and cuts out while braking or reversing. Drive-by shots use your suit's ammo, energy and cooldowns. The reticle stays centered in both views. The driver view looks along the firing line. The chase camera lines up with it at 40 metres, so use the driver view for close shots. Locking a target alone won’t steer shots. The normal **Auto-aim** setting controls aim assistance. Choose **Off** for manual aim.
+Ramming a PBA knocks it back and takes off HP based on closing speed. The readout shows how much HP the last hit took. In single player, friendly units can take damage too. Boost works in midair and cuts out while braking or reversing. Drive-by shots use your suit's ammo, energy and cooldowns. The reticle stays centered in both views. The driver view looks along the firing line. The chase camera lines up with it at 40 metres, so use the driver view for close shots. Locking a target alone won’t steer shots. The normal **Auto-aim** setting controls aim assistance. Choose **Off** for manual aim.
 
 The live map appears on the dashboard in driver view and at the bottom right in chase view. The upper display shows suit health, power, heading and the selected weapon.
 

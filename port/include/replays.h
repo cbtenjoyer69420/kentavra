@@ -4,10 +4,18 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "replay_input.h"
+#include "match_cars.h"
 union SDL_Event;
 struct SDL_Renderer;
 struct SDL_FRect;
 
+typedef struct {
+    MatchCar cars[MATCH_CARS];
+    int16_t pilots[MATCH_CARS];
+} ReplayCars;
+void replay_round_begin(const char *map, unsigned mission);
+void replay_round_cars(const ReplayCars *cars);
+void replay_round_sound(const int32_t *samples, unsigned frames);
 void replay_capture_frame(void);
 void port_music_pause(int on);
 void replay_capture_finish(void);
@@ -47,7 +55,10 @@ void replay_after_present(void);
  * VA adds five optional mod names between the suit records and DemoInfo.
  * VB extends VA for missions containing drives. The high bit of a
  * packet's tick marks a DriveSample immediately before that tick. These
- * frames share the paused mission tick and advance only the index time. */
+ * frames share the paused mission tick and advance only the index time.
+ * VC records a network round without a simulation tape. Each packet is
+ * Zstd(scene delta, indexed cockpit, picture length, ReplayCars) followed
+ * by stereo S16 effects since the last frame, timed as in V3-V6. */
 typedef struct {
     char magic[8];
     uint32_t mission, frames, duration, index, map_crc;
@@ -144,6 +155,7 @@ typedef struct {
     int16_t sound[44100 * 2];
     int driving;
     DriveSample drive;
+    ReplayCars cars;
 } Replay;
 int replay_wanted(void);
 void replay_arm(int on);
@@ -199,6 +211,7 @@ typedef struct {
     ReplayPose pose[RP_POSES];
     ReplayUnit units[RP_UNITS];
     uint8_t palette[768]; /* recorded frame, viewer transport only */
+    ReplayCars cars;
 } ReplayShot;
 typedef struct {
     ReplayEye eye;
@@ -214,6 +227,7 @@ float replay_helmet(uint8_t *picture, int w, int h, float *center);
 void replay_gpu_target(struct SDL_Renderer *r);
 const uint16_t *replay_gpu_mask(void);
 void replay_capture_eye(ReplayEye eye);
+void replay_round_eye(ReplayEye eye);
 void replay_capture_pose(int id, const void *points, int count);
 int replay_look(void);
 void replay_photo_poll(void);

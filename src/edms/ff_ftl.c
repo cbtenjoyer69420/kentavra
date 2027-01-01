@@ -24,6 +24,9 @@
  * FF_object_check's scale loop doubles a 32-bit int (scale * 16.0 wraps for |d| > 16384).
  */
 #include "edms_b.h"
+#ifndef TN_WATCOM_ABI
+#include "drive.h"
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 Q edms_initial_X[3];
@@ -284,6 +287,9 @@ physics_handle FF_object_check(unsigned int data_word, int hx, int hy, Q *size, 
                 kill_zone = fix_sqrt(perp_component_squared) << (scale_shift & 31);
 
                 if (kill_zone < I[object][EDMS_IDOF_RADIUS] + *size) {
+#ifndef TN_WATCOM_ABI
+                    if (drive_match_ignore(exclude,object)) continue;
+#endif
                     kzdist = fix_sqrt(dist_squared) << (scale_shift & 31);
                     if (hit_terrain)                    /* TN leftover, result unused */
                         discard = qb_mul(edms_sampling_period, max_step << 16);

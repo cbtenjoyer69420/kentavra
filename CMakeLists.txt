@@ -7,7 +7,7 @@
 #   Cross-compiling from Linux:       cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake
 #   Linux 32-bit (for testing):       cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/linux-i386.cmake
 cmake_minimum_required(VERSION 3.16)
-project(TerraNovaFreefall VERSION 1.0.1 LANGUAGES C ASM)
+project(TerraNovaFreefall VERSION 1.1.0 LANGUAGES C ASM)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "Terra Nova: Freefall builds as a 32-bit program for now "
@@ -107,7 +107,7 @@ add_custom_command(
 file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.c)
 
 # ---- version: FREEFALL_RELEASE_LABEL ("pre-release", "test build", empty for a release) and the git commit
-set(FREEFALL_RELEASE_LABEL "" CACHE STRING "Text after the version number (empty for a release)")
+set(FREEFALL_RELEASE_LABEL "Multiplayer Preview 1" CACHE STRING "Text after the version number (empty for a release)")
 set(FREEFALL_COMMIT "$ENV{GITHUB_SHA}")
 if(NOT FREEFALL_COMMIT)
   execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -244,7 +244,7 @@ if(WIN32)
   # 3D library's register calls name routines by their original address (port/core/regcall.c),
   # and Windows' random placement put our routines there too (P40)
   target_link_options(freefall PRIVATE -Wl,--image-base=0x400000,--disable-dynamicbase,--disable-reloc-section)
-  target_link_libraries(freefall PRIVATE winmm)
+  target_link_libraries(freefall PRIVATE winmm ws2_32)
 endif()
 
 # A separate Windows executable, never linked into the 32-bit game.
@@ -268,6 +268,15 @@ endif()
 enable_testing()
 option(FREEFALL_REPLAY_TESTS "Build replay, key binding and encoder tests" OFF)
 if(FREEFALL_REPLAY_TESTS)
+  add_executable(pvp_test verify/pvp_test.c)
+  target_include_directories(pvp_test PRIVATE port/include)
+  set_property(TARGET pvp_test PROPERTY C_STANDARD 11)
+  target_link_libraries(pvp_test PRIVATE ${FREEFALL_SDL_TARGET})
+  if(WIN32)
+    target_link_libraries(pvp_test PRIVATE ws2_32)
+    target_link_options(pvp_test PRIVATE -static)
+  endif()
+  add_test(NAME pvp-network COMMAND pvp_test)
   add_executable(diegocar_test verify/diegocar_test.c port/mods/diegocar.c)
   target_include_directories(diegocar_test PRIVATE port/include)
   set_property(TARGET diegocar_test PROPERTY C_STANDARD 11)

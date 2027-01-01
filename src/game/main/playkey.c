@@ -27,6 +27,7 @@
 #define ENT_SLOT(e) (game_entities[e].slot)
 
 #ifndef TN_WATCOM_ABI
+#include "pvp.h"
 extern int port_mouselook;              /* port/ui/options.c: Advanced controls */
 void port_ml_whirr_stop(void);          /* src/game/input/control.c: the mouse's head loops off */
 #endif
@@ -74,6 +75,15 @@ static uchar weapon_key(ulong code)
         i -= 1;
         if (!p[7] || ord_table[p[i * 15 + 0x45]].g0[1])
             want = i;
+#ifndef TN_WATCOM_ABI
+        /* Clone presets fill slots that the Scout cockpit or a missile
+         * launcher would normally reserve. Custom kits keep the alias. */
+        if (port_pvp && p[6] >= 6 && p[6] <= 8) {
+            uchar second = p[0x45 + (i + 1) * 15];
+            if (second >= 22 && second <= 32)
+                want = i + 1;
+        }
+#endif
     }
     if (cur == want)
         return 1;

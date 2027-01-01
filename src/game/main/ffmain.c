@@ -32,6 +32,10 @@
  * table of game_main's command-line switch.
  */
 #include "g9_b.h"
+#ifndef TN_WATCOM_ABI
+#include "pvp.h"
+#include "pvp_coop.h"
+#endif
 #include "lzw.h"
 #include "3d_a.h"
 #include "t2_a.h"
@@ -384,7 +388,8 @@ void FFLoadMission(long n, long arg)
 #ifndef TN_WATCOM_ABI
     {
         extern const char *replay_viewer_map(void);
-        const char *map = replay_viewer_map();
+        const char *map = !port_pvp ? replay_viewer_map() :
+                          pvp_mode == PVP_COOP ? NULL : pvp_map();
         if (map) g1c_strcpy((char *)ff_options, map);
     }
 #endif
@@ -397,7 +402,11 @@ void FFLoadMission(long n, long arg)
     misobj_2C9BBC();
     misobj_2C9C6C();
     misobj_2C9EFC();
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && pvp_terrain() ? map_293E20(pvp_terrain(), &game_map) : misobj_2C93CC())
+#else
     if (misobj_2C93CC())
+#endif
         DbgReportError(1, "FFLoadMission: can't open map for mission: %s\n", l.name);
     ResCloseFile(mission_res_file);
     mission_res_file = -1;
@@ -420,6 +429,13 @@ void MissionSetup(void)
 #ifndef TN_WATCOM_ABI
     extern void demo_setup(void);
     demo_setup();
+    if (port_pvp) {
+        /* The lobby replaces the shell. Wake the actual mission supervisor
+         * at shutdown so it retires its five child scripts before a reload. */
+        shell_thread = script_cur;
+        shell_thread_id = shell_thread->id;
+        pvp_loadout();
+    }
     port_burn_reset();                  /* "Tree explosion": the last mission's stumps go (port/mods/burn.c) */
 #endif
     game_rnd_text->f_Seed(game_rnd_text, 0);
@@ -442,7 +458,14 @@ void MissionSetup(void)
     game_unit_tmpl[0xa] = SPK(0)[0xb];
     game_unit_tmpl[0xb] = SPK(0)[0xc];
     game_unit_tmpl[0xd] = SPK(0)[0xd];
-    pbasim_289A64((uchar)(SPK(0)[8] + 0xe), 0, game_unit_tmpl);
+#ifndef TN_WATCOM_ABI
+    /* A Hegemony pilot uses a Centauri cockpit in the speaker record,
+     * but the simulation needs the actual suit type for its body and rig. */
+    if (port_pvp)
+        pbasim_289A64(pvp_player_kind(), 0, game_unit_tmpl);
+    else
+#endif
+        pbasim_289A64((uchar)(SPK(0)[8] + 0xe), 0, game_unit_tmpl);
     *(short *)(SPK(0) + 2) = game_player_entity;
     *(short *)(SPK(0) + 4) = game_entities[game_player_entity].slot;
     MsgPoolInit(0x200);
@@ -522,10 +545,21 @@ void MissionSetup(void)
     }
     music_2469E4(music, 0);
     game_in_mission = 1;
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && pvp_mode == PVP_COOP) {
+        /* Native squad creation leaves the last AI member's kit here. */
+        memcpy(game_unit_tmpl + 8, SPK(0) + 9, 4);
+        game_unit_tmpl[0xd] = SPK(0)[0xd];
+        pvp_coop_start();
+    }
+#endif
 }
 
 void main_2451D0(void)
 {
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && (!game_in_mission || !pvp_coop_teardown())) return;
+#endif
     game_in_mission = 0;
 #ifndef TN_WATCOM_ABI
     extern void replay_capture_finish(void);

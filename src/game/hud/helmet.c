@@ -78,6 +78,8 @@
 #ifndef TN_WATCOM_ABI
 #include "sharp3d.h"                    /* widescreen: the mouse beside the screen */
 #include "cockpitpack.h"                /* cockpit packs: the art as drawn */
+#include "pvp_respawn.h"
+static const grs_bitmap *helmet_mask_source;
 #endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
@@ -151,12 +153,11 @@ static void helm_draw_frame(Ref ref)
             /* the cockpit's frame over its 3D view, the goggles' over the screen: where it covers
              * the 3D (widescreen, the stretched screen: port/video/sharp3d.c), and the art a cockpit
              * pack's picture goes over */
-            static const grs_bitmap *seen;
             static short seen_w, seen_h;
             static uchar mask[320 * 400];
             static unsigned gen;
             long off = grd_canvas->bm.bits - tnui_back_canvas.bm.bits, row = tnui_back_canvas.bm.row;
-            if ((bm != seen || bm->w != seen_w || bm->h != seen_h) && bm->w > 0 && bm->h > 0 &&
+            if ((bm != helmet_mask_source || bm->w != seen_w || bm->h != seen_h) && bm->w > 0 && bm->h > 0 &&
                 bm->w * bm->h <= (long)sizeof mask) {
                 grs_canvas c, *old = grd_canvas;
                 memset(mask, 0, sizeof mask);
@@ -164,12 +165,12 @@ static void helm_draw_frame(Ref ref)
                 gr_set_canvas(&c);
                 UBITMAP(bm, 0, 0);
                 gr_set_canvas(old);
-                seen = bm;
+                helmet_mask_source = bm;
                 seen_w = bm->w;
                 seen_h = bm->h;
                 gen++;
             }
-            if (bm == seen && row > 0) {
+            if (bm == helmet_mask_source && row > 0) {
                 port_s3d_overlay(mask, bm->w, bm->h, off % row, off / row);
                 port_ck_piece(ref == 0x2EF0000, letter, mask, gen, bm->w, bm->h, off % row, off / row);
             } else
@@ -722,6 +723,31 @@ void helm_26214C(void)
     hud_last = last;
     mfddata_26773C();
 }
+
+#ifndef TN_WATCOM_ABI
+void pvp_reset_hud_damage(void)
+{
+    /* Hull minima and rolled cracks normally last the entire mission.
+     * Reset them in place. Rebuilding parts would lock resources again
+     * and subtract the HUD origin from the same rectangles twice. */
+    mfd_35ADD2 = game_44136C;
+    mfd_35ADD4 = *(ushort *)((uchar *)game_pba[game_player_slot].f09c + 3);
+    for (unsigned i = 0; i < sizeof mfd_38BE20; ++i) {
+        mfd_38BE20[i] = 0;
+        mfd_38BE68[i].flags &= ~(0x20 | 0x80);
+    }
+    hud_last_damage = damage_27DF14(game_player_entity, 6);
+    for (int i = 0; i < 3; ++i) {
+        hud_views[i].timer = 0;
+        dmg_shake_x[i] = dmg_shake_y[i] = 0;
+        dmg_shake_lvl[i] = hud_last_damage;
+    }
+    /* Force fresh goggles and cockpit masks, then let HelmTaskHook
+     * paint the undamaged frame underneath all the live instruments. */
+    helmet_mask_source = NULL;
+    hud_35A990 = 1;
+}
+#endif
 
 void helm_262184(HudWidget *w, HudWidgetRec *rec, HudWidgetDef *def)
 {

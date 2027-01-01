@@ -1313,7 +1313,7 @@ static void library(void)
             feed((SDL_FRect){left+550*k,top+172*k,366*k,268*k},RP_CLEAN,1);
             button(550,454,366,missing_count ? "Enter    Review missing mods" : "Enter    Play replay",1);
             char version=movie.head.magic[6];
-            const char *kind=version=='B' ? "Mission + car" : version=='A' ? "Modded" : version>='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
+            const char *kind=version=='C' ? "Multiplayer" : version=='B' ? "Mission + car" : version=='A' ? "Modded" : version>='8' ? "Custom PBA" : version=='7' ? "Engine audio" : version>='5' ? "Input + FX" :
                              version=='4' ? "HD + FX" : version=='3' ? "Legacy / stereo" : "Legacy / silent";
             size_t bytes=movie.head.index+movie.head.frames*sizeof(ReplayIndex);
             snprintf(text,sizeof text,"%u frames    %.1f MB    %s",movie.head.frames,bytes/1e6,kind);

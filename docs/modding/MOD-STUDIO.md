@@ -46,7 +46,8 @@ Connect to a mod before using these tools. **Activate mod** selects its resource
 | Create a projectile | **Projectiles** → choose a free slot → **Save to mod** | Pick it under **Linked projectile** in Weapons. Several weapons can share a projectile. |
 | Add animated art | **Suit art** → choose a part, side and angle → **Add PNG frames** | Select the suit in Mission Outfitting. Its external art takes priority over the native sprites in sharp view. |
 | Add music | **Music tracks** → select a cue → **+ Add alternate** | Each cue can cycle through 16 alternates and the primary version. |
-| Edit the main menu | **Menus** | Preview and rename the seven original buttons. Drag or rename the four Kentavra buttons. Export labels and layout separately. |
+| Edit the main menu | **Menus** | Preview and rename the seven original buttons. Drag or rename the five Kentavra buttons. Export labels and layout separately. |
+| Prepare a multiplayer room | **Tools → Multiplayer defaults** | Set the starting mode, map, host faction, equipment policy, restrictions and DiegoCar availability. |
 
 **Resource IDs.** New IDs use 10000–15999. The editor checks existing game and mod archives for conflicts. Compound items append at the end to preserve other indices. A new resource needs a consumer such as an asset reference. The original game's fixed tables can ignore extra records. Use the dedicated profile tools to create selectable pilots and weapons.
 
@@ -88,7 +89,17 @@ The preview simulates a level, unlocked shot over the weapon’s range. Standalo
 
 ## Menus and sprites
 
-**Menus.** The seven original text fields use `RESBABL2.RES` resource 1002, entries 27–33. The native button frames are painted into `RESBASE.RES` resource 205 and their click regions stay fixed. **Open resource** jumps to backgrounds, original button sheets, options text and terminal labels. The four additional buttons open Options, Mission Selector, Replays and Mods. Studio reads older three-button KMN1 layouts and saves four-button KMN2 layouts. `Resources/Menu.kmn` stores their captions and 640 × 480 positions. Hit areas follow those positions. Kentavra shortens captions to fit the game font.
+**Multiplayer defaults.** Connect to the game and open **Tools → Multiplayer defaults**. Select a mode, then a skirmish map or campaign mission. Co-op shows the specialist roles for the selected mission. In competitive modes, campaign missions supply terrain only. Choose **Player choice** or **Fixed kit**. The host can edit individual fixed kits in the game.
+
+Check the stock weapons, armor and auxiliary systems to allow. Hegemony kits apply in team modes and honor weapon family bans. The editor checks that each faction has a usable loadout in Hegemony vs Centauri. Allowing DiegoCar enables up to three passengers per driver and ramming against opponents on foot. DiegoCar is off by default.
+
+**Save to mod** writes `Resources/Multiplayer.kmp` in the 12-byte KMP1 format. Activate the resource mod and open Multiplayer. These are editable starting values for the host. Joining players receive the room settings from the host. Explicit command-line mode, mission, direct host and join options bypass these defaults. Multiplayer uses stock kits. Custom suit and weapon profiles remain available in single-player.
+
+**Menus.** Drag any of the five outlined buttons or select Options, Mission Selector, Replays, Mods or Multiplayer in the list to edit its caption and coordinates. **Export button layout** saves a 184-byte KMN3 file at `Resources/Menu.kmn`. Each button's click area follows its position on the 640 × 480 menu. Kentavra shortens long captions to fit the game font.
+
+Studio and Kentavra also read three-button KMN1 and four-button KMN2 layouts. Missing buttons start in the upper right for Mods and the upper left for Multiplayer. If another button occupies that space, the new button moves down in 24-pixel steps until it fits. Studio keeps the old file until you export the layout.
+
+**Export original labels to mod** saves the seven original text fields separately in `RESBABL2.RES` resource 1002, entries 27–33. Their frames are painted into `RESBASE.RES` resource 205 and their click areas stay fixed. **Open resource** jumps to backgrounds, original button sheets, options text and terminal labels.
 
 **Sprites.** Export the suit to the same mod from the pose editor. Import transparent PNG files up to 1024 × 1024 in **Suit art**. Frames append in filename order, up to eight frames for each of eight views. The first frame is unnumbered, followed by `-02` through `-08`. Kentavra uses ten frames per second and an eight-megapixel budget per suit. Reopen the pose editor to preview changes. Animation and angle previews approximate the in-game projection.
 
@@ -105,6 +116,8 @@ Mods/
       SPEECH/RESBRK02.RES
       MAPS/
       Music/track02.ogg
+      Menu.kmn
+      Multiplayer.kmp
     PBA/
       suit.txt
       pose.krg

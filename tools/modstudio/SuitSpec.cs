@@ -21,12 +21,12 @@ class SuitSpec
         "Scout",
         "Standard",
         "Heavy",
-        "Heg scout",
-        "Heg normal",
-        "Heg heavy",
-        "Clone 1",
-        "Clone 2",
-        "Clone 3",
+        "Hegemony Stinger",
+        "Hegemony Assault",
+        "Hegemony Juggernaut",
+        "Clone Warrior Mk I",
+        "Clone Warrior Mk II",
+        "Clone Warrior Mk III",
         "Pirate",
         "Alternate"
     };

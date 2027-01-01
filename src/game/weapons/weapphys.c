@@ -1,5 +1,7 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "drive.h"
+#include "pvp.h"
 #endif
 /* weapphys.c -- Terra Nova module M117, r:\prj\tn\v109\tn\src\tn\weapphys.c (0x2D8650-0x2DA0C2):
  * aiming and launching projectiles.  Decompiled from __FF.EXE v1.09; names ours except the
@@ -217,6 +219,9 @@ void aim_scatter(fix *v, short ent, short other, long d3, uchar keep)
 {
     long div, m;
     (void)d3;
+#ifndef TN_WATCOM_ABI
+    if (port_pvp && pvp_is_remote(ent)) return;
+#endif
     if (ent == game_player_entity)
         return;
     if (other != 0 && ENT(other).cls == 3)
@@ -339,6 +344,9 @@ long fire_lob(fix x, fix y, fix z, fix speed, fix dist, fix *st, long ent, long 
     dp[2] = weapphys_4463D8;
     dp[3] = 0;
     if (!aim_solve(st[3], st[4], st[5], speed, weapphys_4463D8 / 6, v, (short)tgt) &&
+#ifndef TN_WATCOM_ABI
+        !(port_pvp && pvp_is_remote((short)src)) &&
+#endif
         (short)src != game_player_entity) {
         grid_295730((short)ent);
         return 0;
@@ -417,6 +425,11 @@ short weapphys_2D9540(short ent, long move, long ph)
     pos[0] = ENT(ent).x * 6;
     pos[1] = ENT(ent).y * 6;
     pos[2] = ENT(ent).z * 6;
+#ifndef TN_WATCOM_ABI
+    /* Later steps normally have no shooter handle. A slow ray can still
+     * be crossing a shared cabin when it takes its next step. */
+    if (port_pvp && move && !ph) ph=drive_match_shooter(ent);
+#endif
     r = EDMS_cast_projectile(pos, vel, 0x640000, move ? 0x10000 : 0, 0x1000, dist, ph, ph,
                              &g_info, &w_info, (bool *)&hit);
     if (!move) {

@@ -1,5 +1,6 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp_weapon_art.h"
 #include <string.h>
 #endif
 /* mfdwpnpg.c -- Terra Nova module M025 (0x271D60-0x27219F): the MFD weapon page (view mode
@@ -48,14 +49,19 @@ void mfdpage_271E14(long view)
     long r, ammo = 0, max;
     uchar drawn = 0;
 
-    bm = RefGet(mfd_35B278[ws[0]] & 0xFFFF0000);
+    unsigned art = ws[0];
+#ifndef TN_WATCOM_ABI
+    art = pvp_weapon_art(art);
+#endif
+    bm = RefGet(mfd_35B278[art] & 0xFFFF0000);
     bm->bits = (uchar *)bm + 0x1C;
     WATCOM_CALL((CanvasFn)grd_canvas_table[DRAW_DEVICE_BITMAP + 2 * bm->type], (long)bm, 0, 0);
     grd_canvas->gc.fcolor = 0x1D;
-    char *label = mfd_38FD10[ws[0]];
+    char *label = mfd_38FD10[art];
 #ifndef TN_WATCOM_ABI
     ExtraWeapon *custom = mod_player_weapon(ws);
     char short_label[32];
+    label = pvp_weapon_label(ws[0], label);
     if (custom) {
         memcpy(short_label,custom->name,32);
         label=short_label;

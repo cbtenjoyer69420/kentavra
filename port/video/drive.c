@@ -142,6 +142,7 @@ static _Thread_local struct {
     CarVec eye,forward,right,up;
     float focal,fy;
     int width,height;
+    int shadow_left,shadow_top,shadow_right,shadow_bottom;
     uint32_t *surface;
     size_t capacity;
     const uint8_t *map;
@@ -227,6 +228,13 @@ static void tri(Vertex a,Vertex b,Vertex c,int mat)
     int y0=SDL_max(0,(int)fminf(a.y,fminf(b.y,c.y)));
     int x1=SDL_min(model.width-1,(int)fmaxf(a.x,fmaxf(b.x,c.x)));
     int y1=SDL_min(model.height-1,(int)fmaxf(a.y,fmaxf(b.y,c.y)));
+    if (x0>x1 || y0>y1) return;
+    if (mat<0) {
+        model.shadow_left=SDL_min(model.shadow_left,x0);
+        model.shadow_top=SDL_min(model.shadow_top,y0);
+        model.shadow_right=SDL_max(model.shadow_right,x1+1);
+        model.shadow_bottom=SDL_max(model.shadow_bottom,y1+1);
+    }
     float ds=cy/det,dt=-by/det;
     for (int y=y0;y<=y1;y++) {
         float s=(x0+.5f-a.x)*ds-(y+.5f-a.y)*cx/det;
@@ -240,7 +248,7 @@ static void tri(Vertex a,Vertex b,Vertex c,int mat)
             if (depth[x]>=q) continue;
             float u=(r*a.u+s*b.u+t*c.u)/q;
             if (mat<0) {
-                uint32_t opacity=(uint32_t)(u*7)<<24;
+                uint32_t opacity=(uint32_t)SDL_clamp(u*7,0.f,224.f)<<24;
                 if (opacity>row[x]) row[x]=opacity|0x06060a;
                 continue;
             }
@@ -283,14 +291,22 @@ static void panel(CarVec a,CarVec b,CarVec c,CarVec d,int mat)
     tri(p,r,s,mat);
 }
 
-static void shadow(void)
+static void begin_shadows(void)
+{
+    model.shadow_left=model.width;
+    model.shadow_top=model.height;
+    model.shadow_right=model.shadow_bottom=0;
+}
+
+static void shadow(int live_ground)
 {
     Vertex grid[GRID+1][GRID+1];
     float gap=drive.car.pos.z-drive.floor[GRID/2][GRID/2].z;
-    float strength=SDL_clamp(1.25f-.49f*gap/drive.car.scale,0.f,.85f);
+    float strength=SDL_clamp(1.1f-.49f*gap/drive.car.scale,0.f,.72f);
     for (int i=0;i<=GRID;i++) for (int j=0;j<=GRID;j++) {
-        float dx=(i-GRID/2)*.25f,dy=(j-GRID/2)*.25f;
-        float a=strength*(1-dx*dx*dx*dx)*(1-dy*dy*dy*dy);
+        float dx=2.f*i/GRID-1,dy=2.f*j/GRID-1;
+        float falloff=SDL_max(0.f,1-dx*dx-dy*dy);
+        float a=strength*falloff*falloff*(3-2*falloff);
         grid[i][j]=project(drive.floor[i][j],a,0);
         if (i && j) {
             tri(grid[i-1][j-1],grid[i][j-1],grid[i][j],-1);
@@ -300,14 +316,16 @@ static void shadow(void)
     /* A separate short contact patch fades out when a wheel lifts. */
     for (int i=0;i<4;i++) {
         CarVec p=drive.contact[i];
-        float air=drive.car.wheel[i].center.z-p.z-car_radius(&drive.car);
+        float air=(drive.car.wheel[i].center.z-p.z-car_radius(&drive.car))/drive.car.scale;
         if (air>.15f) continue;
-        Vertex mid=project(p,.98f-2*SDL_clamp(air,0,.15f),0);
+        Vertex mid=project(p,.98f*(1-SDL_clamp(air/.15f,0.f,1.f)),0);
         Vertex prev={0};
         for (int j=0;j<=12;j++) {
             float a=j*TAU/12;
             CarVec edge=cv_add(p,cv_add(cv_mul(drive.car.front,.49f*drive.car.scale*cosf(a)),
                                        cv_mul(drive.car.right,.36f*drive.car.scale*sinf(a))));
+            /* Old drive tapes only store the height at the wheel centre. */
+            edge.z=live_ground ? terrain(edge.x,edge.y) : p.z;
             Vertex next=project(edge,0,0);
             if (j) tri(mid,prev,next,-1);
             prev=next;
@@ -456,7 +474,8 @@ void drive_draw(SDL_Renderer *renderer,const SDL_FRect *dst,const ReplayImage *i
     model.width=WIDTH; model.height=HEIGHT;
     model.fy=model.focal=WIDTH*.5f*DRIVE_ZOOM*1.1f;
     model.frame=(int)(drive.car.time*8)%4;
-    shadow();
+    begin_shadows();
+    shadow(0);
     coachwork();
     for (int i=0;i<4;i++) wheel(i);
     SDL_UnlockTexture(model.layer);
@@ -473,7 +492,7 @@ float drive_set_view(void *view,int mode,unsigned short heading,unsigned short t
     v->pitch=tilt;
     float yaw=v->heading*(TAU/65536), look=(short)v->pitch*(TAU/65536);
     float zoom=1.02f, pitch;
-    CarVec seat=car_point(c,-.09f,-.32f,.77f),eye;
+    CarVec seat=drive_eye(c),eye;
     if (mode==DRIVE_CAB) {
         eye=seat;
         pitch=look;
@@ -574,27 +593,69 @@ static void interior(void)
     box(.395f,-.32f,.409f,.05f,.13f,.11f,TRIM);
 }
 
+/* Blend the shadow over the card's actual terrain. Copy only the projected
+ * footprint, before the solid body overwrites the opacity in the model. */
+static int shadow_effect(int step)
+{
+    enum { LIMIT=256 }; /* maximum effect texture dimension */
+    static _Thread_local uint8_t rgba[LIMIT*LIMIT*4];
+    int left=model.shadow_left, top=model.shadow_top;
+    int w=model.shadow_right-left, h=model.shadow_bottom-top;
+    if (w<=0 || h<=0) return 0;
+    int tw=SDL_min(w,LIMIT), th=SDL_min(h,LIMIT);
+    uint8_t *dst=rgba;
+    for (int y=0;y<th;y++) {
+        int sy=top+(2*y+1)*h/(2*th);
+        const uint32_t *row=model.pixels+sy*model.stride+left;
+        for (int x=0;x<tw;x++) {
+            *dst++=6;
+            *dst++=6;
+            *dst++=10;
+            *dst++=row[(2*x+1)*w/(2*tw)]>>24;
+        }
+    }
+    return port_gl_fx(rgba,tw,th,rgba,left*step,top*step,model.shadow_right*step,
+                      model.shadow_bottom*step,0,1.f,NULL);
+}
+
+static uint32_t shade_ground(unsigned alpha,uint8_t index,uint32_t color)
+{
+    if (!color) {
+        grs_rgb p=grd_bpal[index];
+        color=(((p>>2)&255)<<16) | (((p>>13)&255)<<8) | ((p>>24)&255);
+    }
+    unsigned light=255-alpha;
+    unsigned r=(((color>>16)&255)*light+6*alpha+127)/255;
+    unsigned g=(((color>>8)&255)*light+6*alpha+127)/255;
+    unsigned b=((color&255)*light+10*alpha+127)/255;
+    return 0xff000000u | (r<<16) | (g<<8) | b;
+}
+
+static uint8_t palette_ink(uint32_t rgb)
+{
+    return grd_ipal[((rgb>>19)&31)|((rgb>>6)&992)|((rgb<<7)&31744)];
+}
+
 /* The mission canvas is indexed. Keep the sharp colour and GPU coverage
  * planes in sync when the car covers a piece of the background. */
-void drive_world(const void *view,const void *camera,uint32_t *tc,const uint8_t *rows)
+static void draw_cars(const void *view,const void *camera,uint32_t *tc,const uint8_t *rows,int auxiliary)
 {
-    const DrivePose *pose=drive_pose();
-    if (!pose || !grd_ipal) return;
+    const DrivePose *own=drive_owned_pose(), *cabin=NULL, *cars[MATCH_CARS+1];
+    int n=drive_match_poses(cars);
+    /* A passenger can leave a parked vehicle behind. Only the car of
+     * the live or recorded pilot's assigned seat can supply the cabin. */
+    int rider=drive_match_driver(port_pba_replay_player>=0 ? port_pba_replay_player : game_player_entity);
+    const DrivePose *seat=rider>0 && rider<=n ? cars[rider-1] : own;
+    if (own) cars[n++]=own;
+    if (!n || !grd_ipal) return;
     const FfView *v=view;
     const FfCamera *cam=camera;
     const grs_bitmap *bm=&cam->canvas->bm;
-    const DiegoCar *c=&pose->car;
+    if (!bm->bits || bm->w<=0 || bm->h<=0 || bm->row<bm->w) return;
     model.eye=cv_mul((CarVec){v->x,v->y,v->z},METRES/65536);
-    CarVec d=cv_sub(c->pos,model.eye);
-    float distance=cv_dot(d,d);
-    /* The native squad panel temporarily restores the helmet camera.
-     * Its eye sits below the dashboard, inside the driver's suit. */
-    if (pose->seated && distance<5 && drive_view()==DRIVE_FOOT && !demo_reading && port_pba_replay_player<0) return;
-    if (distance>180*180) return;
     float yaw=v->heading*(TAU/65536), pitch=v->pitch*(TAU/65536);
     float ch=cosf(yaw),sh=sinf(yaw),cp=cosf(pitch),sp=sinf(pitch);
     model.forward=(CarVec){cp*ch,cp*sh,-sp};
-    if (cv_dot(d,model.forward)<-4) return;
     model.right=(CarVec){-sh,ch,0};
     model.up=cv_cross(model.forward,model.right);
     if (v->bank) {
@@ -602,16 +663,41 @@ void drive_world(const void *view,const void *camera,uint32_t *tc,const uint8_t 
         model.right=cv_sub(cv_mul(model.right,cosf(roll)),cv_mul(model.up,sinf(roll)));
         model.up=cv_cross(model.forward,model.right);
     }
-    for (float t=.08f;t<.97f;t+=.08f) {
-        CarVec p=cv_add(model.eye,cv_mul(d,t));
-        if (terrain(p.x,p.y)>p.z+t) return;
+    /* Keep the entire body and boost plume in the frustum test. Occupied
+     * remote cars replace pilots even at the extended unit range. */
+    float fx=cam->zx*(1.1f/65536), fy=cam->zy*(1.1f/65536);
+    int visible=0;
+    for (int i=0;i<n;i++) {
+        const DrivePose *pose=cars[i];
+        CarVec d=cv_sub(pose->car.pos,model.eye);
+        float distance=cv_dot(d,d), z=cv_dot(d,model.forward);
+        float range=pose!=own && pose->seated ? 96*METRES : 180.f;
+        float radius=pose->car.boosting ? 8.f : 5.f;
+        if (distance>range*range || z < -radius ||
+            (fabsf(cv_dot(d,model.right))-radius)*fx>(z+radius)*bm->w*.5f ||
+            (fabsf(cv_dot(d,model.up))-radius)*fy>(z+radius)*bm->h*.5f) continue;
+        /* The native squad panel temporarily restores the helmet camera
+         * inside the driver's suit. Never put a bystander in another cab. */
+        int inside=pose==seat && pose->seated && distance<(rider ? 6.25f : 5.f);
+        if (inside && (auxiliary || (drive_view()==DRIVE_FOOT && !demo_reading && port_pba_replay_player<0))) continue;
+        int steps=SDL_max(12,(int)(sqrtf(distance)/4));
+        int j;
+        for (j=1;j<steps;j++) {
+            float t=(float)j/steps;
+            CarVec p=cv_add(model.eye,cv_mul(d,t));
+            if (terrain(p.x,p.y)>p.z+t) break;
+        }
+        if (j<steps) continue;
+        cars[visible++]=pose;
+        if (inside) cabin=pose;
     }
+    if (!visible) return;
     if (!model.capacity && !load_wrap(NULL)) return;
     /* Avoid shading obscured fragments at supersampled cockpit resolution.
      * The source art is 32x32. Resolve each visible texel once below. */
     int step=(bm->w+1199)/1200;
     /* Nearby cabin panels fill most of the frame with 32px art. */
-    if (pose->seated && distance<5 && bm->w>=1200) step=SDL_max(step,3);
+    if (cabin && bm->w>=1200) step=SDL_max(step,3);
     model.width=model.stride=(bm->w+step-1)/step;
     model.height=(bm->h+step-1)/step;
     size_t count=(size_t)model.width*model.height;
@@ -627,18 +713,29 @@ void drive_world(const void *view,const void *camera,uint32_t *tc,const uint8_t 
     memset(model.depth,0,count*sizeof(float));
     model.pixels=model.surface;
     memset(model.pixels,0,count*sizeof(uint32_t));
-    model.focal=cam->zx*(1.1f/65536)/step;
-    model.fy=cam->zy*(1.1f/65536)/step;
-    drive.car=*c;
-    drive.brake=pose->brake;
-    model.frame=(int)(c->time*8)%4;
-    if (pose->seated && distance<5) {
-        interior();
-    } else {
-        contacts(c);
-        shadow();
-        coachwork();
-        for (int i=0;i<4;i++) wheel(i);
+    model.focal=fx/step;
+    model.fy=fy/step;
+    int captured=port_gl_shc && port_gl_capturing && port_gl_obj_canvas(bm->bits);
+    /* Merge ground shadows first. Then every car and cabin shares the
+     * same per-pixel depth buffer, independent of network slot order. */
+    begin_shadows();
+    for (int i=0;i<visible;i++) {
+        if (cars[i]==cabin) continue;
+        drive.car=cars[i]->car;
+        contacts(&drive.car);
+        shadow(1);
+    }
+    int gpu_shadow=captured && shadow_effect(step);
+    for (int i=0;i<visible;i++) {
+        const DrivePose *pose=cars[i];
+        drive.car=pose->car;
+        drive.brake=pose->brake;
+        model.frame=(int)(drive.car.time*8)%4;
+        if (pose==cabin) interior();
+        else {
+            coachwork();
+            for (int j=0;j<4;j++) wheel(j);
+        }
     }
     for (int y=0;y<model.height;y++) {
         const uint32_t *row=model.pixels+y*model.width;
@@ -646,18 +743,36 @@ void drive_world(const void *view,const void *camera,uint32_t *tc,const uint8_t 
             uint32_t rgb=row[x];
             unsigned alpha=rgb>>24;
             if (!alpha) continue;
-            uint8_t ink=grd_ipal[((rgb>>19)&31)|((rgb>>6)&992)|((rgb<<7)&31744)];
+            uint8_t ink=palette_ink(rgb);
             int x1=SDL_min((x+1)*step,bm->w), y1=SDL_min((y+1)*step,bm->h);
             for (int j=y*step;j<y1;j++) {
                 uint8_t *line=bm->bits+j*bm->row;
                 uint32_t *color=tc && rows && rows[j] ? tc+j*bm->w : NULL;
                 for (int i=x*step;i<x1;i++) {
-                    if (alpha<255 && alpha<=(unsigned)((i&1)*128+(j&1)*64+32)) continue;
+                    if (alpha<255 && gpu_shadow) {
+                        port_gl_fxsh[(line+i)-port_gl_sh_base]=(uint16_t)(0x100|line[i]);
+                        continue;
+                    }
+                    uint32_t pixel=rgb;
+                    if (alpha<255) {
+                        pixel=shade_ground(alpha,line[i],color ? color[i] : 0);
+                        ink=palette_ink(pixel);
+                    }
                     line[i]=ink;
-                    if (color) color[i]=rgb|0xff000000u;
-                    if (port_gl_shc && port_gl_capturing) port_gl_cover(line+i,0);
+                    if (color) color[i]=pixel;
+                    if (captured) port_gl_cover(line+i,0);
                 }
             }
         }
     }
+}
+
+void drive_world(const void *view,const void *camera,uint32_t *tc,const uint8_t *rows)
+{
+    draw_cars(view,camera,tc,rows,0);
+}
+
+void drive_match_aux(const void *view,const void *camera)
+{
+    draw_cars(view,camera,NULL,NULL,1);
 }

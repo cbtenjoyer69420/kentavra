@@ -74,6 +74,7 @@ short demo_spawn_seed(short seed)
 }
 
 #include "additions.h"
+#include "pvp.h"
 void demo_setup(void)
 {
     /* Original DOS recordings and reference runs retain their AI decisions.
@@ -85,6 +86,15 @@ void demo_setup(void)
     port_pba_reset_motion();
     memset(port_pba_entity, 0, sizeof port_pba_entity);
     port_pba_active = (PbaLoadout){0};
+    if (port_pvp) {
+        /* Network rounds publish scene recordings at countdown end. A
+         * previous campaign's input writer must not follow us in here. */
+        tracking = 0;
+        replay_capture_finish();
+        replay_arm(0);
+        mod_additions_reset();
+        return;
+    }
     if (port_lockstep) {
         mod_additions_reset();
         const char *path = SDL_getenv("FREEFALL_DEMO");

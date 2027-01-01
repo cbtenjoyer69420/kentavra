@@ -1,6 +1,30 @@
 KENTAVRA - RELEASE NOTES
 ========================
 
+1.1.0 - MULTIPLAYER PREVIEW 1
+-----------------------------
+Back up your saves and mods. Use the same preview on every PC on a
+trusted LAN. The host plays and runs the room. Open Multiplayer in
+the main menu or use tnfree-pvp.bat after setting up tnfree.exe.
+
+- Play Duel, Free-for-all, Team deathmatch, Hegemony vs Centauri or
+  campaign Co-op. Rooms support up to 16 pilots. Duels take two.
+- Choose skirmish maps or campaign terrain. Competitive matches use
+  human pilots only. In Co-op, two people can cover all specialist
+  jobs. Press U near the objective to start the assigned task.
+- Set restrictions and pick equipment before the match. Press F2 in
+  the lobby to set your pilot name. Start a rematch without quitting.
+- Allow DiegoCar in Restrictions. F8 spawns a car. Press F to drive,
+  ride or exit. Each driver can take three passengers. Ramming can
+  knock back opponents on foot and earn the driver a kill.
+- Enable replay auto-save to record each round locally. Leave the
+  room and open Replays to watch.
+- Use Tools > Multiplayer defaults in Mod Studio to set the starting
+  room rules for a resource mod. Multiplayer uses stock equipment.
+
+Co-op is experimental. Mission actors and reinforcements can differ
+between PCs. See README.txt for controls and known limitations.
+
 1.0.1 - DIEGOCAR
 ----------------
 This build is a work in progress. Back up your saves and mods first.

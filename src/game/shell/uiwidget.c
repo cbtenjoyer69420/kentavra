@@ -1,5 +1,6 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp.h"
 #endif
 /* uiwidget.c -- Terra Nova module M096 (source name unknown): the shell's UI widget library.
  * Script natives for the shell script (caption / text boxes, buttons as screen rectangles,
@@ -378,7 +379,8 @@ static int main_menu_up(void)
 
 /* a button drawn as Exit: its frame copied from Exit's, the label in Exit's font colour (white
  * under the mouse).  The Freefall Options button bottom left, the Mission Selector button
- * and Replays side by side above the credit line, Mods at the top right. */
+ * and Replays side by side above the credit line, Multiplayer and Mods
+ * in the top corners. */
 typedef struct {
     short x0, y0;
     const char *s;
@@ -394,7 +396,9 @@ static FfButton ff_buttons[] = {
     { 172, 440, "Mission Selector", &port_menu_msbutton, { { 0 } }, -1 },
     { 324, 440, "Replays", &port_menu_replays, { { 0 } }, -1 },
     { 492, 4, "Mods", &port_menu_replays, { { 0 } }, -1 },
+    { 4, 4, "Multiplayer", &port_menu_msbutton, { { 0 } }, -1 },
 };
+LG_STATIC_ASSERT(sizeof ff_buttons / sizeof *ff_buttons == MENU_BUTTON_COUNT, menu_button_count);
 
 static void ff_button(FfButton *t, LGPoint p, int label, int top, int lift_in, int *lift_out, uchar black)
 {
@@ -599,6 +603,26 @@ static void ff_menu_credit(void)
  * other buttons) */
 static LGPoint ffb_mouse;
 static int ffb_seen;
+
+/* Game thread only. The main menu script owns the background region
+ * in its first global until it leaves the key wait. */
+int port_leave_main_menu(void)
+{
+    TnRegion **background = (TnRegion **)script_globals;
+    if (!main_menu_up() || !shell_thread || shell_thread->res != 0x3E9 ||
+        shell_thread->wait != SCRIPT_KEY || !background || !*background)
+        return 0;
+    uiwidget_2B5FA8(0);
+    uiwidget_2B5F44();
+    uiwidget_2B5F24();
+    viewport_2E575C(*background);
+    *background = NULL;
+    uiwidget_2B6714(0);
+    uiwidget_2B6700(160, 75);
+    port_menu_ffbutton = port_menu_msbutton = port_menu_replays = 0;
+    ffb_seen = 0;
+    return 1;
+}
 
 void port_ffbutton_refresh(void)
 {

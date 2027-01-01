@@ -25,6 +25,7 @@ sed -e "s/@VERSION@/$version/g" -e "s/@COMMIT@/$commit/g" "$root/dist/README.txt
 crlf "$out/README.tmp" "$out/README.txt"
 rm "$out/README.tmp"
 crlf "$root/dist/tnfree-benchmark.bat" "$out/tnfree-benchmark.bat"
+crlf "$root/dist/tnfree-pvp.bat" "$out/tnfree-pvp.bat"
 crlf "$root/LICENSE" "$out/Docs/LICENSE.txt"
 crlf "$root/dist/THIRD-PARTY.txt" "$out/Docs/THIRD-PARTY.txt"
 crlf "$root/dist/RELEASE-NOTES.txt" "$out/Docs/RELEASE-NOTES.txt"

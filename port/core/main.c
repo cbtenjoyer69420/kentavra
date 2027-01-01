@@ -52,6 +52,7 @@
 #include <string.h>
 #include "platform.h"
 #include "drive.h"
+#include "pvp.h"
 #include "keys.h"
 #include "port.h"
 #include "screen.h"
@@ -128,6 +129,7 @@ static int has_exe(const char *dir)
 
 /* ---------------------------------------------------------------- tnfree.ini */
 static char ini_path[1100];
+char pvp_name[PVP_NAME_BYTES];
 const char *port_replay_ini(void) { return ini_path; }
 
 static void ini_read(const char *key, char *out, int size)
@@ -158,6 +160,8 @@ static void ini_write_dirs(const char *game, const char *cd)
         fprintf(f, "cd=%s\n", cd);
     if (port_help_seen)
         fprintf(f, "help_seen=on\n");
+    if (pvp_name[0])
+        fprintf(f, "pvp_name=%s\n", pvp_name);
     fprintf(f, "music=%s\n", port_music_mode);
     fprintf(f, "controls=%s\n", port_mouselook ? "advanced" : "classic");    /* (vanilla before) */
     fprintf(f, "mouse_sensitivity=%d\n", port_mouselook_sens);
@@ -333,6 +337,8 @@ int main(int argc, char **argv)
     int first_start = 0, aim_legacy = 0, hl_legacy = 0;
     const char *preset = NULL;
     const char *resource_mod = NULL;
+    const char *peer = NULL, *pvp_port = NULL, *mode = NULL;
+    int pvp_host = 0;
     static char *gargv[32];
 
     if (argc == 4 && !strcmp(argv[1], "--studio-pose") && !strcmp(argv[3], "--check"))
@@ -371,6 +377,20 @@ int main(int argc, char **argv)
             fps_arg = 1;
         } else if (strcmp(argv[i], "--mouselook") == 0)
             mouselook_arg = 1;
+        else if (!strcmp(argv[i], "--pvp-mode") && i+1 < argc)
+            mode = argv[++i];
+        else if (!strcmp(argv[i], "--pvp") && !peer && !pvp_host)
+            peer = "";
+        else if (!strcmp(argv[i], "--pvp-host") && !peer && !pvp_host)
+            pvp_host = 1;
+        else if (!strcmp(argv[i], "--pvp-join") && i+1 < argc && *argv[i+1] && !peer && !pvp_host)
+            peer = argv[++i];
+        else if (!strcmp(argv[i], "--pvp-port") && i+1 < argc)
+            pvp_port = argv[++i];
+        else if (!strncmp(argv[i], "--pvp", 5)) {
+            port_log("Use --pvp, --pvp-host or --pvp-join IPv4 [--pvp-port N]\n");
+            return 1;
+        }
         else if (strcmp(argv[i], "--bench") == 0)
             port_bench = 1;
         else if (strcmp(argv[i], "--mission") == 0 && i + 1 < argc) {
@@ -398,6 +418,11 @@ int main(int argc, char **argv)
             ;                       /* the default now (kept for old scripts) */
         else if (gargc < 31)
             gargv[gargc++] = argv[i];
+    }
+    if ((pvp_host || peer || pvp_port || mode) && (port_bench ||
+        !pvp_options(pvp_host, peer, pvp_port, mode, port_start_mission))) {
+        port_log("Use --pvp, --pvp-host [--pvp-mode duel|ffa|team|coop|factions] or --pvp-join IPv4 [--pvp-port N].\n");
+        return 1;
     }
     gargv[gargc] = 0;
     for (i = 1; i < gargc; i++)
@@ -443,6 +468,9 @@ int main(int argc, char **argv)
     }
     {
         char m[16] = "";
+        ini_read("pvp_name", m, sizeof m);
+        if (pvp_valid_name(m)) SDL_strlcpy(pvp_name,m,sizeof pvp_name);
+        m[0] = 0;
         ini_read("music", m, sizeof m);
         if (music_mode_ok(m))
             snprintf(port_music_mode, sizeof port_music_mode, "%s", m);
@@ -663,7 +691,12 @@ int main(int argc, char **argv)
             ini_write();
     }
     snprintf(port_bench_path, sizeof port_bench_path, "%s/tnfree-bench.txt", own_dir);
-    port_lockstep_init();
+    if (pvp_auto_menu) {
+        port_start_mission = 0;
+        port_options_welcome = 0;
+        port_smooth_videos = 0;
+    } else
+        port_lockstep_init();
     return port_run(game_main, gargc, gargv);   /* (it starts loading RIFE: platform.c) */
 }
 

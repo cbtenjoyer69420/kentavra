@@ -310,7 +310,7 @@ int replay_viewer_progress(Replay *r)
 {
     if (!child) return -1;
     SDL_IOStream *from=SDL_GetProcessOutput(child);
-    uint64_t expected=r->head.magic[6]>='7' ? (uint64_t)r->head.duration*441/10 : 0;
+    uint64_t expected=r->head.magic[6]>='7' && r->tape.info.steps ? (uint64_t)r->head.duration*441/10 : 0;
     while (progress<100) {
         if (audio_bytes) {
             size_t n=SDL_ReadIO(from,(uint8_t *)&audio_packet+audio_read,audio_bytes-audio_read);
@@ -366,6 +366,7 @@ static void request_view(const Replay *r, const ReplayCamera *c, int gpu)
     request.has_effects = r->head.magic[6]>='4';
     request.step = r->step;
     request.frame = r->current;
+    request.cars = r->cars;
     if (request.has_effects) request.effects = r->frame.effects;
     request.poses = r->frame.poses;
     memcpy(request.pose,r->frame.pose,request.poses*sizeof *request.pose);

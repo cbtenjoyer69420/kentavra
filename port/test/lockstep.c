@@ -55,6 +55,8 @@
 #include <string.h>
 #include "platform.h"
 #include "port.h"
+#include "pvp.h"
+#include "pvp_coop.h"
 #include "sharp3d.h"
 #ifndef _WIN32
 #include <pthread.h>
@@ -246,14 +248,25 @@ static long find_script_function(const unsigned char *pat, int n)
     return found;
 }
 
-static void start_mission_part1(void)
+static void start_mission_part1(int reload)
 {
     static const unsigned char load_pat[] = { 0x2A, 0x25, 0x00, 0x02 };    /* native 37 = FFLoadMission */
-    unsigned long sh = U32(SHELL_THREAD);
-    if (sh)
-        call1(F_SCRIPT_KILL, (long)sh);
-    U32(MISSION_NO) = mission;
-    call1(F_NATIVE_31, 0);
+    long n = mission;
+    if (port_pvp) {
+        n = pvp_mode == PVP_COOP ? pvp_mission : 1;
+        if (!pvp_coop_valid(n))
+            port_fatal("Unknown mission %ld\n", n);
+    }
+    /* The online lobby stays in mission resources between rounds. The
+     * load script releases the previous map before calling FFLoadMission. */
+    if (!reload) {
+        unsigned long sh = U32(SHELL_THREAD);
+        if (sh)
+            call1(F_SCRIPT_KILL, (long)sh);
+    }
+    U32(MISSION_NO) = n;
+    if (!reload)
+        call1(F_NATIVE_31, 0);
     call1(F_NATIVE_44, 0);
     call1(F_SCRIPT_START, find_script_function(load_pat, 4));
 }
@@ -262,6 +275,14 @@ static void start_mission_part2(void)
 {
     static const unsigned char setup_pat[] = { 0x2A, 0x57, 0x00, 0x00 };   /* native 87 = MissionSetup */
     call1(F_SCRIPT_START, find_script_function(setup_pat, 4));
+}
+
+/* PvP starts a stock mission through the same two shell scripts, on the
+ * live game clock and with the normal input handlers. */
+void port_mission_boot(int step, int reload)
+{
+    if (step == 0) start_mission_part1(reload);
+    if (step == 1) start_mission_part2();
 }
 
 /* ------------------------------------------------------------------ dumps */
@@ -427,7 +448,7 @@ void port_lockstep_frame(void)
     if (nframe == 0 && dump)
         write_stack_range();
     if (mission && nframe == 0)
-        start_mission_part1();
+        start_mission_part1(0);
     else if (mission && nframe == 1)
         start_mission_part2();
     else if (mission) {

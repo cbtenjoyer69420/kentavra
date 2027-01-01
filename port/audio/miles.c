@@ -315,6 +315,9 @@ static void render(int16_t *outbuf, int frames, ReplayMix *block, unsigned offse
         for (k = 0; k < MAX_SAMPLES; k++)
             if (samples[k].used && samples[k].status == SMP_PLAYING)
                 mix_sample(&samples[k], mix + 2 * done, n,block,offset+done);
+        /* A network replay cannot re-simulate other players' sounds.
+         * Tap only digital effects and speech, before the music pass. */
+        if (!block) replay_round_sound(mix + 2 * done,n);
         if (xmi_output == MUSIC_FM)
             fm_render(mix + 2 * done, n);
         else if (xmi_output == MUSIC_SF)

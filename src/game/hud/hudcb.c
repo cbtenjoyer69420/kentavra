@@ -55,6 +55,9 @@
 #include "g5_b.h"     /* game_35A540 */
 #include "g7_a.h"     /* added at the G5-G8 merge */
 #include "g8_c.h"     /* added at the G5-G8 merge */
+#ifndef TN_WATCOM_ABI
+#include "pvp_weapon_art.h"
+#endif
 
 #define DRAW_CLEAR 8
 #define DRAW_URECT 15
@@ -716,13 +719,18 @@ void hudcb_265094(HudWidget *w)
     uchar *p6 = PBA_SLOT(6);
     uchar *ws = p6 + 0x3F + (signed char)p6[0xC8] * 0xF;
     uchar r;
-    draw_frame_u(hud_weapon_icon[ws[0]]);
+    unsigned art = ws[0];
+#ifndef TN_WATCOM_ABI
+    art = pvp_weapon_art(art);
+#endif
+    Ref icon = hud_weapon_icon[art];
+    draw_frame_u(icon);
 #ifndef TN_WATCOM_ABI
     {   /* the weapon's picture over the main view (the Heavy's and Scout's box): all its pixels
          * the HUD's, kept until it is drawn again, so none of its colours that the 3D happens to
          * have there shows the pack's art behind it (green specks at night, owner) */
         extern void port_s3d_hudkeep(const void *bm, long x, long y);
-        port_s3d_hudkeep(RefGet(hud_weapon_icon[ws[0]]), 0, 0);
+        port_s3d_hudkeep(RefGet(icon), 0, 0);
     }
 #endif
     r = weapon_ready(ws, p6 + 0x80);
@@ -734,7 +742,7 @@ void hudcb_265094(HudWidget *w)
          * picture, which the game draws whole (unclipped), so the tint of the box's size left the
          * picture's last column and row as they were: a gap along the window's right and bottom
          * edges in the red box (no ammunition).  The tint covers the picture. */
-        grs_bitmap *bm = RefGet(hud_weapon_icon[ws[0]]);
+        grs_bitmap *bm = RefGet(icon);
         if (bm->w > w->canvas.bm.w || bm->h > w->canvas.bm.h) {
             long tw = bm->w > w->canvas.bm.w ? bm->w : w->canvas.bm.w;
             long th = bm->h > w->canvas.bm.h ? bm->h : w->canvas.bm.h;

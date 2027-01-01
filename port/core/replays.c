@@ -165,6 +165,11 @@ static int load_tape(Replay *r)
     return 1;
 }
 
+void replay_round_eye(ReplayEye eye)
+{
+    writer.frame.eye=eye;
+}
+
 void replay_capture_eye(ReplayEye eye)
 {
     writer.frame.eye = eye;
@@ -246,6 +251,69 @@ void replay_folder(char *path, int len)
 
 static uint64_t sample_at(uint32_t ms) { return (uint64_t)ms * 441 / 10; }
 
+/* Network matches are independently seekable scene recordings. Input
+ * tapes cannot reproduce remote movement, weapon timing or respawns. */
+static int world_ready;
+static char round_map[16];
+static unsigned round_mission;
+static SDL_AtomicInt round_audio;
+static SDL_SpinLock audio_lock;
+static int16_t effects_ring[44100*2];
+static unsigned effects_head,effects_count;
+
+void replay_round_begin(const char *map,unsigned mission)
+{
+    replay_capture_finish();
+    replay_arm(0);
+    if (!replay_auto() || !map || !*map || strlen(map)>=sizeof round_map) return;
+    SDL_strlcpy(round_map,map,sizeof round_map);
+    round_mission=mission;
+    world_ready=0;
+    memset(&writer.cars,0,sizeof writer.cars);
+    SDL_LockSpinlock(&audio_lock);
+    effects_head=effects_count=0;
+    SDL_SetAtomicInt(&round_audio,1);
+    SDL_UnlockSpinlock(&audio_lock);
+    replay_arm(1);
+}
+
+void replay_round_cars(const ReplayCars *cars)
+{
+    if (*round_map) writer.cars=*cars;
+}
+
+void replay_round_sound(const int32_t *samples,unsigned frames)
+{
+    if (!SDL_GetAtomicInt(&round_audio)) return;
+    SDL_LockSpinlock(&audio_lock);
+    for (unsigned i=0;i<frames;i++) {
+        for (int ch=0;ch<2;ch++)
+            effects_ring[2*effects_head+ch]=(int16_t)SDL_clamp(samples[2*i+ch],-32768,32767);
+        effects_head=(effects_head+1)%44100;
+        if (effects_count<44100) effects_count++;
+    }
+    SDL_UnlockSpinlock(&audio_lock);
+}
+
+/* Keep at most one second. A late mixer contributes silence and a long
+ * stall drops old samples instead of shifting every subsequent shot. */
+static void round_pcm(uint8_t *dst,unsigned frames)
+{
+    SDL_LockSpinlock(&audio_lock);
+    /* Audio callbacks and video frames don't share a block size. Retain
+     * the unused tail for the next frame, bounded to two small blocks. */
+    effects_count=frames ? SDL_min(effects_count,frames+4096) : 0;
+    unsigned take=SDL_min(frames,effects_count);
+    unsigned start=(effects_head+44100-effects_count)%44100;
+    unsigned first=SDL_min(take,44100-start);
+    memset(dst,0,(frames-take)*4);
+    dst+=(frames-take)*4;
+    memcpy(dst,effects_ring+2*start,first*4);
+    memcpy(dst+first*4,effects_ring,(take-first)*4);
+    effects_count-=take;
+    SDL_UnlockSpinlock(&audio_lock);
+}
+
 static int write_bytes(const void *data, size_t n)
 {
     return SDL_WriteIO(writer.file, data, n) == n;
@@ -275,8 +343,10 @@ static void finish(int result)
 {
     ReplayHeader *h = &writer.head;
     replay_arm(0);
+    round_map[0]=0;
+    SDL_SetAtomicInt(&round_audio,0);
     if (writer.file) {
-        if (result != RP_ERROR && h->frames) {
+        if (result != RP_ERROR && h->frames && h->magic[6]!='C') {
             /* A mission may end inside a simulation hook. Publish only
              * complete ticks and leave the recording buffer untouched. */
             DemoTape completed=demo_record;
@@ -322,8 +392,12 @@ static void finish(int result)
 
 void replay_capture_finish(void)
 {
-    if (writer.file)
-        finish(RP_SAVED);
+    if (writer.file) finish(RP_SAVED);
+    else if (*round_map) {
+        round_map[0]=0;
+        SDL_SetAtomicInt(&round_audio,0);
+        replay_arm(0);
+    }
 }
 
 void replay_capture_poll(void)
@@ -358,10 +432,14 @@ static int begin(void)
     }
     for (int i=0;i<5;i++)
         if (demo_record.packs[i][0]) h->magic[6]='A';
+    if (*round_map) {
+        h->magic[6]='C';
+        h->mission=round_mission;
+    }
     compressor=ZSTD_createCCtx();
     if (!compressor) return 0;
     memset(writer.map,0,sizeof writer.map);
-    SDL_strlcpy(writer.map, mission_file_name, sizeof writer.map);
+    SDL_strlcpy(writer.map, *round_map ? round_map : mission_file_name, sizeof writer.map);
     h->map_crc = SDL_crc32(0,writer.map,sizeof writer.map);
     SDL_SetAtomicInt(&status, RP_RECORDING);
     return write_bytes(h, sizeof *h) &&
@@ -584,7 +662,6 @@ static int unpack_state(ReplayFrame *frame, size_t bytes)
     return 1;
 }
 
-static int world_ready;
 void replay_capture_world(void)
 {
     ReplayFrame *f = &writer.frame;
@@ -608,7 +685,8 @@ static void write_frame(const DriveSample *drive)
 {
     ReplayHeader *h=&writer.head;
     size_t bytes = pack_state(&writer.frame,h->frames % RP_GROUP == 0);
-    if (!h->frames) {
+    int match=h->magic[6]=='C';
+    if (match || !h->frames) {
         int w=writer.frame.pic.w, height=writer.frame.pic.h, pitch=port_video.pitch;
         uint32_t base=port_video.start;
         uint32_t picture = w*height;
@@ -625,10 +703,21 @@ static void write_frame(const DriveSample *drive)
         memcpy(encoded+bytes,drive,sizeof *drive);
         bytes+=sizeof *drive;
     }
-    memcpy(encoded+bytes,&step,sizeof step);
-    bytes+=sizeof step;
-    bytes=ZSTD_compressCCtx(compressor,compressed,sizeof compressed,encoded,bytes,1);
+    if (match) {
+        memcpy(encoded+bytes,&writer.cars,sizeof writer.cars);
+        bytes+=sizeof writer.cars;
+    } else {
+        memcpy(encoded+bytes,&step,sizeof step);
+        bytes+=sizeof step;
+    }
+    unsigned audio=match && h->frames ?
+        sample_at(h->duration)-sample_at(offsets[h->frames-1].ms) : 0;
+    bytes=ZSTD_compressCCtx(compressor,compressed,sizeof compressed-audio*4,encoded,bytes,1);
     if (ZSTD_isError(bytes)) { finish(RP_ERROR); return; }
+    if (match) {
+        round_pcm(compressed+bytes,audio);
+        bytes+=audio*4;
+    }
     uint32_t crc = SDL_crc32(0,compressed,bytes);
     offsets[h->frames++] = (ReplayIndex){h->duration, h->index, crc};
     if (!write_bytes(compressed, bytes)) {
@@ -639,6 +728,7 @@ static void write_frame(const DriveSample *drive)
     size_t reserve = ZSTD_compressBound(demo_record.info.bytes) +
         ZSTD_compressBound(demo_record.info.steps*sizeof(DemoTick)) + 8 + sizeof(DemoInfo) + sizeof(PbaLoadout);
     if (h->magic[6]>='A') reserve += sizeof demo_record.packs;
+    if (match) reserve=0;
     if (h->frames == RP_MAX_FRAMES || h->index + reserve + PACKET_MAX + sizeof offsets > RP_LIMIT)
         finish(RP_FULL);
 }
@@ -647,7 +737,7 @@ static void write_frame(const DriveSample *drive)
  * Keep its indexed world, input tick and game clock frozen. */
 void replay_capture_drive(const DriveSample *sample, uint32_t elapsed_ms)
 {
-    if (!writer.file || !replay_wanted() || !elapsed_ms || !sample) return;
+    if (*round_map || !writer.file || !replay_wanted() || !elapsed_ms || !sample) return;
     writer.head.duration+=SDL_min(elapsed_ms,1000u);
     memcpy(&writer.frame,previous,STATE_SIZE);
     write_frame(sample);
@@ -668,14 +758,21 @@ void replay_capture_frame(void)
     if (game_paused || !game_player_entity || w <= 0 || height <= 0 || w > 640 || height > 480 ||
         pitch < w || base + (uint64_t)pitch * (height-1) + w > PORT_VRAM_KB * 1024u)
         return;
-    /* Wait for both a rendered world and the first complete input tick. */
-    if (!writer.file && (!world_ready || !demo_record.info.steps)) return;
+    /* Round snapshots include the cockpit every time. Limit their
+     * cadence independently of high refresh rates and network updates. */
+    if (*round_map) {
+        if (!world_ready) return;
+        if (writer.file && h->frames && (uint32_t)(game_time-last_tick)<33) {
+            world_ready=0;
+            return;
+        }
+    } else if (!writer.file && (!world_ready || !demo_record.info.steps)) return;
     if (!writer.file && !begin()) {
         finish(RP_ERROR);
         return;
     }
     if (h->frames && game_time == last_tick) return;
-    if (h->frames && writer.step >= demo_record.info.steps) {
+    if (!*round_map && h->frames && writer.step >= demo_record.info.steps) {
         finish(RP_FULL);
         return;
     }
@@ -703,7 +800,7 @@ void replay_capture_frame(void)
 static int read_header(SDL_IOStream *file, ReplayHeader *h)
 {
     return SDL_ReadIO(file, h, sizeof *h) == sizeof *h && !memcmp(h->magic,"TNFRPL",6) &&
-           ((h->magic[6]>='2' && h->magic[6]<='9') || h->magic[6]=='A' || h->magic[6]=='B') && !h->magic[7] &&
+           ((h->magic[6]>='2' && h->magic[6]<='9') || (h->magic[6]>='A' && h->magic[6]<='C')) && !h->magic[7] &&
            h->frames && h->frames <= RP_MAX_FRAMES && h->duration <= h->frames * 1000 &&
            h->index > sizeof *h && h->index <= RP_LIMIT &&
            SDL_GetIOSize(file) == h->index + h->frames * sizeof(ReplayIndex);
@@ -908,6 +1005,7 @@ void replay_close(Replay *r)
     r->tape = (DemoTape){0};
     r->step = 0;
     r->driving = 0;
+    memset(&r->cars,0,sizeof r->cars);
     SDL_free(r->index);
     r->index = NULL;
     r->current = -1;
@@ -928,7 +1026,8 @@ int replay_load(Replay *r, const char *path)
     r->map[sizeof r->map-1] = 0;
     r->data_end = r->head.index;
     if (r->head.magic[6]>='7' && !(r->decoder=ZSTD_createDCtx())) goto bad;
-    if (r->head.magic[6]>='5' && (!load_tape(r) || SDL_strlcpy(r->path,path,sizeof r->path)>=sizeof r->path)) goto bad;
+    if (compact && r->head.magic[6]!='C' &&
+        (!load_tape(r) || SDL_strlcpy(r->path,path,sizeof r->path)>=sizeof r->path)) goto bad;
     int n = r->head.frames;
     size_t len = n * sizeof *r->index;
     r->index = SDL_malloc(len);
@@ -1040,6 +1139,12 @@ int replay_seek(Replay *r, int frame)
             if (SDL_ReadIO(r->file,packet,n)!=n || SDL_crc32(0,packet,n)!=r->index[i].crc) return 0;
             on_disk=i+1;
         }
+        int match=r->head.magic[6]=='C';
+        if (match && i) {
+            size_t audio=4*(sample_at(r->index[i].ms)-sample_at(r->index[i-1].ms));
+            if (n<=audio) return 0;
+            n-=audio;
+        }
         if (r->decoder) {
             n=ZSTD_decompressDCtx(r->decoder,decoded,sizeof decoded,packet,n);
             if (ZSTD_isError(n)) return 0;
@@ -1050,9 +1155,21 @@ int replay_seek(Replay *r, int frame)
         }
         if (r->head.magic[6]>='5') {
             uint32_t picture = 0;
-            if (n < sizeof r->step) return 0;
-            n -= sizeof r->step;
-            memcpy(&r->step,decoded+n,sizeof r->step);
+            if (match) {
+                if (n<sizeof r->cars) return 0;
+                n-=sizeof r->cars;
+                memcpy(&r->cars,decoded+n,sizeof r->cars);
+                for (int k=0;k<MATCH_CARS;k++) {
+                    if (!match_car_valid(r->cars.cars+k) ||
+                        (unsigned)r->cars.pilots[k]>=GAME_MAX_ENTITIES) return 0;
+                }
+                if (!match_seats_valid(r->cars.cars)) return 0;
+                r->step=0;
+            } else {
+                if (n < sizeof r->step) return 0;
+                n -= sizeof r->step;
+                memcpy(&r->step,decoded+n,sizeof r->step);
+            }
             r->driving = r->head.magic[6]=='B' && (r->step & DRIVE_FLAG);
             if (r->driving) {
                 if (!i || n<sizeof r->drive) return 0;
@@ -1061,8 +1178,8 @@ int replay_seek(Replay *r, int frame)
                 memcpy(&r->drive,decoded+n,sizeof r->drive);
                 if (!valid_drive(&r->drive)) return 0;
             }
-            if (!r->step || r->step>r->tape.info.steps) return 0;
-            if (!i) {
+            if (!match && (!r->step || r->step>r->tape.info.steps)) return 0;
+            if (match || !i) {
                 if (n<4) return 0;
                 n -= 4;
                 memcpy(&picture,decoded+n,4);
@@ -1076,7 +1193,7 @@ int replay_seek(Replay *r, int frame)
                         replay_unpack((uint8_t *)f,STATE_SIZE,decoded,n);
             if (r->decoder && (!valid || !dense_units(f))) return 0;
             if (!valid || !p->w || !p->h || p->w>640 || p->h>480 ||
-                p->vw || p->vh || (!i && p->w*p->h!=picture) || p->count>RP_UNITS || f->poses>RP_POSES) return 0;
+                p->vw || p->vh || ((match || !i) && p->w*p->h!=picture) || p->count>RP_UNITS || f->poses>RP_POSES) return 0;
             continue;
         }
         if (n < sizeof *p) return 0;
@@ -1106,14 +1223,14 @@ int replay_seek(Replay *r, int frame)
     return 1;
 }
 
-/* Legacy versions 3-6 end each packet with PCM for the interval since the preceding frame.
+/* Versions 3-6 and C end each packet with PCM for the interval since the preceding frame.
  * Absolute sample positions make seeks independent of playback history. */
 void replay_audio(Replay *r, double ms, double rate, int16_t *out, int frames)
 {
     memset(out,0,frames*4);
     if (!r->file || r->head.magic[6] < '3' || rate <= 0 || ms < 0) return;
     double pos = ms * 44.1;
-    if (r->head.magic[6]>='7') {
+    if (r->head.magic[6]>='7' && r->head.magic[6]!='C') {
         engine_audio(r,pos,rate,out,frames);
         return;
     }

@@ -1,5 +1,6 @@
 #ifndef PORT_DIEGOCAR_H
 #define PORT_DIEGOCAR_H
+#include "match_cars.h"
 
 /* SI units, positive local axes pointing forward, right and up. */
 typedef struct { float x,y,z; } CarVec;
@@ -47,6 +48,11 @@ typedef struct {
 int car_building(DiegoCar *c, CarVec start, const CarBuilding *b);
 void car_tree(DiegoCar *c, CarVec start, CarVec trunk, float height);
 int car_ram_damage(float closing_speed);
+/* Victim positions and velocity in SI units. A hit returns HP damage
+ * and the replacement EDMS velocity. A miss clears the output. */
+int car_ram_contact(const MatchCar *before, const MatchMotion *previous,
+                    const MatchCar *after, const MatchMotion *motion,
+                    CarVec start, CarVec end, CarVec velocity, CarVec *impulse);
 int car_building_damage(float closing_speed);
 int car_in_sight(CarVec offset, CarVec direction, CarVec right, int pixels);
 

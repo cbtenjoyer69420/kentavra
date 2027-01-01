@@ -55,7 +55,12 @@ typedef struct {
     int x, y;
     char label[32];
 } MenuButton;
-extern MenuButton mod_buttons[4];
+enum { MENU_BUTTON_COUNT = 5 };
+extern MenuButton mod_buttons[MENU_BUTTON_COUNT];
+typedef struct {
+    unsigned mode, map, mission, outfit, host_hog, allowed;
+} ModMatch;
+extern ModMatch mod_match;
 extern ExtraPilot extra_pilots[ADD_LIMIT];
 extern ExtraWeapon extra_weapons[ADD_LIMIT];
 extern int mod_voice_bank;

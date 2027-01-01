@@ -1,5 +1,6 @@
 #ifndef TN_WATCOM_ABI
 #include "additions.h"
+#include "pvp_weapon_art.h"
 #include <string.h>
 #endif
 /* mfdpanel.c -- Terra Nova module M022 (0x26CB50-0x27161F): MFD squad panels, member pages,
@@ -583,16 +584,19 @@ void mfd_26DCC0(void)
         if (!wp[0])
             continue;
         FCOLOR(0x1D);
-    char *label = mfd_38FD10[wp[0]];
 #ifndef TN_WATCOM_ABI
-    ExtraWeapon *custom = mod_player_weapon(wp);
-    char short_label[32];
-    if (custom) {
-        memcpy(short_label,custom->name,32);
-        label=short_label;
-        int len = strlen(label);
-        while (len && gr_font_string_width(ResGet(0x1F7),label)>grd_canvas->bm.w-8) label[--len]=0;
-    }
+        char *label = pvp_weapon_label(wp[0], mfd_38FD10[pvp_weapon_art(wp[0])]);
+        ExtraWeapon *custom = mod_player_weapon(wp);
+        char short_label[32];
+        if (custom) {
+            memcpy(short_label, custom->name, sizeof short_label);
+            label = short_label;
+            int len = strlen(label);
+            while (len && gr_font_string_width(ResGet(0x1F7), label) > grd_canvas->bm.w - 8)
+                label[--len] = 0;
+        }
+#else
+        char *label = mfd_38FD10[wp[0]];
 #endif
         GfxDrawText(0x1F7, label, 4, y);
         yy = y + (HI ? 0xC : 6);

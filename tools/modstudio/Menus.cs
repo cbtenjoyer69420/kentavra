@@ -10,17 +10,29 @@ class MenuEditor : ToolPanel
     public string Key;
     public int Resource, Part;
     public bool Saved;
+
+    static void CheckButton(Rectangle[] buttons, int i)
+    {
+        var b = buttons[i];
+        Res.Check(b.Width == 144 && b.Height == 24 && b.X >= 0 && b.Y >= 0 && b.X <= 496 && b.Y <= 456,
+            "Keep each button inside the menu.");
+        Res.Check(!b.IntersectsWith(new Rectangle(492, 454, 144, 24)) &&
+            !b.IntersectsWith(new Rectangle(80, 358, 212, 80)) &&
+            !b.IntersectsWith(new Rectangle(348, 358, 212, 80)) &&
+            !buttons.Take(i).Any(r => r.IntersectsWith(b)), "Move overlapping buttons apart and leave the original buttons clear.");
+    }
+
     public static byte[] EncodeLayout(Rectangle[] buttons, string[] labels)
     {
         using (var m = new MemoryStream())
         using (var w = new BinaryWriter(m))
         {
-            Res.Check((buttons.Length == 3 || buttons.Length == 4) && labels.Length == buttons.Length, "Invalid button layout.");
-            w.Write(Encoding.ASCII.GetBytes(buttons.Length == 4 ? "KMN2" : "KMN1"));
+            Res.Check(buttons.Length >= 3 && buttons.Length <= 5 && labels.Length == buttons.Length, "Invalid button layout.");
+            w.Write(Encoding.ASCII.GetBytes("KMN" + (buttons.Length - 2)));
             for (int i = 0; i < buttons.Length; i++)
             {
                 var b = buttons[i];
-                Res.Check(b.X >= 0 && b.Y >= 0 && b.Right <= 640 && b.Bottom <= 480 && !b.IntersectsWith(new Rectangle(492, 454, 144, 24)) && !b.IntersectsWith(new Rectangle(80, 358, 212, 80)) && !b.IntersectsWith(new Rectangle(348, 358, 212, 80)) && !buttons.Take(i).Any(r => r.IntersectsWith(b)), "Move overlapping buttons apart and leave Exit clear.");
+                CheckButton(buttons, i);
                 Res.Check(!String.IsNullOrWhiteSpace(labels[i]), "Each button needs a name.");
                 w.Write((ushort)b.X);
                 w.Write((ushort)b.Y);
@@ -31,38 +43,55 @@ class MenuEditor : ToolPanel
         }
     }
 
-    public MenuEditor(Workspace ws) : base("Menus   /   " + Path.GetFileName(ws.mod), 1030, 686)
+    public static void DecodeLayout(byte[] data, out Rectangle[] boxes, out string[] labels)
     {
-        var path = Path.Combine(ws.dest, "Menu.kmn");
-        var boxes = new[]
+        boxes = new[]
         {
             new Rectangle(4, 454, 144, 24),
             new Rectangle(172, 440, 144, 24),
             new Rectangle(324, 440, 144, 24),
-            new Rectangle(492, 4, 144, 24)
+            new Rectangle(492, 4, 144, 24),
+            new Rectangle(4, 4, 144, 24)
         };
-        var labels = new[]
+        labels = new[]
         {
             "Freefall Options",
             "Mission Selector",
             "Replays",
-            "Mods"
+            "Mods",
+            "Multiplayer"
         };
-        if (File.Exists(path))
+        if (data == null) return;
+        int count = data.Length == 112 ? 3 : data.Length == 148 ? 4 : data.Length == 184 ? 5 : 0;
+        Res.Check(count != 0 && Encoding.ASCII.GetString(data, 0, 4) == "KMN" + (count - 2), "Invalid menu layout.");
+        for (int i = 0; i < count; i++)
         {
-            var data = File.ReadAllBytes(path);
-            bool legacy = data.Length == 112 && Encoding.ASCII.GetString(data, 0, 4) == "KMN1";
-            Res.Check(legacy || (data.Length == 148 && Encoding.ASCII.GetString(data, 0, 4) == "KMN2"), "Invalid menu layout.");
-            for (int i = 0; i < (legacy ? 3 : 4); i++)
-            {
-                int offset = 4 + i * 36;
-                boxes[i].X = Res.U(data, offset);
-                boxes[i].Y = Res.U(data, offset + 2);
-                labels[i] = Studio.TextOf(Res.Cut(data, offset + 4, 32));
-            }
-            while (legacy && boxes.Take(3).Any(r => r.IntersectsWith(boxes[3]))) boxes[3].Y += 24;
+            int offset = 4 + i * 36;
+            boxes[i].X = Res.U(data, offset);
+            boxes[i].Y = Res.U(data, offset + 2);
+            CheckButton(boxes, i);
+            var name = Res.Cut(data, offset + 4, 32);
+            int end = Array.IndexOf(name, (byte)0);
+            Res.Check(end > 0 && !name.Take(end).Any(c => c < 32 || c == '%'), "Invalid button name.");
+            labels[i] = Studio.TextOf(Res.Cut(name, 0, end));
         }
 
+        // Match the in-game placement of buttons missing from older layouts.
+        for (int i = count; i < boxes.Length; i++)
+            for (int j = 0; j < i; j++)
+                if (boxes[i].IntersectsWith(boxes[j]))
+                {
+                    boxes[i].Y += 24;
+                    j = -1;
+                }
+    }
+
+    public MenuEditor(Workspace ws) : base("Menus   /   " + Path.GetFileName(ws.mod), 1030, 686)
+    {
+        var path = Path.Combine(ws.dest, "Menu.kmn");
+        Rectangle[] boxes;
+        string[] labels;
+        DecodeLayout(File.Exists(path) ? File.ReadAllBytes(path) : null, out boxes, out labels);
         var source = new Archive(ws.Source("DATA/RESBASE.RES"), null);
         var pal = new PaletteSet(ws, source, 0);
         var pic = new Picture(source, 205, 0, source.Read(205)[0], 0, pal);
@@ -72,8 +101,8 @@ class MenuEditor : ToolPanel
         {
             background.Dispose();
         };
-        LabelAt("MAIN MENU    /    Drag the four outlined buttons. Native button frames are part of the background.", 15, 10, 989);
-        var action = Choice(new[] { "Options", "Mission Selector", "Replays", "Mods" }, 687, 56, 315);
+        LabelAt("MAIN MENU    /    Drag the five outlined buttons. Native button frames are part of the background.", 15, 10, 989);
+        var action = Choice(new[] { "Options", "Mission Selector", "Replays", "Mods", "Multiplayer" }, 687, 56, 315);
         var caption = Put(Input(labels[0]), 687, 96, 315);
         caption.MaxLength = 31;
         LabelAt("X", 680, 138, 40);
