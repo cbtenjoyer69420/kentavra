@@ -189,7 +189,10 @@ if(WIN32)
     endif()
   endif()
   target_sources(freefall PRIVATE port/res/tnfree.rc)
-  set_source_files_properties(port/res/tnfree.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/port/res/tnfree.manifest)
+  # windres may omit generated headers from its depfile. Keep Explorer's
+  # version, commit and prerelease flag in sync with the game on rebuilds.
+  set_source_files_properties(port/res/tnfree.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/port/res/tnfree.manifest;${GEN}/version.h")
 endif()
 # Replay state and the original input tape, losslessly compressed. Only
 # the static codec is used. No programs, assembly or worker threads.
